@@ -1094,6 +1094,47 @@ class StyleRegistry:
 
 _REGISTRY = StyleRegistry(cmd)
 
+def expose_preset_colors(command_api=cmd, *, overwrite=True):
+    """Publish the canonical preset colors to PyMOL's native named-color list."""
+    colors = {}
+    for preset in _REGISTRY.presets.values():
+        colors.update(preset.colors)
+    digits = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+    aliases = {
+        "".join(digits[int(char)] if char in "0123456789" else char for char in name): rgb
+        for name, rgb in colors.items()
+    }
+    existing = dict(command_api.get_color_indices(all=1))
+    for name, rgb in {**colors, **aliases}.items():
+        if name in existing:
+            if not overwrite:
+                continue
+            current = command_api.get_color_tuple(existing[name])
+            if all(abs(actual - expected) < 1e-6 for actual, expected in zip(current, rgb)):
+                continue
+        command_api.set_color(name, list(rgb))
+    return aliases
+
+
+def _restore_preset_colors(session, *, _self=cmd):
+    expose_preset_colors(_self, overwrite=False)
+    return True
+
+
+def install_preset_colors(command_api=cmd):
+    expose_preset_colors(command_api)
+    owner = getattr(command_api, "_pymol", None)
+    restore_tasks = getattr(owner, "_session_restore_tasks", None)
+    if restore_tasks is not None:
+        for index, callback in enumerate(restore_tasks):
+            if (getattr(callback, "__module__", ""), getattr(callback, "__name__", "")) == (
+                __name__, "_restore_preset_colors"
+            ):
+                restore_tasks[index] = _restore_preset_colors
+                return
+        restore_tasks.append(_restore_preset_colors)
+
+
 
 def pp_style_list(category=""):
     """List canonical presets, optionally within one category."""

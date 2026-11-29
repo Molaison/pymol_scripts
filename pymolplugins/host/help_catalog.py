@@ -488,6 +488,15 @@ _COMMAND_ROWS = {
         ("pp_undo list",),
         ("revert", "restore", "撤销"),
     ),
+    "pp_reload": (
+        "Refresh edited toolkit modules in the current PyMOL session.",
+        "pp_reload",
+        "pp_reload",
+        True,
+        "Open panel widgets and their current state are retained.",
+        ("pp_load", "pp_doctor"),
+        ("reload", "hot reload", "update"),
+    ),
     "pp_load": (
         "Import modules, safely restore missing callbacks, and verify command ownership.",
         "pp_load [repair=0|1]",
@@ -608,6 +617,15 @@ _COMMAND_ROWS = {
         "Close the preview to restore its scene; sampling and clustering write separate outputs.",
         ("pp_help pp_collections",),
         ("collections", "manifest", "sample", "cluster", "preview", "结构集合", "抽样"),
+    ),
+    "pp_exposed": (
+        "Create a native selection of residues by side-chain SASA in their source object.",
+        "pp_exposed [SELECTION [, min_sasa=10 [, name=exposed [, state=-1]]]]",
+        "pp_exposed trimer",
+        True,
+        "Use exposed in selection expressions after the calculation. The source object defines occlusion.",
+        ("select surface_hkr, exposed & resn HIS+LYS+ARG", "pp_residues"),
+        ("exposed", "surface", "sidechain", "sasa"),
     ),
     "pp_residues": (
         "Inspect whole-residue SASA/RSA, CoreToSurf layers, hydropathy and C-alpha contacts; no selection opens View > Color.",

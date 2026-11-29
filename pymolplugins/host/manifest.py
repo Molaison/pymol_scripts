@@ -24,14 +24,14 @@ CANONICAL_MODULES = (
 )
 
 CANONICAL_COMMANDS = {
-    "toolkit": ("pp_view", "pp_help", "pp_wizard", "pp_review_groups", "pp_doctor", "pp_capabilities", "pp_load"),
+    "toolkit": ("pp_view", "pp_help", "pp_wizard", "pp_review_groups", "pp_doctor", "pp_capabilities", "pp_load", "pp_reload"),
     "tasks": (
         "pp_show", "pp_nav", "pp_align", "pp_orient",
         "pp_contacts", "pp_metrics", "pp_jobs", "pp_undo",
     ),
     "targets": ("pp_target_resolve", "pp_foreach", "pp_batch", "pp_compare"),
     "collections": ("pp_collections",),
-    "residues": ("pp_residues", "pp_core_surface", "pp_residue_clear"),
+    "residues": ("pp_residues", "pp_core_surface", "pp_residue_clear", "pp_exposed"),
     "grouping": ("pp_group", "pp_group_by_name"),
     "navigation": (
         "pp_nav_start", "pp_nav_next", "pp_nav_prev", "pp_nav_next_batch",

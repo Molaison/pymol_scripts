@@ -306,6 +306,10 @@ def pp_load(repair=0) -> Dict[str, object]:
     )
     repaired_commands, repaired_overrides = _repair_declared_commands(repair_value)
     audit = _command_audit()
+    if "pymolplugins.styles.registry" in loaded and hasattr(cmd, "get_color_indices"):
+        from pymolplugins.styles.registry import install_preset_colors
+
+        install_preset_colors(cmd)
     from pymolplugins.host.completion import install_completions
     callbacks, _ = _expected_callbacks()
     completion = install_completions(
@@ -350,6 +354,22 @@ def pp_load(repair=0) -> Dict[str, object]:
             % ", ".join(sorted(audit["overridden_commands"]))
         )
     return result
+
+
+def pp_reload(modules=""):
+    """Reload changed toolkit Python code in this PyMOL session."""
+    from .hot_reload import refresh
+
+    conflicts = _preexisting_declared_conflicts()
+    changed = refresh(modules)
+    if changed:
+        expected, _ = _expected_callbacks()
+        for name, callback in expected.items():
+            if name not in conflicts and COMMAND_TARGETS[name][0] in changed:
+                _register_expected(name, callback)
+        _restore_preexisting_conflicts(conflicts)
+    print("PymolPlugins hot reload: " + (", ".join(changed) or "no loaded modules changed"))
+    return dict(pp_load(), reloaded_modules=changed)
 
 
 def _import_status(module_name: str) -> Dict[str, object]:
@@ -743,7 +763,7 @@ def __init_plugin__(app=None):
         ("Maintenance|Updates", show_updates_from_toolkit),
         ("Maintenance|Doctor", pp_doctor),
         ("Maintenance|Capabilities", pp_capabilities),
-        ("Maintenance|Reload toolkit", pp_load),
+        ("Maintenance|Reload toolkit", lambda: pp_reload()),
     ):
         addmenuitemqt("PymolPlugins|" + label, callback)
     install_toolbar(((text, tip, callback) for _, text, tip, callback in entries),
@@ -761,6 +781,7 @@ def _register_host_command(name, function) -> None:
 
 
 _register_host_command("pp_load", pp_load)
+_register_host_command("pp_reload", pp_reload)
 _register_host_command("pp_doctor", pp_doctor)
 _register_host_command("pp_capabilities", pp_capabilities)
 _register_host_command("pp_help", pp_help)
@@ -782,5 +803,9 @@ except (AttributeError, KeyError, TypeError):
     # Headless/fake command APIs and some older Host builds expose no completion.
     pass
 
+from . import hot_reload
+
 # A plugin-manager load should make canonical commands immediately available.
-pp_load()
+if not hot_reload.running:
+    pp_load()
+    hot_reload.remember_sources()

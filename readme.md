@@ -49,6 +49,21 @@ pp_undo
 
 你会看到对象表面，随后撤销受管显示操作。按任务查找其他命令：[命令示例](docs/task_command_walkthrough.md) · [脚本与命令索引](docs/script_catalog.md)。
 
+### 预设颜色、表面选择与热加载
+
+在 PyMOL 原生颜色列表中可找到预设颜色。含数字的颜色增加了可见别名，例如 `pp_macaron_one` 和 `pp_rfdtwo_paper_blue`。
+
+```pymol
+pp_exposed model, 10
+select surface_hkr, exposed and resn HIS+LYS+ARG
+show sticks, surface_hkr and not name N+CA+C+O+OXT
+color pp_macaron_one, surface_hkr
+```
+
+`pp_exposed` 按侧链 SASA 生成名为 `exposed` 的原生选择。面积以 Å² 计，同一对象内的所有链都参与遮挡。结构或状态切换后可重新计算。
+
+执行 `pp_reload` 或选择 **Plugin → PymolPlugins → Maintenance → Reload toolkit**，可以刷新有改动且已经载入的工具包 Python 模块。当前场景和已开的窗口继续使用。窗口构造相关的布局改动会在下次创建窗口时应用。
+
 ## 选择指南
 
 | 任务 | 指南 |

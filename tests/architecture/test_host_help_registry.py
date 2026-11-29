@@ -85,7 +85,8 @@ class HostManifestTests(unittest.TestCase):
         compat = {
             name for values in AUTOLOADED_COMPAT_COMMANDS.values() for name in values
         }
-        self.assertEqual(len(canonical), 84)
+        self.assertEqual(len(canonical), 86)
+        self.assertTrue({"pp_reload", "pp_exposed"} <= canonical)
         self.assertEqual(
             compat,
             {
@@ -100,8 +101,8 @@ class HostManifestTests(unittest.TestCase):
                 "seq_select",
             },
         )
-        self.assertEqual(len(declared_command_names()), 93)
-        self.assertEqual(len(set(declared_command_names())), 93)
+        self.assertEqual(len(declared_command_names()), 95)
+        self.assertEqual(len(set(declared_command_names())), 95)
         self.assertEqual(set(COMMAND_TARGETS), canonical | compat)
 
 

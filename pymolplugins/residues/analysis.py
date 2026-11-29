@@ -61,7 +61,7 @@ def _sasa(obj, state, conformers, protein_keys):
         cmd.create(temporary, "model %s and not solvent and not hydro" % quoted(obj),
                    source_state=state, target_state=1, zoom=0)
         unwanted = [a.index for a in cmd.get_model(temporary, 1).atom
-                    if not _keep(a, conformers)]
+                    if a.q <= 0 or not _keep(a, conformers)]
         if unwanted:
             cmd.select_list(dropped, temporary, unwanted, mode="index")
             cmd.remove("?" + dropped)
@@ -70,11 +70,14 @@ def _sasa(obj, state, conformers, protein_keys):
         cmd.set("solvent_radius", 1.4, temporary)
         cmd.get_area(temporary, state=1, load_b=1)
         sums = defaultdict(float)
+        sidechains = defaultdict(float)
         for atom in cmd.get_model(temporary, 1).atom:
             key = residue_key(atom)
             if key in protein_keys:
                 sums[key] += atom.b
-        return sums
+                if atom.name not in {"N", "CA", "C", "O", "OXT"}:
+                    sidechains[key] += atom.b
+        return sums, sidechains
     finally:
         cmd.delete(temporary)
         cmd.delete(dropped)
@@ -89,7 +92,7 @@ def _object_residues(obj, state, force):
     if not force and key in _cache and _cache[key][0] == signature:
         return _cache[key][1]
     conformers = _conformers(atoms)
-    sums = _sasa(obj, state, conformers, {residue_key(a) for a in protein})
+    sums, sidechains = _sasa(obj, state, conformers, {residue_key(a) for a in protein})
     grouped = {}
     for atom in protein:
         grouped.setdefault(residue_key(atom), []).append(atom)
@@ -105,11 +108,29 @@ def _object_residues(obj, state, force):
         residue = Residue(segi, chain, resi, resn, sums[reskey])
         records.append(dict(object=obj, segi=segi, chain=chain, resi=resi, resn=resn,
                             sasa=residue.sasa, rsa=residue.rel, ca=ca,
+                             sidechain_sasa=sidechains.get(reskey),
                             indices=tuple(a.index for a in resatoms),
                             rosetta_ambiguous=len(pdb_numbers[chain, resi]) > 1,
                             sequence_index=position, hydropathy=hydropathy(resn)))
     _cache[key] = signature, records
     return records
+
+
+def selection_residues(selection, state=-1, force=False):
+    target = "byres ((%s) and polymer.protein)" % selection
+    objects = cmd.get_object_list(target)
+    if not objects:
+        raise ValueError("Selection contains no protein residues: " + selection)
+    records, states = [], {}
+    for obj in objects:
+        resolved = _state(obj, state)
+        states[obj] = resolved
+        selected = {residue_key(a) for a in cmd.get_model(
+            "(%s) and model %s" % (target, quoted(obj)), resolved).atom}
+        for record in _object_residues(obj, resolved, force):
+            if (record["segi"], record["chain"], record["resi"], record["resn"]) in selected:
+                records.append(dict(record))
+    return records, states
 
 
 def analyze(selection, state=-1, force=False, cutoff=8.0, gap=2):
@@ -124,21 +145,8 @@ def analyze(selection, state=-1, force=False, cutoff=8.0, gap=2):
     Returns:
         JSON-compatible report with residues, contact pairs and resolved states.
     """
-    target = "byres ((%s) and polymer.protein)" % selection
-    objects = cmd.get_object_list(target)
-    if not objects:
-        raise ValueError("Selection contains no protein residues: " + selection)
-    # Validate contact parameters before running the SASA calculation.
     contact_counts([], cutoff, gap)
-    records, states = [], {}
-    for obj in objects:
-        resolved = _state(obj, state)
-        states[obj] = resolved
-        selected = {residue_key(a) for a in cmd.get_model(
-            "(%s) and model %s" % (target, quoted(obj)), resolved).atom}
-        for record in _object_residues(obj, resolved, force):
-            if (record["segi"], record["chain"], record["resi"], record["resn"]) in selected:
-                records.append(dict(record))
+    records, states = selection_residues(selection, state, force)
     counts, pairs = contact_counts(records, cutoff, gap)
     for record, count in zip(records, counts):
         record["contacts"] = count

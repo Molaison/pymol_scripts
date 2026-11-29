@@ -2,6 +2,8 @@
 
 import math
 
+from pymol import cmd
+
 from pymolplugins.core.parameters import as_bool, as_int
 from . import analysis, presentation
 from ._coretosurf import DEFAULT_CUTOFFS
@@ -94,6 +96,16 @@ def coretosurf(selection="", core=None, boundary=None, unit="abs", state=-1,
     report = pp_core_surface(selection, core, boundary, unit, state, recompute,
                              quiet, selections=1)
     return report["counts"] if isinstance(report, dict) else report
+
+
+def pp_exposed(selection="polymer.protein", min_sasa=10, name="exposed", state=-1):
+    """Make a PyMOL selection of residues whose side-chain SASA meets the cutoff."""
+    cutoff = _number(min_sasa, "min_sasa")
+    records, _ = analysis.selection_residues(selection, as_int(state, minimum=-1, name="state"))
+    exposed = [r for r in records if r["sidechain_sasa"] is not None and r["sidechain_sasa"] >= cutoff]
+    count = cmd.select(name, presentation.residue_expression(exposed, indices=True), enable=0)
+    print(f" {name}: {len(exposed)} residues with side-chain SASA >= {cutoff:g} A^2")
+    return {"selection": name, "residues": len(exposed), "atoms": count}
 
 
 def pp_residue_clear():
