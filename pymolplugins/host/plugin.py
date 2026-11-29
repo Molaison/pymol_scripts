@@ -310,6 +310,9 @@ def pp_load(repair=0) -> Dict[str, object]:
         from pymolplugins.styles.registry import install_preset_colors
 
         install_preset_colors(cmd)
+        from .native_colors import install_color_dialog
+
+        install_color_dialog()
     from pymolplugins.host.completion import install_completions
     callbacks, _ = _expected_callbacks()
     completion = install_completions(
@@ -746,8 +749,10 @@ def __init_plugin__(app=None):
     from pymol.plugins import addmenuitemqt
     from pymolplugins.collections.commands import pp_collections
     from pymolplugins.navigation.qt_keys import install_qt_navigation_keys
+    from .native_colors import install_color_dialog
     from .toolbar import install_toolbar
 
+    install_color_dialog()
     entries = (
         ("Review structures…", "Review", "Open, label and export review data", show_structure_annotator_from_toolkit),
         ("Change scene view…", "Scene view", "Change a loaded object's view or the scene lighting", pp_view),

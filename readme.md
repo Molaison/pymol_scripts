@@ -51,7 +51,7 @@ pp_undo
 
 ### 预设颜色、表面选择与热加载
 
-在 PyMOL 原生颜色列表中可找到预设颜色。含数字的颜色增加了可见别名，例如 `pp_macaron_one` 和 `pp_rfdtwo_paper_blue`。
+在 PyMOL 的 **Setting → Colors...** 中选中预设别名，选择结构或 selection，再点击 **Apply to target**。含数字的颜色增加了可见别名，例如 `pp_macaron_one` 和 `pp_rfdtwo_paper_blue`。
 
 ```pymol
 pp_exposed model, 10
