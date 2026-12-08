@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 GIT = "C:/Users/ADMIN/scoop/apps/git/2.46.1/cmd/git.exe"
 CHECKS = ("installation", "render", "collections", "csv", "annotation_versions", "batch_draft", "identity",
-          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison")
+          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility")
 
 
 def dependencies(name):
@@ -35,7 +35,7 @@ def dependencies(name):
     if name not in ("installation", "render"):
         required.add("render")
     if name in ("annotation_versions", "batch_draft", "identity", "appearance",
-                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison"):
+                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility"):
         required.add("csv")
     if name in ("batch_review", "lifecycle"):
         required.add("batch_draft")
@@ -379,7 +379,7 @@ class Acceptance:
         panel.close()
         return {"native_parent": True, "shared_theme": True, "sample_atoms": len(coords), "restored_scene": True}
 
-    def open_csv(self):
+    def open_csv(self, expected_rows=3):
         panel = self.panel
         panel._show_import()
         panel.source_location.set_source(str(self.table))
@@ -388,8 +388,11 @@ class Acceptance:
         self.click(panel.source_open_button)
         self.wait(lambda: not panel._csv_task_id and not panel._pending_csv_action and panel._pending_navigation is None)
         assert self.annotation.STATE.dataset is not None, panel.error_label.text()
-        assert len(self.annotation.STATE.entries) == 3
-        assert self.cmd.count_atoms(self.annotation.STATE.current_object) > 0
+        assert len(self.annotation.STATE.entries) == expected_rows, panel.error_label.text()
+        if expected_rows:
+            assert self.cmd.count_atoms(self.annotation.STATE.current_object) > 0
+        else:
+            assert not self.annotation.STATE.current_object
         self.wait(lambda: not panel._view_jobs.timer.isActive() and panel._view_jobs.job is None)
 
     def csv(self):
@@ -677,6 +680,105 @@ class Acceptance:
         assert marker not in cmd.get_names("objects")
         return {"changes": sorted(expected), "reference_choices": 2, "highlighted_atoms": 4,
                 "followed_current_row": True, "removed_highlight_on_close": True}
+
+    def reference_visibility(self):
+        from pymolplugins.annotation.persistence import flush_writes
+        from pymolplugins.annotation.reference_track_widgets import ReferenceTrackDialog, ReferenceTracksDialog
+
+        panel, state, cmd = self.panel, self.annotation.STATE, self.cmd
+
+        def open_table(name, count):
+            fixture = self.inputs / name
+            fixture.mkdir()
+            self.table = fixture / "scores.csv"
+            with self.table.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["structure_file"])
+                for i in range(count):
+                    path = self.inputs / f"candidate_{i}.pdb"
+                    shutil.copyfile(path, fixture / path.name)
+                    writer.writerow([path.name])
+            self.open_csv(expected_rows=count)
+            assert not state.reference_track, state.reference_track
+
+        def apply_visibility(show, *, add=False):
+            errors = []
+            widgets, qt = self.QtWidgets, self.QtCore.Qt
+
+            def apply(dialog):
+                self.click(dialog.findChild(widgets.QDialogButtonBox).button(widgets.QDialogButtonBox.Ok))
+
+            def manage():
+                dialog = next(w for w in self.app.topLevelWidgets()
+                              if isinstance(w, ReferenceTracksDialog) and w.isVisible())
+                try:
+                    def edit():
+                        item = next(w for w in dialog.findChildren(ReferenceTrackDialog) if w.isVisible())
+                        try:
+                            if add:
+                                item.source.setCurrentIndex(item.source.findData("row"))
+                                assert item.show_in_table.isChecked()
+                            assert item.show_in_table.isVisible()
+                            item.show_in_table.setFocus()
+                            self.app.processEvents()
+                            self.QTest.keyClick(item.show_in_table, qt.Key_Space)
+                            assert item.show_in_table.isChecked() is show
+                            apply(item)
+                        except Exception as error:
+                            errors.append(traceback.format_exc())
+                            item.reject()
+                    self.QtCore.QTimer.singleShot(100, edit)
+                    action = next(b for b in dialog.findChildren(widgets.QPushButton) if b.text() == "Add…") if add else dialog.edit
+                    self.click(action)
+                    assert dialog.references.count() == 1, dialog.configs
+                    assert ("Hidden from candidates" in dialog.references.item(0).text()) != show
+                    apply(dialog)
+                except Exception as error:
+                    errors.append(traceback.format_exc())
+                    dialog.reject()
+
+            self.QtCore.QTimer.singleShot(100, manage)
+            self.click(panel.reference_track_button)
+            assert not errors, errors
+            self.wait(lambda: not panel._csv_task_id and panel._pending_navigation is None
+                      and not panel._view_jobs.timer.isActive())
+
+        def table_ids():
+            model = panel._dataset_model
+            return [model.entry_id_at(i) for i in range(model.rowCount())]
+
+        open_table("reference_visibility", 3)
+        hidden = state.current_entry_id()
+        apply_visibility(False, add=True)
+        assert len(state.all_entries) == 3 and len(state.entries) == 2
+        assert hidden not in table_ids() and hidden not in {entry.id for entry in state.entries}
+        track, = panel._reference_tracks.values()
+        assert track.owner == state.current_object and cmd.count_atoms(f"%{track.name} and name CA") == 6
+        panel._next()
+        self.wait(lambda: panel._pending_navigation is None and not panel._csv_task_id)
+        assert state.current_entry_id() != hidden
+        panel._apply_view()
+        self.wait(lambda: not panel._csv_task_id and panel._pending_navigation is None)
+        assert hidden not in table_ids()
+        flush_writes()
+        saved = json.loads((self.table.parent / "review.override.json").read_text(encoding="utf-8"))
+        assert saved["reference_track"][0]["show_in_table"] is False
+        self.open_csv(expected_rows=2)
+        assert hidden not in table_ids()
+        apply_visibility(True)
+        assert hidden in table_ids() and len(state.entries) == 3
+
+        open_table("reference_visibility_single", 1)
+        apply_visibility(False, add=True)
+        assert len(state.all_entries) == 1 and not state.entries and not table_ids()
+        assert panel.reference_track_button.isEnabled()
+        flush_writes()
+        self.open_csv(expected_rows=0)
+        assert panel.reference_track_button.isEnabled()
+        apply_visibility(True)
+        assert len(state.entries) == 1 and len(table_ids()) == 1
+        return {"reference_retained": True, "navigation_skips_hidden": True,
+                "reopened": True, "last_candidate_restored": True}
 
     def reference_views(self):
         import numpy as np

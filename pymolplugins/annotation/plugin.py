@@ -30,7 +30,7 @@ from pymolplugins.annotation.sources.csv_source import CsvReadCancelled, CsvSour
 from pymolplugins.annotation.review_config import default_fields, decode_value, field_key, missing_required, validate_fields, validate_score_config
 from pymolplugins.annotation.reference_track import (
     FixedReferenceAppearance, ReferenceTrack, ReferenceView,
-    reference_color, reference_track_configs, style_reference_overlay, validate_reference_tracks,
+    hidden_reference_rows, reference_color, reference_track_configs, style_reference_overlay, validate_reference_tracks,
 )
 from pymolplugins.annotation.review_steps import ReviewObjects, effective_steps, validate_steps
 from pymolplugins.annotation.scene_groups import CandidateBundles, ancestors, candidates as scene_candidates, delete_owned, group_parents, write_manifest
@@ -486,7 +486,7 @@ class AnnotatorState:
     id_column: str = ""
     label_column: str = ""
     reference_column: str = ""
-    reference_track: Union[Dict[str, str], List[Dict[str, str]]] = field(default_factory=dict)
+    reference_track: Union[Dict[str, object], List[Dict[str, object]]] = field(default_factory=dict)
     steps: list = field(default_factory=list)
     step_assets: dict = field(default_factory=dict)
     step_materialized: dict = field(default_factory=dict)
@@ -803,6 +803,7 @@ def _view_entries(
     filter_text: Optional[str] = None,
     sort_column: Optional[str] = None,
     sort_descending: Optional[bool] = None,
+    hidden_rows=None,
 ) -> List[AnnotationEntry]:
     active_filter = STATE.filter_text if filter_text is None else str(filter_text)
     active_sort = STATE.sort_column if sort_column is None else str(sort_column)
@@ -813,10 +814,11 @@ def _view_entries(
     )
     columns = tuple(entries[0].metadata) if entries else ()
     predicate, ranking = compile_view(active_filter, columns)
+    hidden = hidden_reference_rows(STATE.reference_track) if hidden_rows is None else hidden_rows
     visible = [
         entry
         for entry in entries
-        if entry.is_navigable
+        if entry.id not in hidden and entry.is_navigable
         and not entry.error
         and bool(_entry_source_path(entry))
         and predicate(entry)
@@ -869,11 +871,8 @@ def _table_view_entries(
     predicate, ranking = view
     if ranking:
         return list(STATE.entries)
-    filtered = [
-        entry
-        for entry in entries
-        if predicate(entry)
-    ]
+    hidden = hidden_reference_rows(STATE.reference_track)
+    filtered = [entry for entry in entries if entry.id not in hidden and predicate(entry)]
     if STATE.cluster_scope:
         by_id = {entry.id: entry for entry in filtered}
         filtered = [by_id[key] for key in STATE.cluster_scope["ids"] if key in by_id]
@@ -905,21 +904,22 @@ def _install_entries(
     index: int = 0,
     active_entries: Optional[Sequence[AnnotationEntry]] = None,
     navigation_session: Optional[NavigationSession] = None,
+    allow_empty: bool = False,
 ) -> None:
     active = (
         list(active_entries)
         if active_entries is not None
         else _view_entries(entries)
     )
-    if not active:
+    if not active and not allow_empty:
         raise RuntimeError("Structure Annotator: no navigable structure rows")
     STATE.dataset_generation = int(STATE.dataset_generation) + 1
     STATE.entries = list(active)
     STATE.files = [_entry_source_path(entry) for entry in active]
     resume = _resume_entry_index(active, resume_entry_id, index)
-    STATE.navigation_session = navigation_session or _new_navigation_session(STATE.entries, resume)
-    STATE.navigation_generation = STATE.dataset_generation
-    STATE.index = STATE.navigation_session.cursor
+    STATE.navigation_session = (navigation_session or _new_navigation_session(STATE.entries, resume)) if active else None
+    STATE.navigation_generation = STATE.dataset_generation if active else -1
+    STATE.index = STATE.navigation_session.cursor if active else 0
 
 
 def _runtime_snapshot() -> Dict[str, object]:
@@ -3569,8 +3569,8 @@ class _PreparedCsvLoad:
     sort_descending: bool
     requested_index: int
     requested_entry: str
-    selected_entry: AnnotationEntry
-    preflight_materialized: MaterializedStructure
+    selected_entry: Optional[AnnotationEntry]
+    preflight_materialized: Optional[MaterializedStructure]
     row_annotation_store: RowAnnotationStore
     annotated_entry_ids: Tuple[str, ...]
     source_fingerprint: _CsvFileFingerprint
@@ -3961,6 +3961,12 @@ def _prepare_csv_load(
         read_only_mappings=True,
         cancel_event=cancel_event,
     )
+    persisted_config = dict((persisted or {}).get("config") or {})
+    if config_override is not None and not resume_saved_view:
+        persisted_config = _validate_persisted_config(dict(config_override))
+    persisted_config["reference_track"] = review_config.get(
+        "reference_track", persisted_config.get("reference_track", {}) if same_active_csv or persisted else {})
+    hidden = hidden_reference_rows(persisted_config["reference_track"])
     position = persisted.get("position") if persisted else None
     requested_index = int((position or {}).get("index", 0))
     requested_entry = str((position or {}).get("entry_id", ""))
@@ -3970,10 +3976,8 @@ def _prepare_csv_load(
         next_sort_column = ""
         next_sort_descending = False
     active_entries = _view_entries(
-        dataset.entries,
-        filter_text=next_filter,
-        sort_column=next_sort_column,
-        sort_descending=next_sort_descending,
+        dataset.entries, filter_text=next_filter, sort_column=next_sort_column,
+        sort_descending=next_sort_descending, hidden_rows=hidden,
     )
     if not active_entries and next_filter:
         unfiltered = _view_entries(
@@ -3981,16 +3985,19 @@ def _prepare_csv_load(
             filter_text="",
             sort_column=next_sort_column,
             sort_descending=next_sort_descending,
+            hidden_rows=hidden,
         )
         if unfiltered:
             next_filter = ""
             active_entries = unfiltered
-    if not active_entries:
+    has_hidden_candidates = bool(hidden and not active_entries and _view_entries(
+        dataset.entries, filter_text="", sort_column="", hidden_rows=()))
+    if not active_entries and not has_hidden_candidates:
         raise RuntimeError("CSV contains no resolvable, valid structure rows")
     selected_entry = active_entries[
         _resume_entry_index(active_entries, requested_entry, requested_index)
-    ]
-    if not validate_paths:
+    ] if active_entries else None
+    if selected_entry is not None and not validate_paths:
         if progress:
             progress("Checking the first structure; other paths will be checked as needed")
         replacements = {}
@@ -4009,27 +4016,29 @@ def _prepare_csv_load(
         else:
             raise RuntimeError("CSV contains no readable structure paths; check the path column and mapping")
         dataset = replace(dataset, entries=tuple(replacements.get(entry.id, entry) for entry in dataset.entries))
-        active_entries = _view_entries(dataset.entries, filter_text=next_filter,
-                                      sort_column=next_sort_column, sort_descending=next_sort_descending)
+        active_entries = _view_entries(dataset.entries, filter_text=next_filter, sort_column=next_sort_column,
+                                      sort_descending=next_sort_descending, hidden_rows=hidden)
         requested_entry = selected_entry.id
     _check_csv_preparation_cancelled(cancel_event)
     if progress:
         progress("Preparing the first structure")
-    preflight_materialized = _materialize_entry(
-        selected_entry,
-        _MaterializationContext(
-            generation=runtime.materialization_generation,
-            cache_enabled=runtime.cache_enabled,
-            stage_root=effective_stage_root,
-            stage_alias=effective_stage_alias,
-        ),
-        staged_source_identity=getattr(
-            selected_entry.path_resolution,
-            "staged_source_identity",
-            None,
-        ),
-        cancel_event=cancel_event,
-    )
+    preflight_materialized = None
+    if selected_entry is not None:
+        preflight_materialized = _materialize_entry(
+            selected_entry,
+            _MaterializationContext(
+                generation=runtime.materialization_generation,
+                cache_enabled=runtime.cache_enabled,
+                stage_root=effective_stage_root,
+                stage_alias=effective_stage_alias,
+            ),
+            staged_source_identity=getattr(
+                selected_entry.path_resolution,
+                "staged_source_identity",
+                None,
+            ),
+            cancel_event=cancel_event,
+        )
     _check_csv_preparation_cancelled(cancel_event)
     # Read annotations last so a slow remote materialization does not leave the
     # prepared progress snapshot stale for the duration of the download/copy.
@@ -4038,11 +4047,6 @@ def _prepare_csv_load(
         annotation_sidecar_path(dataset.source_path),
         baseline=annotation_baseline, versioned=True, unversioned_labels=(REVIEW_STATUS_LABEL,),
     )
-    persisted_config = (
-        dict(persisted.get("config") or {}) if persisted is not None else None
-    )
-    if config_override is not None and not resume_saved_view:
-        persisted_config = _validate_persisted_config(dict(config_override))
     if review_config:
         persisted_config = dict(persisted_config or {})
         if not same_active_csv and not persisted:
@@ -4062,8 +4066,6 @@ def _prepare_csv_load(
         raise ValueError(f"Unknown reference column: {reference_column}")
     persisted_config = dict(persisted_config or {})
     persisted_config["reference_column"] = reference_column
-    persisted_config["reference_track"] = review_config.get(
-        "reference_track", persisted_config.get("reference_track", {}) if same_active_csv or persisted else {})
     step_cmd = persisted_config.get("step_cmd", runtime.config.get("step_cmd", ""))
     bundle_view = bundle_view_config(review, canonical_csv, step_cmd=step_cmd,
                                      dataset=dataset, selected=selected_entry)
@@ -4077,7 +4079,8 @@ def _prepare_csv_load(
         {"mapping_profile": effective_profile, "target_format": target_format,
          "wsl_distribution": wsl_distribution, "stage_root": effective_stage_root, "stage_alias": effective_stage_alias},
         _MaterializationContext(runtime.materialization_generation, runtime.cache_enabled, effective_stage_root, effective_stage_alias),
-        runtime.step_materialized if same_active_csv else {}, cancel_event=cancel_event)
+        runtime.step_materialized if same_active_csv else {}, cancel_event=cancel_event
+    ) if selected_entry is not None else ({}, {})
     from .filtering import validate_filter_presets
     persisted_config["filter_presets"] = validate_filter_presets(
         review_config.get("filter_presets", persisted_config.get("filter_presets", []) if same_active_csv or persisted else []),
@@ -4123,7 +4126,9 @@ def _prepare_csv_load(
         review_config=review.config,
         bundle_view=bundle_view,
         step_assets=prepared_assets, step_materialized=prepared_cache,
-        navigation_session=_new_navigation_session(active_entries, _resume_entry_index(active_entries, requested_entry, requested_index)),
+        navigation_session=_new_navigation_session(
+            active_entries, _resume_entry_index(active_entries, requested_entry, requested_index)
+        ) if active_entries else None,
     )
 
 
@@ -4178,12 +4183,16 @@ def _commit_prepared_csv_load(plan: _PreparedCsvLoad) -> Dict[str, object]:
             index=plan.requested_index,
             active_entries=plan.active_entries,
             navigation_session=plan.navigation_session,
+            allow_empty=True,
         )
-        STATE.step_assets = {plan.selected_entry.id: plan.step_assets}
+        STATE.step_assets = {}
         STATE.step_materialized = plan.step_materialized
-        STATE.materialized_paths[plan.selected_entry.id] = (
-            plan.preflight_materialized
-        )
+        if plan.selected_entry is not None:
+            STATE.step_assets[plan.selected_entry.id] = plan.step_assets
+            STATE.materialized_paths[plan.selected_entry.id] = plan.preflight_materialized
+        else:
+            _review_objects.clear(cmd)
+            STATE.step_context = {}
         annotated_ids = set(plan.annotated_entry_ids)
         STATE.annotated_entry_ids = {
             entry.id for entry in STATE.entries if entry.id in annotated_ids
@@ -4193,7 +4202,10 @@ def _commit_prepared_csv_load(plan: _PreparedCsvLoad) -> Dict[str, object]:
             for index, entry in enumerate(STATE.entries)
             if entry.id in annotated_ids
         }
-        _load_current_structure(trust_materialized=True)
+        if plan.selected_entry is not None:
+            _load_current_structure(trust_materialized=True)
+        elif _panel is not None and not _panel._closed:
+            _panel._start_candidate_views()
         _discard_parked_objects(parked)
         parked = []
         scene_swap_started = False
@@ -5279,14 +5291,15 @@ def sa_filter(
 
 def _prepare_view(entries, query, sort_column, descending, current_id,
                   current_index, materialized, context, *, sampling=None, cluster_scope=None, cancel_event=None,
-                  dataset=None, steps=None, step_cmd="", mapping=None, step_materialized=None):
+                  dataset=None, steps=None, step_cmd="", mapping=None, step_materialized=None,
+                  hidden_rows=(), reference_track=None):
     """Filter immutable rows and prepare the selected structure off the GUI thread."""
     _check_csv_preparation_cancelled(cancel_event)
     columns = tuple(entries[0].metadata) if entries else ()
     if sort_column and sort_column not in columns:
         raise ValueError(f"Unknown sort column {sort_column!r}; choose a CSV column")
     active = _view_entries(entries, filter_text=query, sort_column=sort_column,
-                           sort_descending=bool(descending))
+                           sort_descending=bool(descending), hidden_rows=hidden_rows)
     filtered_count = len(active)
     sampling = dict(sampling or {})
     cluster_scope = dict(cluster_scope or {})
@@ -5317,6 +5330,7 @@ def _prepare_view(entries, query, sort_column, descending, current_id,
     return {"entries": tuple(active), "selected": selected, "materialized": prepared,
             "step_assets": assets, "step_materialized": cached,
             "sampling": sampling, "cluster_scope": cluster_scope, "filtered_count": filtered_count,
+            "reference_track": reference_track,
             "query": query, "sort_column": sort_column, "descending": bool(descending),
             "navigation_session": _new_navigation_session(active, _resume_entry_index(active, selected.id, 0)) if selected is not None else None}
 
@@ -5332,22 +5346,18 @@ def _commit_prepared_view(plan):
         STATE.sampling = plan["sampling"]
         STATE.cluster_scope = plan["cluster_scope"]
         STATE.filtered_count = plan["filtered_count"]
+        if plan.get("reference_track") is not None:
+            STATE.reference_track = plan["reference_track"]
         selected = plan["selected"]
+        _install_entries(STATE.all_entries, active_entries=plan["entries"], allow_empty=True,
+                         resume_entry_id=selected.id if selected else "", navigation_session=plan["navigation_session"])
         if selected is not None:
-            _install_entries(STATE.all_entries, active_entries=plan["entries"],
-                             resume_entry_id=selected.id, navigation_session=plan["navigation_session"])
             STATE.materialized_paths[selected.id] = plan["materialized"]
             STATE.step_assets[selected.id] = plan["step_assets"]
             STATE.step_materialized = plan["step_materialized"]
             _rescan_annotated_indices(refresh=False)
             _load_current_structure(trust_materialized=True)
         else:
-            STATE.entries = []
-            STATE.files = []
-            STATE.dataset_generation += 1
-            STATE.navigation_session = None
-            STATE.navigation_generation = -1
-            STATE.index = 0
             STATE.annotated_indices = set()
             STATE.annotated_entry_ids = set()
             _review_objects.begin(cmd, _review_objects.source, [], {})
@@ -6346,7 +6356,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             dialog.dispose()
             self._cluster_dialog = None
         dataset, query = STATE.dataset, STATE.filter_text
-        rows = tuple(_view_entries(STATE.all_entries))
+        hidden = hidden_reference_rows(STATE.reference_track)
+        rows = tuple(_view_entries(STATE.all_entries, hidden_rows=hidden))
         if dataset is None or not rows:
             self._show_error("Load a structure dataset with candidates in the current filter first.")
             return
@@ -6355,7 +6366,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         remote = parse_ssh_path(source) if is_ssh_path(source) else None
 
         def current():
-            return not self._closed and STATE.dataset is dataset and STATE.filter_text == query
+            return (not self._closed and STATE.dataset is dataset and STATE.filter_text == query
+                    and hidden == hidden_reference_rows(STATE.reference_track))
 
         def show_view(ids, title, *, compare=False):
             if self._csv_task_id or self._pending_navigation is not None or self._table_mode == "preview":
@@ -6547,7 +6559,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _reorder_csv_rows(self, column, descending):
         old_positions = self._entry_id_to_active_index
         order = STATE.cluster_scope.get("ids") or (entry.id for entry in STATE.all_entries)
-        visible = [self._entries_by_id[key] for key in order if key in self._entries_by_id]
+        hidden = hidden_reference_rows(STATE.reference_track)
+        visible = [self._entries_by_id[key] for key in order if key not in hidden and key in self._entries_by_id]
         if len(visible) == len(STATE.entries):
             active = rows = _sort_entries(visible, column=column, descending=descending)
         else:
@@ -7887,7 +7900,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         self._clear_csv_task()
         self._pending_navigation = None
-        self._filter_empty = False
+        self._filter_empty = not bool(STATE.entries)
         self._history_restore = None
         if kind == "load":
             STATE.display_columns_selected = self._source_columns_explicit
@@ -8006,7 +8019,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.review.selection.clear()
         self.review.refresh()
 
-    def _apply_view(self, *, sampling=None, cluster_scope=None, reference_id=None, on_applied=None) -> None:
+    def _apply_view(self, *, sampling=None, cluster_scope=None, reference_id=None, on_applied=None,
+                    reference_track=None) -> None:
         if not STATE.all_entries or self._table_mode == "preview":
             self._show_error("Load the CSV before applying a filter.")
             return
@@ -8015,7 +8029,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 return
             self._cancel_csv_task(announce=False)
         arguments = self._view_arguments()
-        if cluster_scope is not None:
+        config = STATE.reference_track if reference_track is None else reference_track
+        if reference_track is not None:
+            query, sort, descending = STATE.filter_text, STATE.sort_column, STATE.sort_descending
+            cluster_scope = STATE.cluster_scope
+        elif cluster_scope is not None:
             query, sort, descending = STATE.filter_text, STATE.sort_column, STATE.sort_descending
             sampling = {}
         else:
@@ -8033,6 +8051,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             "mapping": _step_mapping(), "step_materialized": dict(STATE.step_materialized),
             "sampling": dict(STATE.sampling if sampling is None else sampling),
             "cluster_scope": dict(cluster_scope),
+            "hidden_rows": hidden_reference_rows(config),
+            "reference_track": copy.deepcopy(reference_track),
         })
 
     def _view_arguments(self):
@@ -8223,9 +8243,15 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _edit_reference_track(self):
         from .reference_track_widgets import ReferenceTracksDialog
 
+        if self._csv_task_id or self._pending_navigation is not None:
+            return
         configs = reference_track_configs(STATE.reference_track)
         dialog = ReferenceTracksDialog(self, configs, STATE.current_entry(), STATE.all_entries)
         if dialog.exec_() != QtWidgets.QDialog.Accepted or dialog.configs == configs:
+            return
+        if hidden_reference_rows(dialog.configs) != hidden_reference_rows(configs):
+            self.comparison.close_pocket()
+            self._apply_view(reference_track=dialog.configs)
             return
         owner = STATE.current_object
         previous_anchor = next((
@@ -8253,8 +8279,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         previous = self._reference_tracks
         tracks = {}
         for index, config in enumerate(configs, len(_fixed_reference_steps())):
-            key = (STATE.csv_path, tuple(sorted(config.items())))
+            alignment_fields = ((field, value) for field, value in config.items() if field != "show_in_table")
+            key = (STATE.csv_path, tuple(sorted(alignment_fields)))
             track = previous.pop(key, None) or ReferenceTrack(config)
+            track.config = config
             track.color = reference_color(index)
             tracks[key] = track
         for track in previous.values():
@@ -9165,7 +9193,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.compare_toggle.setEnabled(not busy)
         self.compare_toggle.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup if view_available
                                          else QtWidgets.QToolButton.InstantPopup)
-        self.reference_track_button.setEnabled(view_available and STATE.source_mode == "csv")
+        self.reference_track_button.setEnabled(
+            STATE.source_mode == "csv" and bool(STATE.all_entries) and self._table_mode != "preview"
+            and not busy and not self._csv_task_id and self._pending_navigation is None
+        )
         self.pocket_reference_action.setEnabled(view_available and STATE.source_mode == "csv" and bool(STATE.reference_track))
         self.compare_bar.setEnabled(ready and bool(STATE.current_object))
         self._refresh_live_actions()

@@ -95,7 +95,7 @@ def validate_reference_track(raw):
         "source": "", "value": "", "selection": "", "row_selection": "",
         "direction": "row_to_reference", "mode": "auto",
     }
-    if set(raw) - fields.keys():
+    if set(raw) - fields.keys() - {"show_in_table"}:
         raise ValueError("Unknown reference track field")
     for name in fields:
         value = raw.get(name, fields[name])
@@ -107,6 +107,11 @@ def validate_reference_track(raw):
         raise ValueError("Choose a CSV row, structure file, or PDB ID")
     if fields["direction"] not in _DIRECTIONS or fields["mode"] not in _MODES:
         raise ValueError("Invalid reference alignment direction or mode")
+    if "show_in_table" in raw:
+        if source != "row" or type(raw["show_in_table"]) is not bool:
+            raise ValueError("show_in_table must be true or false and applies only to CSV row references")
+        if not raw["show_in_table"]:
+            fields["show_in_table"] = False
     if source == "pdb":
         if not _PDB_ID.fullmatch(value):
             raise ValueError("Enter a four-character PDB ID")
@@ -121,6 +126,12 @@ def reference_track_configs(raw):
     return raw
 
 
+def hidden_reference_rows(raw):
+    """Return the source row IDs excluded from the candidate view."""
+    return frozenset(config["value"] for config in reference_track_configs(raw)
+                     if config["source"] == "row" and not config.get("show_in_table", True))
+
+
 def validate_reference_tracks(raw):
     if isinstance(raw, dict):
         return validate_reference_track(raw)
@@ -129,6 +140,10 @@ def validate_reference_tracks(raw):
     configs = [validate_reference_track(item) for item in raw]
     if any(not config for config in configs):
         raise ValueError("Each reference in the list must have a source")
+    hidden = hidden_reference_rows(configs)
+    for config in configs:
+        if config["source"] == "row" and config["value"] in hidden:
+            config["show_in_table"] = False
     if len({tuple(config.items()) for config in configs}) != len(configs):
         raise ValueError("The reference list contains a duplicate")
     if sum(config["direction"] == "row_to_reference" for config in configs) > 1:

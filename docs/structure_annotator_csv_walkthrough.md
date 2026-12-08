@@ -135,6 +135,8 @@ sa_export_csv "D:/review/scores_reviewed.csv"
 
 用 **References…** 添加、编辑或移除参考。来源可以是 PDB 条目、当前 CSV 行或本地结构文件，每项可单独指定选择范围和对齐方式。最多一项可以选择 **Row → reference**。插件先用它确定候选位置，再把其他参考分别对齐到候选。**Reference pocket** 使用列表第一项。
 
+当参考来源为 **CSV row** 时，取消 **Show in candidate table** 可从候选表和逐行导航中隐藏该行，结构仍可作为 reference。恢复勾选即可重新显示。对应的 JSON 选项为 `"show_in_table": false`。
+
 清单中的 `reference_track` 可写成有序数组，每项沿用旧单参考的字段。旧的单对象写法仍可读取。用户修改保存在 `review.override.json`，空数组清空该列表。要从多列加载固定参考，在 `steps` 中为每一列添加独立名称的 `fixed: true` 对象步骤。
 
 蛋白设计与复合物可使用保持相机、界面表面、固定参考叠合及候选 Cα 对齐预设；具体行为和参考选择见 [Step commands 预设](02_agent_review.md#用-step-commands-预设调整显示)。

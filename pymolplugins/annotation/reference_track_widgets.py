@@ -23,6 +23,9 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
         if config.get("source") == "row" and self.row.findData(config["value"]) < 0:
             self.row.addItem(config["value"], config["value"])
         self.row.setCurrentIndex(max(0, self.row.findData(config.get("value"))))
+        self.show_in_table = QtWidgets.QCheckBox("Show in candidate table")
+        self.show_in_table.setChecked(config.get("show_in_table", True))
+        self.show_in_table.setToolTip("The row remains available as a reference when hidden.")
         self.pdb = QtWidgets.QLineEdit(placeholderText="6FZN and resn 9UY")
         self.file = QtWidgets.QLineEdit()
         self.browse = QtWidgets.QPushButton("Browse…")
@@ -56,6 +59,7 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
             ("Alignment", self.mode), ("Direction", self.direction),
         ):
             form.addRow(label, widget)
+        form.insertRow(3, self.show_in_table)
         self.source_widgets = {"pdb": self.pdb, "row": self.row, "file": file_row}
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Apply")
@@ -78,10 +82,13 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
         for key, widget in self.source_widgets.items():
             self._show_field(widget, source == key)
         self._show_field(self.reference_selection, source != "pdb")
+        self._show_field(self.show_in_table, source == "row")
 
     def _show_field(self, widget, visible):
         widget.setVisible(visible)
-        self.form.labelForField(widget).setVisible(visible)
+        label = self.form.labelForField(widget)
+        if label is not None:
+            label.setVisible(visible)
 
     def _browse(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -101,11 +108,14 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
                 value = self.row.currentData() or ""
             else:
                 value = self.file.text()
-            self.config = validate_reference_track({
+            config = {
                 "source": source, "value": value, "selection": selection,
                 "row_selection": self.row_selection.text(), "direction": self.direction.currentData(),
                 "mode": self.mode.currentData(),
-            })
+            }
+            if source == "row":
+                config["show_in_table"] = self.show_in_table.isChecked()
+            self.config = validate_reference_track(config)
         except ValueError as error:
             QtWidgets.QMessageBox.warning(self, "Reference track", str(error))
             return
@@ -157,6 +167,8 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
                 label += " · " + config["selection"]
             if config["direction"] == "row_to_reference":
                 label += " · Row → reference"
+            if not config.get("show_in_table", True):
+                label += " · Hidden from candidates"
             item = QtWidgets.QListWidgetItem(label)
             item.setToolTip(value)
             self.references.addItem(item)
@@ -171,12 +183,25 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
         while dialog.exec_() == QtWidgets.QDialog.Accepted:
             draft[index:index + 1] = [dialog.config]
             try:
-                self.configs = validate_reference_tracks(draft)
+                self.configs = validate_reference_tracks(self._sync_row_visibility(draft, dialog.config))
             except ValueError as error:
                 QtWidgets.QMessageBox.warning(self, "References", str(error))
             else:
                 self._refresh(index)
                 return
+
+    @staticmethod
+    def _sync_row_visibility(configs, edited):
+        if edited["source"] != "row":
+            return configs
+        configs = [dict(config) for config in configs]
+        for config in configs:
+            if config["source"] == "row" and config["value"] == edited["value"]:
+                if edited.get("show_in_table", True):
+                    config.pop("show_in_table", None)
+                else:
+                    config["show_in_table"] = False
+        return configs
 
     def _add(self):
         self._change(len(self.configs))
