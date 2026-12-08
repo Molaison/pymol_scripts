@@ -8291,10 +8291,19 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._apply_view_colors(STATE.current_object)
         _save_current_dataset_state(background=True)
 
-    def _restore_view_colors(self):
+    def _restore_view_colors(self, names=None):
         layer = getattr(self, "_view_color_layer", None)
         if layer is not None:
-            layer.restore(cmd)
+            layer.restore(cmd, names)
+
+    def _mark_element_sticks(self, name, enabled):
+        current = getattr(self, "_element_stick_sources", None)
+        if current is None:
+            current = self._element_stick_sources = set()
+        if enabled:
+            current.add(name)
+        else:
+            current.discard(name)
 
     def _apply_view_colors(self, owner):
         from pymolplugins.core.pymol_display import display_updates
@@ -8315,12 +8324,15 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 track = self._reference_tracks.get(key) if color else None
                 if track is not None and track.owner == owner and track.loaded(cmd, track.key):
                     targets[track.name] = color
+        elements = getattr(self, "_element_stick_sources", set())
+        elements.intersection_update(cmd.get_names("objects"))
+        layer = getattr(self, "_view_color_layer", None)
+        if not targets and not elements and layer is None:
+            return ()
+        if layer is None:
+            layer = self._view_color_layer = StructureColorLayer()
         with display_updates(cmd):
-            self._restore_view_colors()
-            if targets:
-                self._view_color_layer = StructureColorLayer()
-                return self._view_color_layer.apply(cmd, targets)
-        return ()
+            return layer.apply(cmd, targets, element_sticks=elements)
 
     def _has_fixed_view_colors(self):
         return STATE.source_mode == "csv" and (
@@ -8440,12 +8452,14 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _toggle_reference_view(self, enabled):
         if not enabled:
-            self._restore_view_colors()
+            names = set(self._fixed_reference_appearances) | {track.name for track in self._reference_tracks.values()}
+            elements = getattr(self, "_element_stick_sources", set())
+            elements.difference_update(names)
+            self._restore_view_colors(names)
             self._restore_fixed_reference_views()
             for track in self._reference_tracks.values():
                 track.restore_view(cmd)
-            if self._has_fixed_view_colors():
-                self._apply_view_colors(STATE.current_object)
+            self._apply_view_colors(STATE.current_object)
             return
         owner = STATE.current_object
         if not self._quick_view or not owner:
@@ -8492,10 +8506,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             if track is None:
                 if name in appearances:
                     return
+                self._restore_view_colors({name})
                 appearances[name] = FixedReferenceAppearance(cmd, request)
             try:
                 draw_review_view(cmd, source, request, draw, data, exclusive=track is not None)
                 style_reference_overlay(cmd, name, view, request.color, request)
+                self._mark_element_sticks(name, view == "interface")
             except Exception:
                 if track is None:
                     appearances.pop(name).restore(cmd, name)
@@ -8536,14 +8552,25 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         return owner, None, None, lambda _: _execute_checked(cmd, line)
 
     def _draw_candidate_view(self, owner, source, action, draw, data, exclusive):
-        if not self._has_fixed_view_colors():
-            return self._render_candidate_view(owner, source, action, draw, data, exclusive)
+        from .bundle_view import _draw_bundle
+        from .review_view_presets import _draw_interface, _show_overview, _show_mass, draw_membrane
         from pymolplugins.core.pymol_display import display_updates
 
+        elements = getattr(self, "_element_stick_sources", ())
+        uses_colors = (self._has_fixed_view_colors() or elements
+                       or action in (_draw_interface, _draw_bundle) or self._quick_view == "interface")
+        if not uses_colors:
+            return self._render_candidate_view(owner, source, action, draw, data, exclusive)
         with display_updates(cmd):
-            self._restore_view_colors()
             try:
-                return self._render_candidate_view(owner, source, action, draw, data, exclusive)
+                result = self._render_candidate_view(owner, source, action, draw, data, exclusive)
+                if action is _draw_interface:
+                    self._mark_element_sticks(source, True)
+                elif action is _draw_bundle:
+                    self._mark_element_sticks(source, data[0].config.get("view") == "ligand_pocket")
+                elif action in (_show_overview, _show_mass, draw_membrane):
+                    self._mark_element_sticks(source, False)
+                return result
             finally:
                 self._apply_view_colors(owner)
 
@@ -8602,6 +8629,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         self._clear_antibody_view()
         self._restore_view_colors()
+        self._element_stick_sources = set()
         self._suspend_reference_tracks()
         self._restore_fixed_reference_views()
         owner = STATE.current_object

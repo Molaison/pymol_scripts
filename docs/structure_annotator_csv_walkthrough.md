@@ -133,7 +133,7 @@ sa_export_csv "D:/review/scores_reviewed.csv"
 
 **View** 默认包含当前候选和场景中可见的参考。它会给每个参考套用所选预设，并以半透明显示。**Overview** 和 **Interface** 会给参考分配不同颜色；关闭 View 或取消勾选 **Include references in View** 会恢复参考原来的样式。
 
-用 **View → Fixed colors…** 给 **Model** 和每个 **Reference** 选定颜色。可选 PyMOL 颜色名、输入十六进制颜色或点 **Pick…**。切行时 Model 沿用同一颜色，参考沿用各自的颜色。选 **Automatic** 回到原有配色，设置跟随本 CSV 保存。
+用 **View → Fixed colors…** 给 **Model** 和每个 **Reference** 选定颜色。可选 PyMOL 颜色名、输入十六进制颜色或点 **Pick…**。切行时 Model 沿用同一颜色，参考沿用各自的颜色。选 **Automatic** 回到原有配色，设置跟随本 CSV 保存。**Interface** 中的 sticks 保留按元素区分的颜色，模型和参考的 cartoon 仍使用各自的固定色。
 
 用 **References…** 添加、编辑或移除参考。来源可以是 PDB 条目、当前 CSV 行或本地结构文件，每项可单独指定选择范围和对齐方式。最多一项可以选择 **Row → reference**。插件先用它确定候选位置，再把其他参考分别对齐到候选。**Reference pocket** 使用列表第一项。
 

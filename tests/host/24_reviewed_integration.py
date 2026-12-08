@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 GIT = "C:/Users/ADMIN/scoop/apps/git/2.46.1/cmd/git.exe"
 CHECKS = ("installation", "render", "collections", "csv", "annotation_versions", "batch_draft", "identity",
-          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility", "fixed_colors")
+          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility", "fixed_colors", "interface_colors")
 
 
 def dependencies(name):
@@ -35,7 +35,7 @@ def dependencies(name):
     if name not in ("installation", "render"):
         required.add("render")
     if name in ("annotation_versions", "batch_draft", "identity", "appearance",
-                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility", "fixed_colors"):
+                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility", "fixed_colors", "interface_colors"):
         required.add("csv")
     if name in ("batch_review", "lifecycle"):
         required.add("batch_draft")
@@ -680,6 +680,80 @@ class Acceptance:
         assert marker not in cmd.get_names("objects")
         return {"changes": sorted(expected), "reference_choices": 2, "highlighted_atoms": 4,
                 "followed_current_row": True, "removed_highlight_on_close": True}
+
+    def interface_colors(self):
+        panel, state, cmd = self.panel, self.annotation.STATE, self.cmd
+        fixture = self.inputs / "interface_colors"
+        fixture.mkdir()
+        cmd.fab("KRDNQH", "interface_side_a")
+        cmd.alter("interface_side_a", "chain='A'")
+        cmd.create("interface_side_b", "interface_side_a")
+        cmd.alter("interface_side_b", "chain='B'")
+        cmd.translate([2.0, 0.0, 0.0], "interface_side_b")
+        cmd.create("interface_fixture", "interface_side_a or interface_side_b")
+        for i in range(3):
+            cmd.save(str(fixture / f"candidate_{i}.pdb"), "interface_fixture")
+        cmd.save(str(fixture / "reference.pdb"), "interface_fixture")
+        for name in ("interface_side_a", "interface_side_b", "interface_fixture"):
+            cmd.delete(name)
+        self.table = fixture / "scores.csv"
+        with self.table.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["structure_file", "ref"])
+            for i in range(3):
+                writer.writerow([f"candidate_{i}.pdb", "reference.pdb"])
+        write_json(fixture / "review.json", {
+            "reference_column": "ref",
+            "view_colors": {"model": "green", "fixed": {"reference": "orange"}},
+            "reference_track": [{"source": "file", "value": "reference.pdb", "mode": "protein",
+                                  "row_selection": "chain A", "direction": "reference_to_row", "color": "cyan"}],
+        })
+        self.open_csv()
+        jobs = panel._view_jobs
+
+        def choose(widget):
+            popup = panel.review_view_dialog
+            popup.popup(panel.view_open_button.mapToGlobal(panel.view_open_button.rect().bottomLeft()))
+            self.wait(widget.isVisible)
+            point = self.QtCore.QPoint(8, widget.height() // 2) if isinstance(widget, self.QtWidgets.QCheckBox) else widget.rect().center()
+            self.QTest.mouseClick(widget, self.QtCore.Qt.LeftButton, pos=point)
+            popup.hide()
+            self.wait(lambda: not jobs.timer.isActive() and jobs.job is None)
+
+        def objects():
+            track, = panel._reference_tracks.values()
+            return state.current_object, state.step_context["reference"], track.name
+
+        def color(name, key):
+            return cmd.get_setting_tuple(key, name)[1][0]
+
+        roles = [cmd.get_color_index(name) for name in ("green", "orange", "cyan")]
+        choose(panel.quick_view_buttons["overview"])
+        assert [color(name, "stick_color") for name in objects()] == roles
+
+        def check_elements():
+            for name, role in zip(objects(), roles):
+                assert color(name, "stick_color") == -1, (name, panel.quick_view_status.text())
+                assert color(name, "cartoon_color") == role
+                atoms = []
+                cmd.iterate(f"%{name} and rep sticks and elem N+O", "atoms.append((elem, color))", space={"atoms": atoms})
+                assert {element for element, _ in atoms} == {"N", "O"}, name
+                assert all(value == cmd.get_color_index({"N": "nitrogen", "O": "oxygen"}[element])
+                           for element, value in atoms), (name, atoms[:8])
+
+        choose(panel.quick_view_buttons["interface"])
+        check_elements()
+        panel._next()
+        self.wait(lambda: panel._pending_navigation is None and not panel._csv_task_id and not jobs.timer.isActive())
+        check_elements()
+        choose(panel.reference_follows_view_cb)
+        assert [color(name, "stick_color") for name in objects()] == [-1, *roles[1:]]
+        choose(panel.reference_follows_view_cb)
+        check_elements()
+        choose(panel.quick_view_buttons["overview"])
+        assert [color(name, "stick_color") for name in objects()] == roles
+        return {"element_sticks": ["N", "O"], "fixed_cartoon_colors": True, "roles": len(roles),
+                "constant_on_navigation": True, "preset_switch_restores_role_sticks": True}
 
     def fixed_colors(self):
         from pymolplugins.annotation.persistence import flush_writes

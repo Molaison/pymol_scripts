@@ -332,8 +332,13 @@ def _capture_interface(api, source, protein, partners, ligand, radius, scope, su
     for first, second in partners:
         left = f"(({first}) and not elem H) within {radius:g} of (({second}) and not elem H)"
         right = f"(({second}) and not elem H) within {radius:g} of (({first}) and not elem H)"
-        if not api.count_atoms(left, state=state):
+        # Freeze the two spatial selections once for contacts, polar capture, and draw.
+        left_ids = [atom.index for atom in api.get_model(left, state).atom]
+        if not left_ids:
             continue
+        right_ids = [atom.index for atom in api.get_model(right, state).atom]
+        left = _indices(source, left_ids)
+        right = _indices(source, right_ids) if right_ids else "none"
         proximity.append((left, right))
         typed, models = _capture_interactions(api, f"byres ({left})", f"byres ({right})", state)
         snapshots.append((typed, models))
