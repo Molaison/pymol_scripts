@@ -1,4 +1,4 @@
-"""Native Qt request editors; no network, AtomWorks or PyMOL selection access.
+"""Native Qt request editors and native PyMOL placement for chain centroids.
 
 ``action()`` returns a session-relative POST route and its JSON body. Selection
 indices are server indices supplied by the caller, never PyMOL atom IDs. The
@@ -9,9 +9,11 @@ confirmation handling; these widgets never authorize target loss.
 import math
 import sys
 
+from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
 from pymolplugins.host.ui_icons import set_tool_icon
+from .centroid_marker import CentroidMarker
 from .ui import CompactLabel, collapsible
 
 
@@ -187,6 +189,10 @@ class ConditionEditor(_FormEditor):
         self._conditions = {}
         self._summary = {}
         self._categories = {}
+        self._centroid_marker = CentroidMarker(self)
+        self._centroid_marker.position_changed.connect(self._show_centroid_position)
+        self._centroid_marker.finished.connect(self._centroid_placement_finished)
+        self._centroid_has_position = False
         selector = QtWidgets.QFormLayout()
         self.category_combo = QtWidgets.QComboBox()
         self.option_combo = QtWidgets.QComboBox()
@@ -260,6 +266,7 @@ class ConditionEditor(_FormEditor):
         return self._summary.get("condition_editors", {}).get(field, {}).get(key, [])
 
     def _render(self, *_):
+        self._centroid_marker.stop()
         self._new_form()
         key = self._key()
         if key not in self._conditions:
@@ -320,6 +327,7 @@ class ConditionEditor(_FormEditor):
                 self._fields["vector"] = vector
                 self._form.addRow("坐标（Å）", vector_widget)
                 if "chain" in self._fields:
+                    self._add_centroid_placement()
                     self._fields["chain"].currentIndexChanged.connect(self._load_centroid)
                     self._load_centroid()
             elif kind not in ("mask", "operation"):
@@ -341,15 +349,76 @@ class ConditionEditor(_FormEditor):
                 self._fields["value"].setEnabled(enabled)
             for widget in self._fields.get("vector", []):
                 widget.setEnabled(enabled)
+            placement = self._fields.get("place_centroid")
+            if placement is not None:
+                placement.setEnabled(enabled and self._fields["chain"].currentData() is not None)
+                if not placement.isEnabled():
+                    self._centroid_marker.stop()
 
     def _load_centroid(self, *_):
+        self._centroid_marker.stop()
         chain = self._fields["chain"].currentData()
-        for entry in self._state("centroids", self._key()):
-            if entry["chain"] == chain:
-                value = entry.get("target") or entry.get("current")
-                for axis, widget in enumerate(self._fields["vector"]):
-                    widget.setValue(value[axis] if value is not None else 0)
-                break
+        entry = next((row for row in self._state("centroids", self._key()) if row["chain"] == chain), {})
+        value = entry.get("target") or entry.get("current")
+        self._centroid_has_position = value is not None
+        self._show_centroid_position(value if value is not None else (0.0, 0.0, 0.0))
+
+    def _add_centroid_placement(self):
+        control = QtWidgets.QPushButton("在 3D 中定位")
+        control.setCheckable(True)
+        self._add("place_centroid", "", control)
+        hint = QtWidgets.QLabel()
+        hint.setWordWrap(True)
+        hint.hide()
+        self._add("placement_hint", "", hint)
+        control.toggled.connect(self._place_centroid)
+        for spin in self._fields["vector"]:
+            spin.valueChanged.connect(self._centroid_value_edited)
+
+    def _place_centroid(self, active):
+        if not active:
+            self._centroid_marker.stop()
+            self._centroid_placement_finished()
+            return
+        coordinates = tuple(spin.value() for spin in self._fields["vector"])
+        if not self._centroid_has_position:
+            coordinates = tuple(cmd.get_position())
+        try:
+            self._centroid_marker.start(coordinates, self._fields["chain"].currentData())
+        except Exception as error:
+            self._centroid_placement_finished()
+            hint = self._fields["placement_hint"]
+            hint.setText(str(error))
+            hint.show()
+            return
+        self._centroid_has_position = True
+        self._show_centroid_position(coordinates)
+        self._fields["place_centroid"].setText("结束定位")
+        hint = self._fields["placement_hint"]
+        hint.setText("Shift + 中键平移，Shift + 右键调整深度。")
+        hint.show()
+
+    def _centroid_placement_finished(self):
+        control = self._fields.get("place_centroid")
+        if control is not None:
+            with QtCore.QSignalBlocker(control):
+                control.setChecked(False)
+            control.setText("在 3D 中定位")
+            self._fields["placement_hint"].hide()
+
+    def _show_centroid_position(self, coordinates):
+        for spin, value in zip(self._fields.get("vector", ()), coordinates):
+            with QtCore.QSignalBlocker(spin):
+                spin.setValue(value)
+
+    def _centroid_value_edited(self, *_):
+        self._centroid_has_position = True
+        if self._centroid_marker.name:
+            self._centroid_marker.move(tuple(spin.value() for spin in self._fields["vector"]))
+
+    def hideEvent(self, event):
+        self._centroid_marker.stop()
+        super().hideEvent(event)
 
     def _add_overview(self, key, spec):
         lines = []
@@ -416,6 +485,9 @@ class ConditionEditor(_FormEditor):
             elif kind == "text":
                 value = widget.text()
             elif kind == "vector3":
+                coordinates = self._centroid_marker.position()
+                if coordinates is not None:
+                    self._show_centroid_position(coordinates)
                 value = [_numeric_value(widget, "XYZ"[axis] + " 坐标") for axis, widget in enumerate(self._fields["vector"])]
         if kind == "vector3" and spec.get("level") == "chain":
             chain = self._fields["chain"].currentData()

@@ -12,6 +12,7 @@ from pymol.Qt import QtCore, QtGui, QtWidgets
 from pymolplugins.annotation.panel_style import apply_style, thin_scrollbars
 
 from .bridge import DisplayBridge
+from .centroid_marker import MARKER_PREFIX
 from .client import ApiClient, ApiError
 from .credentials import load_token, save_token
 from .editors import ConditionEditor, OperationEditor, _label
@@ -568,13 +569,14 @@ class WorkflowPanel(QtWidgets.QWidget):
     def refresh_objects(self):
         current = self.native_object.currentText()
         self.native_object.clear()
-        self.native_object.addItems(cmd.get_object_list("all"))
+        self.native_object.addItems([name for name in cmd.get_object_list("all")
+                                     if not name.startswith(MARKER_PREFIX)])
         if current:
             self.native_object.setCurrentText(current)
 
     def import_object(self):
         obj = self.native_object.currentText()
-        if obj not in cmd.get_object_list("all"):
+        if obj.startswith(MARKER_PREFIX) or obj not in cmd.get_object_list("all"):
             self._error(ValueError("请刷新并选择一个分子对象。"))
             return
         try:
