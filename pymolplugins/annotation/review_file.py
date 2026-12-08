@@ -18,7 +18,7 @@ from .view_colors import validate_view_colors
 from pymolplugins.remote.ssh import SshClient, is_ssh_path, parse_ssh_path, ssh_source_root
 
 
-REVIEW_KEYS = ("path_column", "id_column", "display_columns", "label_column", "reference_column", "step_cmd", "bucket_cmds", "filter_presets", "steps", "filter_text", "sort_column", "sort_descending", "reference_track", "view_colors")
+REVIEW_KEYS = ("path_column", "id_column", "display_columns", "label_column", "reference_column", "reference_auto_align", "step_cmd", "bucket_cmds", "filter_presets", "steps", "filter_text", "sort_column", "sort_descending", "reference_track", "view_colors")
 _BUNDLE_TABLE_FIELDS = ("path_column", "display_columns", "label_column", "id_column")
 _LEGACY_BUNDLE_STEPS = {
     (
@@ -182,8 +182,9 @@ def validate_review_config(raw, *, validate_order=True):
     if not isinstance(buckets, dict) or any(not isinstance(k, str) or not isinstance(v, str)
                                             for k, v in buckets.items()):
         raise ValueError("bucket_cmds must map label values to command strings")
-    if "sort_descending" in raw and type(raw["sort_descending"]) is not bool:
-        raise ValueError("sort_descending must be true or false")
+    for name in ("sort_descending", "reference_auto_align"):
+        if name in raw and type(raw[name]) is not bool:
+            raise ValueError(name + " must be true or false")
     if validate_order:
         steps = effective_steps(raw.get("steps", []), raw.get("reference_column", ""))
         validate_steps(steps, raw.get("step_cmd", ""))

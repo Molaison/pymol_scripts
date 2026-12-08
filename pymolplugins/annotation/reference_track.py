@@ -309,6 +309,43 @@ class ReversibleAlignment:
                 self.identities[name] = identity
 
 
+
+class RowReferenceAlignment(ReversibleAlignment):
+    """Fit the current CSV row to its existing reference object."""
+
+    def __init__(self):
+        super().__init__()
+        self.key = None
+
+    def sync(self, api, owner, reference, products):
+        key = None
+        if owner and reference:
+            key = (owner, molecule_identity(api, owner), reference, molecule_identity(api, reference))
+        if key == self.key:
+            return
+        previous_owner = self.owner
+        self.restore_transform(api)
+        self.key = None
+        if key is None:
+            if owner and owner == previous_owner:
+                api.center(_scope(owner, ""), state=1, origin=0, animate=0)
+            return
+        ca = "polymer.protein and name CA"
+        mobile, target = _scope(owner, ca), _scope(reference, ca)
+        if min(api.count_atoms(mobile, state=1), api.count_atoms(target, state=1)) < 3:
+            raise ValueError("Both structures need at least three protein Cα atoms")
+        pairs = _protein_pairs(api, mobile, target, owner, reference)
+        rows, refs = zip(*pairs)
+        self.owner, self.delta = owner, fit_rigid_transform(rows, refs).matrix
+        try:
+            self.move_products(api, owner, {owner, *products})
+            api.center(target, state=1, origin=0, animate=0)
+        except Exception:
+            self.restore_transform(api)
+            raise
+        self.key = key
+
+
 class ReferenceTrack(ReversibleAlignment):
     """Own the display-only reference and reversible object transforms."""
 

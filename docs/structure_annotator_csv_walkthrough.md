@@ -127,7 +127,7 @@ sa_export_csv "D:/review/scores_reviewed.csv"
 }
 ```
 
-只引用执行到当前位置已经加载的对象；空辅助路径可跳过，但引用不存在对象会报错。`{object}` 和 `{selection}` 指 candidate；其他占位符包括 `{file}`、从 0 开始的 `{index}`、`{count}`、`{entry_id}`、`{row_number}`。标签动作还可用 `{label}`、`{value}`。未配置 `steps` 时使用 candidate 后执行 `step_cmd`。旧 `reference_column` 只映射为通用固定对象，不自动对齐、着色或调整视图。
+只引用执行到当前位置已经加载的对象；空辅助路径可跳过，但引用不存在对象会报错。`{object}` 和 `{selection}` 指 candidate；其他占位符包括 `{file}`、从 0 开始的 `{index}`、`{count}`、`{entry_id}`、`{row_number}`。标签动作还可用 `{label}`、`{value}`。未配置 `steps` 时使用 candidate 后执行 `step_cmd`。旧 `reference_column` 只映射为通用固定对象，默认不自动对齐、不着色、不调整视图；需要按行参考对齐时，在 **Table options** 开启 **Auto-align to row reference**。
 
 命令配置可执行 PyMOL 操作，只使用可信配置。编辑后先确认并 **Save commands**；自定义命令的任意副作用不保证通用撤销。Viewing presets 和 AI command drafts 均先生成可编辑草稿，确认插入并 Apply 后才执行；预设依赖实际链和配体组成，不推断科学结论。
 

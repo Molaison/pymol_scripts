@@ -29,7 +29,7 @@ from pymolplugins.annotation.persistence import pending_errors, submit_write
 from pymolplugins.annotation.sources.csv_source import CsvReadCancelled, CsvSourceError, read_csv_header
 from pymolplugins.annotation.review_config import default_fields, decode_value, field_key, missing_required, validate_fields, validate_score_config
 from pymolplugins.annotation.reference_track import (
-    FixedReferenceAppearance, ReferenceTrack, ReferenceView,
+    FixedReferenceAppearance, ReferenceTrack, ReferenceView, RowReferenceAlignment,
     hidden_reference_rows, reference_alignment_key, reference_color, reference_track_configs,
     style_reference_overlay, validate_reference_tracks,
 )
@@ -488,6 +488,7 @@ class AnnotatorState:
     id_column: str = ""
     label_column: str = ""
     reference_column: str = ""
+    reference_auto_align: bool = False
     reference_track: Union[Dict[str, object], List[Dict[str, object]]] = field(default_factory=dict)
     view_colors: Dict[str, object] = field(default_factory=dict)
     steps: list = field(default_factory=list)
@@ -610,6 +611,7 @@ _PERSISTED_BOOL_FIELDS = (
     "cache_enabled",
     "restore_last_dataset",
     "display_columns_selected",
+    "reference_auto_align",
 )
 _PERSISTED_INT_BOUNDS = {
     "preload_ahead": (0, 20),
@@ -1207,7 +1209,7 @@ def _persist_dataset_document(source_reference, payload, options, review_overrid
     return write_dataset_state(source_reference, payload, **options)
 
 
-def _write_persisted_dataset_state(source_reference: str, *, background=False) -> Optional[str]:
+def _write_persisted_dataset_state(source_reference: str, *, background=False, force_review_override=False) -> Optional[str]:
     if not source_reference or (not STATE.files and STATE.dataset is None):
         return None
     try:
@@ -1258,7 +1260,7 @@ def _write_persisted_dataset_state(source_reference: str, *, background=False) -
         review_override = None
         if STATE.source_mode == "csv":
             review = {key: copy.deepcopy(getattr(STATE, key)) for key in REVIEW_KEYS}
-            if review != STATE.review_reference:
+            if force_review_override or review != STATE.review_reference:
                 review_override = review
         if background:
             submit_write(("state", state_path), _persist_dataset_document,
@@ -2615,6 +2617,7 @@ def _ensure_candidate_loaded(
 
 
 _review_objects = ReviewObjects()
+_row_reference_alignment = RowReferenceAlignment()
 _candidate_bundles = CandidateBundles()
 _scene_products = {}
 
@@ -2864,11 +2867,33 @@ def _process_preload_tick() -> None:
         _schedule_preload_tick()
 
 
+def _sync_row_reference_alignment():
+    owner = STATE.current_object
+    step_name = _fixed_reference_step_name()
+    reference = STATE.step_context.get(step_name) if STATE.reference_auto_align and step_name else None
+    try:
+        _row_reference_alignment.sync(cmd, owner, reference, _candidate_bundles.products.get(owner, ()))
+    except Exception as exc:
+        traceback.print_exc()
+        detail = str(exc).strip() or type(exc).__name__
+        return f"Reference alignment skipped · {detail.splitlines()[0]}"
+    return ""
+
+
 def _fixed_reference_steps():
     return [
         item for item in _configured_steps()
         if item.get("type") == "object" and item.get("fixed", False)
     ]
+
+
+def _fixed_reference_step_name():
+    fixed = _fixed_reference_steps()
+    for wanted in ("reference", "parent"):
+        step = next((item for item in fixed if item.get("name") == wanted), None)
+        if step is not None:
+            return step.get("name", "")
+    return fixed[0].get("name", "") if len(fixed) == 1 else ""
 
 
 def _load_current_structure(*, trust_materialized: bool = False) -> str:
@@ -2894,6 +2919,9 @@ def _load_current_structure(*, trust_materialized: bool = False) -> str:
             traceback.print_exc()
         _panel._queue_preload_maintenance()
     else:
+        warning = _sync_row_reference_alignment()
+        if warning:
+            views[1].append(warning)
         _finish_console_views(*views)
         _evict_unneeded_objects()
         _kick_preload()
@@ -4076,6 +4104,8 @@ def _prepare_csv_load(
         raise ValueError(f"Unknown reference column: {reference_column}")
     persisted_config = dict(persisted_config or {})
     persisted_config["reference_column"] = reference_column
+    persisted_config["reference_auto_align"] = review_config.get(
+        "reference_auto_align", persisted_config.get("reference_auto_align", False) if same_active_csv or persisted else False)
     step_cmd = persisted_config.get("step_cmd", runtime.config.get("step_cmd", ""))
     bundle_view = bundle_view_config(review, canonical_csv, step_cmd=step_cmd,
                                      dataset=dataset, selected=selected_entry)
@@ -4412,6 +4442,7 @@ def _commit_prepared_directory_load(plan):
         STATE.id_column = ""
         STATE.label_column = ""
         STATE.reference_column = ""
+        STATE.reference_auto_align = False
         STATE.reference_track = {}
         STATE.view_colors = {}
         STATE.steps = []
@@ -4573,6 +4604,7 @@ def sa_load_groups(parent: str = "", review_path: str = "scene-review.json", res
         STATE.scene_groups, STATE.scene_parent = names, parent
         STATE.dataset_dir, STATE.csv_path, STATE.state_path = os.path.dirname(path), "", path
         STATE.reference_column, STATE.steps = "", []
+        STATE.reference_auto_align = False
         STATE.reference_track = {}
         STATE.view_colors = {}
         STATE.step_assets, STATE.step_materialized, STATE.materialized_paths = {}, {}, {}
@@ -7967,6 +7999,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         elif runtime.source_mode != "csv" or not same_source:
             config["score_guidance"] = {}
             config["reference_column"] = ""
+            config["reference_auto_align"] = False
             config["steps"] = []
             config["filter_presets"] = []
         worker_arguments = dict(arguments, validate_paths=False, restore_saved=resume_saved and not same_source, config_override=config)
@@ -8232,11 +8265,20 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             for name, _, _ in self._fixed_reference_objects()
         )
         return (id(STATE.dataset), STATE.dataset_generation,
-                STATE.current_entry_id(), owner, molecules)
+                STATE.current_entry_id(), owner, molecules, reference_molecules)
 
     def _view_is_current(self, identity):
         return (not self._closed and not _batch_owns_scene() and identity == self._view_identity()
                 and STATE.current_object in cmd.get_names("objects"))
+
+    def _toggle_reference_auto_align(self, enabled):
+        if self._csv_task_id or self._pending_navigation is not None or _batch_owns_scene():
+            self.reference_auto_align_action.setChecked(STATE.reference_auto_align)
+            return
+        STATE.reference_auto_align = enabled
+        self.comparison.close_pocket()
+        self._start_candidate_views()
+        _write_persisted_dataset_state(STATE.csv_path, background=True, force_review_override=True)
 
     def _fixed_reference_objects(self):
         objects = set(cmd.get_names("objects"))
@@ -8632,6 +8674,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._element_stick_sources = set()
         self._suspend_reference_tracks()
         self._restore_fixed_reference_views()
+        warning = _sync_row_reference_alignment()
+        if warning:
+            warnings = (*warnings, warning)
         owner = STATE.current_object
         reference_recipes = self._reference_track_recipes(owner)
         self.comparison.sync()
@@ -9323,6 +9368,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         view_available = ready and bool(STATE.current_object)
         self.column_picker.setEnabled(STATE.dataset is not None and STATE.source_mode == "csv" and not busy)
         self.table_options_button.setEnabled(STATE.dataset is not None and not busy)
+        self.reference_auto_align_action.setChecked(STATE.reference_auto_align)
+        self.reference_auto_align_action.setEnabled(
+            view_available and STATE.source_mode == "csv"
+            and bool(_fixed_reference_step_name())
+        )
         self.quick_views.setEnabled(view_available)
         self.view_open_button.setEnabled(view_available)
         if hasattr(self, "view_colors_button"):
