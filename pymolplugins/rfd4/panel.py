@@ -848,6 +848,14 @@ class WorkflowPanel(QtWidgets.QWidget):
         try:
             self.bridge.assert_current(self.current)
             view = self.sessions[self.current]["view"]
+            editors = view.get("structure", {}).get("condition_editors", {})
+            for chains in editors.get("centroids", {}).values():
+                missing = [item["chain"] for item in chains if item.get("target") is None]
+                if 0 < len(missing) < len(chains):
+                    raise ValueError(
+                        "C_CENTROID 缺少以下链的目标质心：%s。请设置全部链的质心，或清除所有质心。"
+                        % "、".join(missing)
+                    )
             payload = {"job_id": uuid.uuid4().hex, "session_id": self.current,
                        "revision": view["revision"], "options": self.generation_options()}
         except Exception as error:
