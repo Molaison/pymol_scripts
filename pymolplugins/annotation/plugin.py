@@ -80,7 +80,7 @@ from pymolplugins.annotation.review_file import (
     is_legacy_bundle_step, recover_review_view, validate_review_columns, write_review_override,
 )
 from pymolplugins.dataset.path_formats import rewrite_path
-from pymolplugins.targets.commands import _execute_checked
+from pymolplugins.core.exec_checked import _execute_checked
 from pymolplugins.core.source_paths import clean_pasted_path, file_url_path, is_file_url
 from pymolplugins.remote.ssh import (
     SshCancelled, SshClient, SshError, SshLocation, is_ssh_path, normalize_source_path,
@@ -8566,7 +8566,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         return owner, None, None, lambda _: _execute_checked(cmd, line)
 
     def _draw_candidate_view(self, owner, source, action, draw, data, exclusive):
-        from .bundle_view import _draw_bundle
+        from pymolplugins.presentation.bundle_view import _draw_bundle
         from pymolplugins.core.pymol_display import display_updates
         from pymolplugins.presentation import (
             draw_membrane,
@@ -8634,8 +8634,14 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 self._apply_view_colors(owner)
 
     def _render_candidate_view(self, owner, source, action, draw, data, exclusive):
-        from .bundle_view import (BundleMembraneLayer, CandidateCavity, _draw_bundle, _draw_bundle_membrane,
-                                  draw_candidate_cavity, prepare_candidate_cavity)
+        from pymolplugins.presentation.bundle_view import (
+            BundleMembraneLayer,
+            _draw_bundle,
+            _draw_bundle_membrane,
+            draw_candidate_cavity,
+            prepare_candidate_cavity,
+        )
+        from pymolplugins.presentation.selections import CandidateCavity
         from .review_membrane import MembraneNotice
         from .review_view_presets import draw_review_view
         from pymolplugins.core.pymol_display import display_updates

@@ -85,7 +85,7 @@ class ViewTools(QtWidgets.QDialog):
         self.tool.currentIndexChanged.connect(self._tool_changed)
         self.visible.toggled.connect(lambda: self._tool_changed(self.tool.currentIndex()))
         self._tool_changed(0)
-        from pymolplugins.annotation.panel_style import apply_style
+        from pymolplugins.ui.panel_style import apply_style
         apply_style(self, "rfd4ViewTools")
 
     def _tool_changed(self, mode):
@@ -99,13 +99,13 @@ class ViewTools(QtWidgets.QDialog):
         self.undo_button.setVisible(mode == 2)
 
     def _open_appearance(self, tab):
-        from pymolplugins.host.show_presets import show_presets
+        from pymolplugins.core.ui_actions import invoke_ui_action
 
         try:
             if not self.panel.current or self.panel._busy:
                 raise ValueError("请先打开一个结构，并等待当前操作结束。")
             source = self.panel.bridge.assert_current(self.panel.current)
-            show_presets(tab=tab, source=source)
+            invoke_ui_action("show_presets", tab=tab, source=source)
         except Exception as error:
             self.status.setText(str(error))
             self.status.set_error()

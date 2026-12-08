@@ -22,6 +22,20 @@ from pymolplugins.core.parameters import (  # noqa: E402
     extend_command,
     is_console_command,
 )
+from pymolplugins.core.ui_actions import (  # noqa: E402
+    has_ui_action,
+    register_ui_action,
+)
+
+
+def _open_show_presets_action(*args, **kwargs):
+    from pymolplugins.host.show_presets import show_presets
+
+    return show_presets(*args, **kwargs)
+
+
+if not has_ui_action("show_presets"):
+    register_ui_action("show_presets", _open_show_presets_action)
 from pymolplugins.host.help_catalog import (  # noqa: E402
     CATALOG_SCHEMA,
     category_help,

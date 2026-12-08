@@ -1,116 +1,54 @@
-"""Watch scene membership during an explicit comparison session."""
+"""Compatibility shim forwarding to canonical ``pymolplugins.ui.compare_scene``."""
 
-from collections import deque
+import sys
 
-from pymol import cmd
-from pymol.Qt import QtCore
+_prior_active = globals().get("_active")
+_prior_cls = globals().get("CompareScene")
 
-from .review_view_presets import loaded_molecules
-from .reference_track import molecule_identity
+from pymolplugins.ui import compare_scene as _canonical
 
-
-_active = None
-_POLL_INTERVAL_MS = 250
-_SCAN_INTERVAL_MS = 8
-_TEMPORARY = ("_pp_", "_sa_", "sa_compare_", "sa_pocket_", "sa_reference_", "sa_tx_")
+if _prior_active is not None and _canonical._active is None:
+    _canonical._active = _prior_active
 
 
-def molecule_signature(api, name):
-    state = api.get_object_state(name)
-    selection = f"%{name}"
-    geometry, bonds = _geometry_signature(api, selection, state)
-    first = api.get_coords(selection, 1) if state != 1 else None
-    return (molecule_identity(api, name), state, geometry, bonds,
-            first.tobytes() if first is not None else None)
-
-
-def _geometry_signature(api, selection, state):
-    get_bonds = getattr(api, "get_bonds", None)
-    if get_bonds is not None:
-        atoms = []
-        api.iterate_state(
-            state, selection, "record((segi, chain, resi, resn, name, elem, alt, formal_charge, vdw))",
-            space={"record": atoms.append},
-        )
-        coords = api.get_coords(selection, state)
-        geometry = (tuple(atoms), coords.tobytes() if coords is not None else None)
-        return geometry, tuple(get_bonds(selection, state))
-
-    model = api.get_model(selection, state)
-    atoms = tuple((a.segi, a.chain, a.resi, a.resn, a.name, a.symbol, a.alt, a.formal_charge,
-                   a.vdw, tuple(a.coord)) for a in model.atom)
-    bonds = tuple((tuple(bond.index), bond.order) for bond in model.bond)
-    return atoms, bonds
-
-
-class CompareScene:
-    def __init__(self, parent, changed, leave):
-        self.changed = changed
-        self.leave = leave
-        self.names = set()
-        self.molecules = {}
-        self._scan = None
-        self.timer = QtCore.QTimer(parent)
-        self.timer.setInterval(_POLL_INTERVAL_MS)
-        self.timer.timeout.connect(self._poll)
+def _rebind_legacy_class(cls, mod_name, canonical):
+    # Closures keep non-empty co_freevars so hot_reload._patch_class does not
+    # overwrite these rollback-safe delegators with old-module globals.
+    def _owner():
+        return sys.modules.get(mod_name, canonical)
 
     @property
-    def active(self):
-        return _active is self
+    def _active_prop(self):
+        return getattr(_owner(), "_active", None) is self
 
-    def start(self):
-        global _active
+    def _start(self):
+        mod = _owner()
         if self.active:
             return
-        if _active is not None:
-            _active.leave()
-        _active = self
-        self.names = set(cmd.get_names("objects"))
+        cur = getattr(mod, "_active", None)
+        if cur is not None and getattr(cur, "active", True):
+            cur.leave()
+        mod._active = self
+        self.names = set(canonical.cmd.get_names("objects"))
         self.molecules = self._molecules()
-        self.timer.start(_POLL_INTERVAL_MS)
+        self.timer.start(canonical._POLL_INTERVAL_MS)
 
-    def stop(self):
-        global _active
+    def _stop(self):
+        mod = _owner()
         if self.active:
-            _active = None
+            mod._active = None
         self.timer.stop()
         self._scan = None
         self.names.clear()
         self.molecules.clear()
 
-    def _sources(self):
-        return [name for name in loaded_molecules(cmd) if not name.startswith(_TEMPORARY)]
+    cls.active = _active_prop
+    cls.start = _start
+    cls.stop = _stop
 
-    def _molecules(self):
-        return {name: molecule_signature(cmd, name) for name in self._sources()}
 
-    def _poll(self):
-        current = set(cmd.get_names("objects"))
-        if self._scan is None:
-            self._scan = current, deque(self._sources()), {}
-        names, pending, molecules = self._scan
-        if pending:
-            name = pending.popleft()
-            if name in current:
-                molecules[name] = molecule_signature(cmd, name)
-        if pending:
-            # Yield to the viewport between source snapshots.
-            if self.timer.interval() != _SCAN_INTERVAL_MS:
-                self.timer.setInterval(_SCAN_INTERVAL_MS)
-            return
-        self._scan = None
-        if self.timer.interval() != _POLL_INTERVAL_MS:
-            self.timer.setInterval(_POLL_INTERVAL_MS)
-        # Objects loaded mid-scan are picked up by the next complete pass.
-        names.intersection_update(current)
-        molecules = {name: signature for name, signature in molecules.items() if name in names}
-        new, removed = names - self.names, self.names - names
-        modified = {name for name in molecules.keys() & self.molecules.keys()
-                    if molecules[name] != self.molecules[name]}
-        new |= modified
-        removed |= modified
-        self.names = names
-        self.molecules = molecules
-        if new or removed:
-            added = [name for name in molecules if name in new]
-            self.changed(added, removed)
+if isinstance(_prior_cls, type) and _prior_cls is not _canonical.CompareScene:
+    _rebind_legacy_class(_prior_cls, __name__, _canonical)
+del _prior_active, _prior_cls, _rebind_legacy_class
+
+sys.modules[__name__] = _canonical

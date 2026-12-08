@@ -12,7 +12,7 @@ import sys
 from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
-from pymolplugins.host.ui_icons import set_tool_icon
+from pymolplugins.ui.icons import set_tool_icon
 from .centroid_marker import CentroidMarker
 from .ui import CompactLabel, collapsible
 

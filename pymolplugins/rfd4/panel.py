@@ -10,7 +10,7 @@ import zipfile
 from pymol import cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
-from pymolplugins.annotation.panel_style import apply_style, thin_scrollbars
+from pymolplugins.ui.panel_style import apply_style, thin_scrollbars
 
 from .bridge import DisplayBridge
 from .centroid_marker import MARKER_PREFIX

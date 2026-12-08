@@ -15,8 +15,8 @@ from pymolplugins.alignment import (
     bake_object_pose,
     style_comparison_overlay,
 )
-from pymolplugins.annotation.compare_scene import CompareScene
-from pymolplugins.annotation.panel_style import apply_style
+from pymolplugins.ui.compare_scene import CompareScene
+from pymolplugins.ui.panel_style import apply_style
 from pymolplugins.core.pymol_display import display_updates
 from pymolplugins.presentation.presets import loaded_molecules
 from pymolplugins.scene import molecule_identity

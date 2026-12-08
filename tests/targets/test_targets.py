@@ -11,8 +11,18 @@ class ParserFakeCmd(FakeCmd):
     """Model the public ``cmd.do`` contract used by checked foreach dispatch."""
 
     def do(self, command, echo=1):
-        marker_clause = "; /__import__('pymolplugins.targets.commands'"
-        if marker_clause not in command:
+        marker_clause = next(
+            (
+                clause
+                for clause in (
+                    "; /__import__('pymolplugins.core.exec_checked'",
+                    "; /__import__('pymolplugins.targets.commands'",
+                )
+                if clause in command
+            ),
+            None,
+        )
+        if marker_clause is None:
             self.commands.append(command)
             return None
         original, marker_tail = command.rsplit(marker_clause, 1)

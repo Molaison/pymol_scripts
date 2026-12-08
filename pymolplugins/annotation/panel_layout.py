@@ -2,7 +2,7 @@
 
 from pymol.Qt import QtCore, QtWidgets
 
-from pymolplugins.host.ui_icons import set_tool_icon
+from pymolplugins.ui.icons import set_tool_icon
 
 from .qt_widgets import CollapsibleSection, ColumnPicker, qt_enum
 from .review_widgets import ScoreFooter

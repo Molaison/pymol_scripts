@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pymol import util
 
-from pymolplugins.annotation.compare_scene import molecule_signature
+from pymolplugins.scene.signatures import molecule_signature
 from pymolplugins.presentation.interface_atoms import draw_buried_unsatisfied, interface_atom_sticks
 from pymolplugins.presentation.interface_polar import capture_interface_polar, find_buried_unsatisfied
 from pymolplugins.presentation.presets import (
@@ -17,7 +17,7 @@ from pymolplugins.presentation.presets import (
 from pymolplugins.presentation.view_geometry import residue_key
 
 if TYPE_CHECKING:
-    from pymolplugins.annotation.bundle_view import CavityRender
+    from pymolplugins.presentation.bundle_view import CavityRender
 
 
 RADIUS = 5.0

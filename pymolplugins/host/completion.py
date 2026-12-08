@@ -228,3 +228,8 @@ def install_completions(api, callbacks):
     """Refresh after category imports which have legacy local completions."""
     return {name: register_completion(api, name, function)
             for name, function in callbacks.items()}
+
+
+from pymolplugins.core.parameters import set_completion_registrar as _set_completion_registrar
+
+_set_completion_registrar(register_completion)

@@ -33,6 +33,7 @@ LAYER_1_ENGINES = frozenset(
         "worker",
     }
 )
+SHARED_UI_PACKAGES = frozenset({"ui"})
 LAYER_2_WORKSPACES = frozenset(
     {
         "annotation",
@@ -43,7 +44,7 @@ LAYER_2_WORKSPACES = frozenset(
         "tasks",
     }
 )
-KNOWN_PACKAGES = LAYER_0_KERNEL | LAYER_1_ENGINES | LAYER_2_WORKSPACES
+KNOWN_PACKAGES = LAYER_0_KERNEL | LAYER_1_ENGINES | SHARED_UI_PACKAGES | LAYER_2_WORKSPACES
 
 # Pure non-UI packages that must NEVER import Qt.
 STRICT_NO_QT_PACKAGES = frozenset(
@@ -54,37 +55,12 @@ STRICT_NO_QT_PACKAGES = frozenset(
 # Rules:
 #   - NEVER add new entries here; fix the architecture instead.
 #   - Removing a legacy dependency must also remove its entry here so this set
-#     strictly shrinks toward empty across Phases 2-4.
+#     strictly shrinks toward empty.
 LEGACY_CROSS_LAYER_RATCHET = frozenset(
     {
-        ("collections/plugin.py", "pymolplugins.annotation.panel_style", "workspace->annotation"),
-        ("core/parameters.py", "pymolplugins.host.completion", "L0->upper"),
-        ("host/compare_structures.py", "pymolplugins.annotation.compare_scene", "host->annotation"),
-        ("host/compare_structures.py", "pymolplugins.annotation.panel_style", "host->annotation"),
-        ("host/focus_pocket.py", "pymolplugins.annotation.bundle_view", "host->annotation"),
-        ("host/focus_pocket.py", "pymolplugins.annotation.compare_scene", "host->annotation"),
-        ("host/focus_pocket.py", "pymolplugins.annotation.panel_style", "host->annotation"),
-        ("host/focus_pocket.py", "pymolplugins.annotation.view_controls", "host->annotation"),
-        ("host/focus_pocket.py", "pymolplugins.annotation.view_jobs", "host->annotation"),
-        ("host/focus_view.py", "pymolplugins.annotation.bundle_view", "host->annotation"),
-        ("host/focus_view.py", "pymolplugins.annotation.compare_scene", "host->annotation"),
-        ("host/interactive_focus.py", "pymolplugins.annotation.compare_scene", "host->annotation"),
         ("host/plugin.py", "pymolplugins.annotation.plugin", "host->annotation"),
-        ("host/show_presets.py", "pymolplugins.annotation.bundle_view", "host->annotation"),
-        ("host/show_presets.py", "pymolplugins.annotation.panel_style", "host->annotation"),
-        ("host/show_presets.py", "pymolplugins.annotation.view_controls", "host->annotation"),
-        ("host/show_presets.py", "pymolplugins.annotation.view_jobs", "host->annotation"),
-        ("host/wizard.py", "pymolplugins.annotation.panel_style", "host->annotation"),
-        ("navigation/commands.py", "pymolplugins.targets.commands", "L1->L2"),
-        ("remote/otp.py", "pymolplugins.annotation.ai_provider", "L1->L2"),
-        ("residues/panel.py", "pymolplugins.host.show_presets", "L1->L2"),
-        ("rfd4/panel.py", "pymolplugins.annotation.panel_style", "workspace->annotation"),
-        ("rfd4/session_history.py", "pymolplugins.annotation.panel_style", "workspace->annotation"),
-        ("rfd4/tools.py", "pymolplugins.annotation.panel_style", "workspace->annotation"),
-        ("styles/qt_plugin.py", "pymolplugins.host.show_presets", "L1->L2"),
         ("targets/batch_review.py", "pymolplugins.annotation.review_file", "workspace->annotation"),
         ("targets/batch_widgets.py", "pymolplugins.annotation.plugin", "workspace->annotation"),
-        ("targets/batch_widgets.py", "pymolplugins.annotation.qt_widgets", "workspace->annotation"),
     }
 )
 
@@ -92,7 +68,6 @@ LEGACY_CROSS_LAYER_RATCHET = frozenset(
 # cross-layer ratchet edges. Must strictly shrink toward empty over time.
 LEGACY_CLEAN_PACKAGE_CYCLES = frozenset(
     {
-        ("host", "rfd4", "targets", "tasks"),
         ("interactions", "presentation", "remote"),
         ("residues", "styles"),
     }
@@ -156,18 +131,28 @@ def _iter_imported_modules(path: Path) -> Iterable[str]:
                 (isinstance(fn, ast.Attribute) and fn.attr == "import_module")
                 or (isinstance(fn, ast.Name) and fn.id in import_module_aliases)
             )
-            if not is_import_module:
+            is_dunder_import = (
+                (isinstance(fn, ast.Name) and fn.id == "__import__")
+                or (isinstance(fn, ast.Attribute) and fn.attr == "__import__")
+            )
+            if not (is_import_module or is_dunder_import):
                 continue
             name_node = node.args[0] if node.args else None
             pkg_node = node.args[1] if len(node.args) >= 2 else None
+            fromlist_node = node.args[3] if is_dunder_import and len(node.args) >= 4 else None
+            level_node = node.args[4] if is_dunder_import and len(node.args) >= 5 else None
             for kw in node.keywords:
                 if kw.arg == "name":
                     name_node = kw.value
                 elif kw.arg == "package":
                     pkg_node = kw.value
+                elif is_dunder_import and kw.arg == "fromlist":
+                    fromlist_node = kw.value
+                elif is_dunder_import and kw.arg == "level":
+                    level_node = kw.value
             if isinstance(name_node, ast.Constant) and isinstance(name_node.value, str):
                 arg = name_node.value
-                if arg.startswith("."):
+                if is_import_module and arg.startswith("."):
                     dots = len(arg) - len(arg.lstrip("."))
                     if isinstance(pkg_node, ast.Constant) and isinstance(pkg_node.value, str):
                         base_parts = pkg_node.value.split(".")
@@ -175,7 +160,28 @@ def _iter_imported_modules(path: Path) -> Iterable[str]:
                         base_parts = pkg_parts
                     yield _resolve_relative(base_parts, dots, arg[dots:] or None)
                 else:
-                    yield arg
+                    base = arg
+                    if (
+                        is_dunder_import
+                        and isinstance(level_node, ast.Constant)
+                        and isinstance(level_node.value, int)
+                        and not isinstance(level_node.value, bool)
+                        and level_node.value > 0
+                    ):
+                        base = _resolve_relative(pkg_parts, level_node.value, arg or None)
+                    if base:
+                        yield base
+                    if is_dunder_import and isinstance(
+                        fromlist_node, (ast.Tuple, ast.List, ast.Set)
+                    ):
+                        for elt in fromlist_node.elts:
+                            if (
+                                isinstance(elt, ast.Constant)
+                                and isinstance(elt.value, str)
+                                and elt.value
+                                and elt.value != "*"
+                            ):
+                                yield f"{base}.{elt.value}" if base else elt.value
 
 
 def _is_qt_module(module: str) -> bool:
@@ -204,8 +210,10 @@ def _collect_cross_layer_violations() -> Set[Tuple[str, str, str]]:
             dst_mod = ".".join(parts[:3]) if len(parts) >= 3 else module
             if src in LAYER_0_KERNEL and dst not in LAYER_0_KERNEL:
                 violations.add((rel, dst_mod, "L0->upper"))
-            elif src in LAYER_1_ENGINES and dst in LAYER_2_WORKSPACES:
+            elif src in LAYER_1_ENGINES and dst in (SHARED_UI_PACKAGES | LAYER_2_WORKSPACES):
                 violations.add((rel, dst_mod, "L1->L2"))
+            elif src in SHARED_UI_PACKAGES and dst in LAYER_2_WORKSPACES:
+                violations.add((rel, dst_mod, "ui->workspace"))
             elif src == "host" and dst == "annotation":
                 violations.add((rel, dst_mod, "host->annotation"))
             elif src in {"collections", "targets", "rfd4"} and dst == "annotation":
@@ -375,9 +383,11 @@ class LayerBoundaryTests(unittest.TestCase):
             (src_file.split("/", 1)[0], dst_mod.split(".")[1])
             for src_file, dst_mod, _ in LEGACY_CROSS_LAYER_RATCHET
         }
-        raw_graph = _package_dependency_graph(exclude_edges={("core", "host")})
+        raw_graph = _package_dependency_graph()
         for comp in _tarjan_sccs(raw_graph):
+            self.assertNotIn("core", comp)
             self.assertNotIn("scene", comp)
+            self.assertNotIn("ui", comp)
 
         clean_graph = _package_dependency_graph(exclude_edges=legacy_pkg_edges)
         clean_sccs = _tarjan_sccs(clean_graph)

@@ -5,7 +5,7 @@ from html import escape
 import traceback
 
 from pymolplugins import __version__
-from pymolplugins.annotation.panel_style import apply_style
+from pymolplugins.ui.panel_style import apply_style
 from .help_catalog import exact_help
 
 

@@ -11,7 +11,7 @@ import traceback
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from itertools import chain
 
-from pymolplugins.annotation.panel_style import apply_style
+from pymolplugins.ui.panel_style import apply_style
 from . import core
 
 _dialog = None

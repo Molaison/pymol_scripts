@@ -52,7 +52,7 @@ except ImportError:
         NavigationSession,
     )
 
-from pymolplugins.targets.commands import _execute_checked as _execute_checked_command
+from pymolplugins.core.exec_checked import _execute_checked as _execute_checked_command
 
 
 STRUCTURE_PATTERN = r"^.+\.(?:pdb|cif)(?:\.gz)?$"

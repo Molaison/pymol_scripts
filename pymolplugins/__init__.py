@@ -6,3 +6,40 @@ adapter boundary; pure computation lives under :mod:`pymolplugins.core`.
 """
 
 __version__ = "0.23.0"
+_installing_default_hooks = False
+
+
+def _install_default_hooks() -> None:
+    """Wire lazy Layer 2 providers at the package composition root (zero Qt/PyMOL)."""
+    global _installing_default_hooks
+    if _installing_default_hooks:
+        return
+    _installing_default_hooks = True
+    try:
+        from pymolplugins.core import parameters as _parameters
+        from pymolplugins.core import ui_actions as _ui_actions
+
+        def _lazy_show_presets(*args, **kwargs):
+            from pymolplugins.host.show_presets import show_presets
+
+            return show_presets(*args, **kwargs)
+
+        def _lazy_register_completion(api, name, function):
+            if not hasattr(api, "auto_arg") or not hasattr(api, "Shortcut"):
+                return 0
+            from pymolplugins.host.completion import register_completion
+
+            return register_completion(api, name, function)
+
+        if hasattr(_ui_actions, "has_ui_action") and not _ui_actions.has_ui_action("show_presets"):
+            _ui_actions.register_ui_action("show_presets", _lazy_show_presets)
+        if (
+            hasattr(_parameters, "set_completion_registrar")
+            and getattr(_parameters, "_completion_registrar", None) is None
+        ):
+            _parameters.set_completion_registrar(_lazy_register_completion)
+    finally:
+        _installing_default_hooks = False
+
+
+_install_default_hooks()

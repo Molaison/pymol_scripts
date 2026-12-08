@@ -26,7 +26,7 @@ def custom_provider_process():
         executable = executable.with_name("python.exe")
     if not executable.is_file():
         raise ValueError("Cannot find the Python interpreter beside PyMOL")
-    return str(executable), [str(Path(__file__).with_name("ai_provider.py"))]
+    return str(executable), [str(Path(__file__).resolve().parents[1] / "remote" / "ai_provider.py")]
 
 
 def connection_settings():
@@ -40,7 +40,7 @@ def connection_settings():
     key = _SESSION_API_KEY
     protected = settings.value("protected_key", "") if os.name == "nt" else ""
     if protected:
-        from .ai_provider import unprotect_api_key
+        from pymolplugins.remote.ai_provider import unprotect_api_key
         key = unprotect_api_key(str(protected))
     connection["api_key"] = key
     return connection
@@ -170,7 +170,7 @@ class AIConnectionDialog(QtWidgets.QDialog):
                     raise ValueError("Enter an API key")
             protected = ""
             if self.remember.isChecked() and connection["api_key"]:
-                from .ai_provider import protect_api_key
+                from pymolplugins.remote.ai_provider import protect_api_key
                 protected = protect_api_key(connection["api_key"])
             settings = window_settings()
             settings.beginGroup("ai_commands")
@@ -195,7 +195,7 @@ class AIConnectionDialog(QtWidgets.QDialog):
 
 def provider_process():
     """Return a launch path for the interpreter that actually owns the file."""
-    script = Path(__file__).with_name("ai_provider.py")
+    script = Path(__file__).resolve().parents[1] / "remote" / "ai_provider.py"
     if os.name != "nt":
         return sys.executable, [str(script)]
     path = PureWindowsPath(script)

@@ -6,15 +6,11 @@ import re
 from pymol import cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
-from pymolplugins.host.ui_icons import set_tool_icon
+from pymolplugins.ui.collapsible import CollapsibleSection, qt_enum
+from pymolplugins.ui.icons import set_tool_icon
 from .filter_values import FilterValueCatalog
 from .filtering import COMPARISON_OPERATORS, TEXT_OPERATORS, column_expression, compile_view
 from .history_store import fuzzy_matches
-
-
-def qt_enum(group, name):
-    value = getattr(QtCore.Qt, name, None)
-    return value if value is not None else getattr(getattr(QtCore.Qt, group), name)
 
 
 class ScoresTable(QtWidgets.QTableView):
@@ -628,24 +624,3 @@ class AnnotationShortcuts(QtCore.QObject):
                 break
             widget = widget.parentWidget()
         return True
-
-
-class CollapsibleSection(QtWidgets.QWidget):
-    def __init__(self, title, parent=None, expanded=False):
-        super().__init__(parent)
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.toggle = QtWidgets.QToolButton()
-        self.toggle.setText(title)
-        self.toggle.setCheckable(True)
-        self.toggle.setToolButtonStyle(qt_enum("ToolButtonStyle", "ToolButtonTextBesideIcon"))
-        self.content = QtWidgets.QWidget()
-        layout.addWidget(self.toggle)
-        layout.addWidget(self.content)
-        self.toggle.toggled.connect(self.set_expanded)
-        self.toggle.setChecked(bool(expanded))
-        self.set_expanded(bool(expanded))
-
-    def set_expanded(self, expanded):
-        self.content.setVisible(bool(expanded))
-        set_tool_icon(self.toggle, "down" if expanded else "right")

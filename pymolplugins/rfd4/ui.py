@@ -1,7 +1,7 @@
 """Small native Qt components; never change the application's stylesheet."""
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
-from pymolplugins.host.ui_icons import set_tool_icon
+from pymolplugins.ui.icons import set_tool_icon
 
 
 class CompactLabel(QtWidgets.QLabel):

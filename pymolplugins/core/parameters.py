@@ -10,6 +10,8 @@ from __future__ import annotations
 import math
 import re
 import inspect
+import sys
+import weakref
 from collections.abc import Iterable
 from functools import wraps
 from typing import Any, Callable, List, Optional
@@ -18,6 +20,89 @@ from typing import Any, Callable, List, Optional
 _TRUE_TOKENS = frozenset(("1", "true", "on", "yes", "y", "t"))
 _FALSE_TOKENS = frozenset(("0", "false", "off", "no", "n", "f"))
 _CONSOLE_ADAPTER_MARKER = "_pymolplugins_console_adapter"
+_completion_registrar: Optional[Callable[[Any, str, Callable[..., Any]], Any]] = None
+_pending_completions: List[tuple] = []
+_active_flush_keys: Optional[set] = None
+
+
+def _api_identity_key(api: Any) -> int:
+    """Return an identity key consistent across an object and its weakref.proxy."""
+    if isinstance(api, weakref.ProxyTypes):
+        # Force dereference first so dead proxies raise ReferenceError immediately.
+        getattr(api, "__class__")
+    try:
+        return id(api.__dict__)
+    except AttributeError:
+        pass
+    if isinstance(api, weakref.ProxyTypes):
+        target = getattr(getattr(api, "__dir__", None), "__self__", None)
+        if target is not None and not isinstance(target, weakref.ProxyTypes):
+            return id(target)
+    if hasattr(api, "auto_arg"):
+        return id(api.auto_arg)
+    return id(api)
+
+
+def set_completion_registrar(
+    registrar: Optional[Callable[[Any, str, Callable[..., Any]], Any]]
+) -> None:
+    """Install a Layer 2 completion registrar and flush buffered registrations."""
+    global _completion_registrar, _active_flush_keys
+    _completion_registrar = registrar
+    if registrar is None or not _pending_completions:
+        return
+    pending = _pending_completions[:]
+    _pending_completions.clear()
+    # Keep only the most recent queued entry per (api_identity, command_name)
+    # and skip dead weakrefs/proxies without letting one expired proxy drop others.
+    latest_by_key = {}
+    ordered_keys = []
+    for api_ref, name, function in pending:
+        try:
+            api = api_ref() if isinstance(api_ref, weakref.ReferenceType) else api_ref
+            if api is None:
+                continue
+            key = (_api_identity_key(api), name)
+        except ReferenceError:
+            continue
+        if key not in latest_by_key:
+            ordered_keys.append(key)
+        latest_by_key[key] = (api, name, function)
+
+    previous_flush = _active_flush_keys
+    flush_keys = set() if previous_flush is None else previous_flush
+    _active_flush_keys = flush_keys
+    try:
+        for key in ordered_keys:
+            if key in flush_keys:
+                continue
+            api, name, function = latest_by_key[key]
+            try:
+                registrar(api, name, function)
+            except ReferenceError:
+                continue
+            flush_keys.add(key)
+    finally:
+        _active_flush_keys = previous_flush
+
+
+def _notify_completion(command_api: Any, name: str, function: Callable[..., Any]) -> None:
+    if _completion_registrar is not None:
+        if _active_flush_keys is not None:
+            try:
+                _active_flush_keys.add((_api_identity_key(command_api), name))
+            except ReferenceError:
+                return
+        try:
+            _completion_registrar(command_api, name, function)
+        except ReferenceError:
+            return
+        return
+    try:
+        api_ref: Any = weakref.ref(command_api)
+    except TypeError:
+        api_ref = command_api
+    _pending_completions.append((api_ref, name, function))
 
 
 def _literal_fields(text: str):
@@ -141,13 +226,11 @@ def extend_command(
         command_api.extend(name, adapted)
         # PyMOL parsing.LITERAL: preserve the complete quoted regex and template.
         command_api.keyword[name][4] = 20
-        from pymolplugins.host.completion import register_completion
-        register_completion(command_api, name, function)
+        _notify_completion(command_api, name, function)
         return adapted
     adapted = console_command(function)
     command_api.extend(name, adapted)
-    from pymolplugins.host.completion import register_completion
-    register_completion(command_api, name, function)
+    _notify_completion(command_api, name, function)
     return adapted
 
 
@@ -282,3 +365,10 @@ def sanitize_name(
         limit = as_int(max_length, minimum=1, name="max_length")
         text = text[:limit].rstrip("_.-") or "_"[:limit]
     return text
+
+
+if _completion_registrar is None:
+    _root_pkg = sys.modules.get("pymolplugins")
+    _install_hooks = getattr(_root_pkg, "_install_default_hooks", None)
+    if callable(_install_hooks):
+        _install_hooks()

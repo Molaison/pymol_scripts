@@ -357,5 +357,5 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
 
 
 def show_panel():
-    from pymolplugins.host.show_presets import show_presets
-    return show_presets(tab="color", palette="residue_layers")
+    from pymolplugins.core.ui_actions import invoke_ui_action
+    return invoke_ui_action("show_presets", tab="color", palette="residue_layers")

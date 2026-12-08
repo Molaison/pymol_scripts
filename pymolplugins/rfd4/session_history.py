@@ -4,7 +4,7 @@ import re
 
 from pymol.Qt import QtCore, QtWidgets
 
-from pymolplugins.annotation.panel_style import apply_style
+from pymolplugins.ui.panel_style import apply_style
 
 
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")

@@ -6,7 +6,7 @@ from uuid import uuid4
 from pymol import cmd
 from pymol.Qt import QtCore
 from pymol.wizard import Wizard
-from pymolplugins.annotation.compare_scene import molecule_signature
+from pymolplugins.scene.signatures import molecule_signature
 from pymolplugins.core.pymol_display import display_updates
 
 from .focus_input import FocusClickInput

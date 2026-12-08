@@ -15,6 +15,9 @@ running = False
 # Owners whose current objects represent live data, jobs, windows, singletons,
 # or canonical enum/contract identities that must not split across reloads.
 _KEEP = {
+    "core.exec_checked": ("_PENDING_EXECUTIONS", "ForeachCommandError"),
+    "core.parameters": ("_completion_registrar", "_pending_completions"),
+    "core.ui_actions": ("_ACTIONS",),
     "annotation.plugin": ("STATE", "_panel"),
     "styles.registry": ("_REGISTRY",),
     "scene.roles": (
@@ -48,6 +51,14 @@ _KEEP = {
     ),
     "presentation.reconciler": ("_ACTIVE_DERIVED_BY_API",),
     "presentation.presets": ("_OVERLAYS", "_BASE_STATE", "_CAVITY_RENDERER"),
+    "presentation.bundle_view": (
+        "_BUNDLE_LEGENDS",
+        "BundleViewRequest",
+        "BundleMembraneLayer",
+        "CavityRender",
+    ),
+    "ui.collapsible": ("CollapsibleSection",),
+    "ui.compare_scene": ("_active", "CompareScene"),
     "host.updater_widgets": ("_controller",),
     "host.compare_structures": ("_dialog",),
     "host.show_presets": ("_dialog", "_SHARED_SCENE", "_SHARED_RECONCILER"),
@@ -88,6 +99,9 @@ def _assignment_name(node):
         target = node.targets[0]
         if isinstance(target, ast.Name):
             return target.id
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        if isinstance(node.target, ast.Name):
+            return node.target.id
     return None
 
 
@@ -241,6 +255,7 @@ def refresh(modules=""):
         )
     from pymol import cmd
     keywords = getattr(cmd, "keyword", {}).copy()
+    deferred_class_patches = []
     running = True
     try:
         for name, module, _, _, code in prepared:
@@ -251,6 +266,21 @@ def refresh(modules=""):
                 parent_mod = sys.modules.get(parent_name)
                 if parent_mod is not None:
                     setattr(parent_mod, attr_name, current)
+            if current is module or current is None:
+                keep = set(_KEEP.get(name.removeprefix(PACKAGE + "."), ()))
+                if keep:
+                    for key, old in snapshots[name].items():
+                        if key not in keep or getattr(old, "__module__", None) != name:
+                            continue
+                        new = getattr(module, key, None)
+                        if (
+                            old is not new
+                            and isinstance(old, type)
+                            and isinstance(new, type)
+                            and old.__name__ == new.__name__
+                        ):
+                            deferred_class_patches.append((old, new))
+                            setattr(module, key, old)
         if {"pymolplugins.styles.presets", "pymolplugins.styles.registry"} & edited.keys():
             from pymolplugins.styles import registry
             from pymolplugins.styles.presets import PRESETS, validate_presets
@@ -262,6 +292,10 @@ def refresh(modules=""):
             _sync_presentation_registries(
                 pres_registry, snapshots["pymolplugins.presentation.registry"]
             )
+        root_pkg = sys.modules.get(PACKAGE)
+        install_hooks = getattr(root_pkg, "_install_default_hooks", None)
+        if callable(install_hooks):
+            install_hooks()
     except Exception:
         for name, module, _, _, _ in prepared:
             vars(module).clear()
@@ -288,6 +322,9 @@ def refresh(modules=""):
         raise
     finally:
         running = False
+
+    for old, new in deferred_class_patches:
+        _patch_class(old, new)
 
     for name, module, path, source, _ in prepared:
         target = sys.modules.get(name, module)

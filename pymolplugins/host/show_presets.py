@@ -3,10 +3,10 @@
 from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
-from pymolplugins.annotation.bundle_view import draw_candidate_cavity, prepare_candidate_cavity
-from pymolplugins.annotation.panel_style import apply_style
-from pymolplugins.annotation.view_controls import CavityControls, ViewLayers
-from pymolplugins.annotation.view_jobs import ViewJobs
+from pymolplugins.presentation.bundle_view import draw_candidate_cavity, prepare_candidate_cavity
+from pymolplugins.ui.panel_style import apply_style
+from pymolplugins.ui.view_controls import CavityControls, ViewLayers
+from pymolplugins.ui.view_jobs import ViewJobs
 from pymolplugins.presentation import (
     SHOW_PRESETS,
     CandidateCavity,
@@ -511,3 +511,8 @@ def show_presets(tab=None, source=None, palette=None):
 def _release_dialog(_result):
     global _dialog
     _dialog = None
+
+
+from pymolplugins.core.ui_actions import register_ui_action as _register_ui_action
+
+_register_ui_action("show_presets", show_presets)

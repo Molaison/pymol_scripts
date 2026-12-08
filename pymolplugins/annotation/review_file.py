@@ -10,6 +10,7 @@ import posixpath
 import tempfile
 
 from pymolplugins.core.windows_paths import windows_long_path
+from pymolplugins.presentation.bundle_manifest import bundle_matches_table, bundle_table_name
 from .command_templates import validate_commands
 from .filtering import validate_filter_presets
 from .review_steps import effective_steps, validate_steps
@@ -58,16 +59,6 @@ class ReviewFile:
     layers: tuple = ()
 
 
-def bundle_table_name(raw):
-    if not isinstance(raw, dict) or raw.get("mode") != "bundle":
-        return ""
-    name = raw.get("scores_file", "sum_scores.csv")
-    if not isinstance(name, str) or not name.strip():
-        return ""
-    name = ntpath.normpath(name)
-    return name if ntpath.basename(name) == name else ""
-
-
 def review_table_layer(path, raw, table_path):
     """Read the table options of a PyMOL skill bundle alongside its declared table."""
     if not isinstance(raw, dict) or ntpath.basename(path) != "review.json":
@@ -96,12 +87,6 @@ def _uses_bundle_sidecar(step_cmd):
     text_call = '/bundle_renderer("{object}", str(bundle_source))'
     path_call = '/bundle_renderer("{object}", bundle_source)'
     return is_legacy_bundle_step(step_cmd.replace(text_call, path_call))
-
-
-def bundle_matches_table(raw, table_path):
-    source = parse_ssh_path(table_path).path if is_ssh_path(table_path) else table_path
-    compare = ntpath.normcase if os.name == "nt" and not is_ssh_path(table_path) else str
-    return compare(ntpath.basename(source)) == compare(bundle_table_name(raw))
 
 
 def _interface_bundle_config(table_path, step_cmd, dataset, selected):

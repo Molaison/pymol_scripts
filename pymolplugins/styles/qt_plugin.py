@@ -49,9 +49,9 @@ def quick_style_preset(
 
 def show_macaron_dialog():
     """Open Macaron in the unified Color page."""
-    from pymolplugins.host.show_presets import show_presets
+    from pymolplugins.core.ui_actions import invoke_ui_action
 
-    return show_presets(tab="color", palette="macaron_palette")
+    return invoke_ui_action("show_presets", tab="color", palette="macaron_palette")
 
 
 cmd.extend("apply_custom_style", apply_custom_style)

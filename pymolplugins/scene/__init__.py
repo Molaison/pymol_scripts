@@ -32,6 +32,9 @@ from .roles import (
     SceneRole,
     TargetScope,
 )
+from .signatures import (
+    molecule_signature,
+)
 
 __all__ = (
     "CameraGuard",
@@ -53,5 +56,6 @@ __all__ = (
     "ViewSpec",
     "effective_base_view",
     "molecule_identity",
+    "molecule_signature",
     "reset_molecule_identity",
 )

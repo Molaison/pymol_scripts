@@ -94,7 +94,7 @@ def get_otp_settings(profile, config=""):
         entry = _read_store(path).get(key)
         if entry is None:
             return dict(secret="", remember=False, prompt=DEFAULT_OTP_PROMPT, enabled=False)
-        from ..annotation.ai_provider import unprotect_api_key
+        from .ai_provider import unprotect_api_key
         try:
             secret = validate_otp_secret(unprotect_api_key(entry["protected_secret"]))
             prompt = _prompt_pattern(entry.get("prompt"))
@@ -114,7 +114,7 @@ def configure_otp(profile, secret="", config="", remember=False, prompt=DEFAULT_
         if settings["remember"]:
             if os.name != "nt":
                 raise OSError("Remembering SSH OTP is supported only with Windows DPAPI; use session-only OTP here.")
-            from ..annotation.ai_provider import protect_api_key
+            from .ai_provider import protect_api_key
             data[key] = dict(protected_secret=protect_api_key(secret), prompt=prompt)
             _write_store(path, data)
         elif key in data:

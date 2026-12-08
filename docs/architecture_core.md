@@ -18,6 +18,10 @@ Layer 2: Workspaces & UI (workflow orchestration, Qt panels, menu dispatch)
   annotation/   collections/   targets/   rfd4/   host/   tasks/
       │
       ▼
+Shared Qt UI Foundation (reusable Qt primitives; never imports Layer 2)
+  ui/
+      │
+      ▼
 Layer 1: Orthogonal Domain Engines (UI-agnostic capabilities)
   alignment/    presentation/  dataset/   interactions/   geometry/
   styles/       residues/      follow/    grouping/       navigation/
@@ -115,6 +119,14 @@ Stage 3: FINISH      — Style presets, fixed color overrides, Role context fini
   sampling shared by `annotation`, `targets`, `remote`, and `collections`),
   extracted pure `presentation/command_templates.py`, and shrank the cross-layer
   ratchet to 28 edges.
-- **Phase 5 (Next)**: Eliminate remaining Layer 0/1 → Layer 2 and `host`/`targets`
-  → `annotation` ratchet edges (shared UI theme/widgets, focus/geometry/remote
-  decoupling) and continue decomposing `annotation/plugin.py` into thin controllers.
+- **Phase 5 (Implemented)**: Eliminated all upward layer leaks (`L0 -> upper`
+  = 0, `L1 -> L2` = 0) via `core/exec_checked.py`, `core/ui_actions.py`,
+  completion registrar inversion in `core/parameters.py`, and
+  `remote/ai_provider.py`; extracted `scene/signatures.py`,
+  `presentation/bundle_view.py`, and the shared Qt foundation `pymolplugins/ui/`
+  (`panel_style`, `icons`, `view_controls`, `view_jobs`, `compare_scene`,
+  `collapsible`); eliminated the 4-package `("host", "rfd4", "targets", "tasks")`
+  cycle and shrank the cross-layer ratchet from 28 to 3 edges.
+- **Phase 6 (Next)**: Break the remaining 2 Layer-1 package cycles
+  (`interactions/presentation/remote`, `residues/styles`) and continue decomposing
+  `annotation/plugin.py` into thin workflow controllers.
