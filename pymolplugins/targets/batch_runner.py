@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import traceback
 
-from pymolplugins.annotation.materializer import DirectMaterializer
+from pymolplugins.dataset.materializer import DirectMaterializer
 from .batch_sources import file_stamp
 
 

@@ -1,25 +1,27 @@
-"""Dataset source adapters for Structure Annotator."""
+"""Compatibility package re-exporting ``pymolplugins.dataset.sources``."""
 
-from .csv_source import (
+from pymolplugins.dataset.sources import (
     AUTO_DELIMITER,
     CSVSource,
     DEFAULT_ENCODING,
-    CsvDatasetSource,
-    CsvSourceConfig,
-    CsvSourceError,
-    load_csv_dataset,
-)
-from .directory import (
     DEFAULT_STRUCTURE_PATTERN,
     DIRECTORY_COLUMNS,
+    CsvDatasetSource,
+    CsvReadCancelled,
+    CsvSourceConfig,
+    CsvSourceError,
     DirectoryDatasetSource,
     DirectorySource,
     DirectorySourceConfig,
     DirectorySourceError,
+    SshPathResolution,
     directory_entry_id,
+    load_csv_dataset,
     load_directory_dataset,
+    load_ssh_directory,
+    read_csv_header,
+    resolve_ssh_dataset,
 )
-
 
 __all__ = [
     "AUTO_DELIMITER",
@@ -28,13 +30,18 @@ __all__ = [
     "DEFAULT_STRUCTURE_PATTERN",
     "DIRECTORY_COLUMNS",
     "CsvDatasetSource",
+    "CsvReadCancelled",
     "CsvSourceConfig",
     "CsvSourceError",
     "DirectoryDatasetSource",
     "DirectorySource",
     "DirectorySourceConfig",
     "DirectorySourceError",
+    "SshPathResolution",
     "directory_entry_id",
     "load_csv_dataset",
     "load_directory_dataset",
+    "load_ssh_directory",
+    "read_csv_header",
+    "resolve_ssh_dataset",
 ]

@@ -9,9 +9,9 @@ import traceback
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
-from pymolplugins.annotation.mapping_store import read_mapping_store_readonly
 from pymolplugins.annotation.qt_widgets import CollapsibleSection
-from pymolplugins.annotation.sources.csv_source import read_csv_header
+from pymolplugins.dataset.mapping_store import read_mapping_store_readonly
+from pymolplugins.dataset.sources.csv_source import read_csv_header
 from pymolplugins.host.ui_icons import set_tool_icon
 from .batch_review import ComparisonReview, prepare_comparison_review, write_comparison_review
 from .batch_runner import BatchRunner

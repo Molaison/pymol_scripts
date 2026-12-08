@@ -509,7 +509,7 @@ class SshClient:
         return self._cluster_request(operation, {"method": method, "need_file": need_file}, cancel_event)
 
     def _cluster_request(self, operation, options, cancel_event):
-        engine = Path(__file__).parents[1] / "annotation" / "cluster_engine.py"
+        engine = Path(__file__).parents[1] / "dataset" / "clustering.py"
         environment = Path(__file__).with_name("cluster_environment.py")
         encoded = base64.b64encode(zlib.compress(engine.read_bytes())).decode("ascii")
         setup = base64.b64encode(zlib.compress(environment.read_bytes())).decode("ascii")

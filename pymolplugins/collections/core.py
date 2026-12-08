@@ -24,6 +24,10 @@ from contextlib import contextmanager
 from itertools import product
 from uuid import uuid4
 
+_PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])
+if _PACKAGE_ROOT not in sys.path:
+    sys.path.insert(0, _PACKAGE_ROOT)
+
 ORIENTATION_KEYS = ("target", "binder", "orientation", "reference",
                     "frame_selection", "symmetry_axis")
 STALE_POSE = "源结构坐标已变化，请重新应用朝向后再导出。"
@@ -347,57 +351,16 @@ def _resolve_structure_path(root, value):
 
 
 def _quantile_edges(values, bins):
-    fractions = np.arange(1, bins) / bins
-    with np.errstate(over="ignore", invalid="ignore"):
-        estimates = np.quantile(values, fractions)
-    overflowed = ~np.isfinite(estimates)
-    if overflowed.any():
-        # Halving the inputs keeps the gaps within the float64 range.
-        estimates[overflowed] = 2 * np.quantile(values * 0.5, fractions[overflowed])
-    cuts = np.unique(estimates)
-    minimum = values.min()
-    if cuts.size and cuts[0] == minimum:
-        cuts = cuts[1:]
-        if cuts.size:
-            return cuts.tolist()
-        higher = values[values > minimum]
-        return [float(higher.min())] if higher.size else []
-    return cuts.tolist()
+    from pymolplugins.dataset.sampling import quantile_edges
+
+    return quantile_edges(values, bins)
 
 
 def make_strata(rows, specs, seed, saved_edges=None):
     """Joint quantile cells with ordered cutoffs for repeated metric names."""
-    ordered = isinstance(saved_edges, list)
-    if ordered and len(saved_edges) != len(specs):
-        raise ValueError("保存的分层边界与打分指标数量不一致。")
-    axes, assignments, groups = [], [], {}
-    for index, spec in enumerate(specs):
-        bins = int(spec.get("bins", 3))
-        if bins < 1:
-            raise ValueError("每个打分的层数必须至少为 1。")
-        name = spec["name"]
-        values = np.asarray([row["scores"][name] for row in rows])
-        if ordered:
-            cuts = saved_edges[index]
-        elif saved_edges is not None and name in saved_edges:
-            cuts = saved_edges[name]
-        else:
-            cuts = _quantile_edges(values, bins)
-        axes.append((name, cuts))
-        assignments.append(np.searchsorted(cuts, values, side="right").tolist())
-    for index, row in enumerate(rows):
-        cell = tuple(positions[index] for positions in assignments)
-        row["stratum"] = list(cell)
-        groups.setdefault(cell, []).append(row)
-    rng = random.Random(int(seed))
-    cells = sorted(groups)
-    rng.shuffle(cells)
-    for cell in cells:
-        rng.shuffle(groups[cell])
-    edges = dict(axes)
-    if len(edges) != len(axes):
-        edges = [cuts for _, cuts in axes]
-    return [groups[cell] for cell in cells], edges
+    from pymolplugins.dataset.sampling import make_joint_strata
+
+    return make_joint_strata(rows, specs, seed, saved_edges=saved_edges)
 
 
 def rigid_fit(mobile, reference):

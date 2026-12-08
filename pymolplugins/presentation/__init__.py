@@ -9,6 +9,12 @@ from .colors import (
     normalize_view_color,
     validate_view_colors,
 )
+from .command_templates import (
+    BUCKET_FIELDS,
+    STEP_FIELDS,
+    format_commands,
+    validate_commands,
+)
 from .handlers import (
     BUILTIN_HANDLER_VIEWS,
     make_preset_view_handler,
@@ -68,6 +74,7 @@ from .view_geometry import HYDROPHOBIC, aromatic_rings, residue_key, stacking_pa
 
 __all__ = (
     "AppearanceSnapshot",
+    "BUCKET_FIELDS",
     "BUILTIN_HANDLER_VIEWS",
     "CandidateCavity",
     "DEFAULT_OVERLAY_REGISTRY",
@@ -85,6 +92,7 @@ __all__ = (
     "REVIEW_VIEW_COMMANDS",
     "ReconcileOutcome",
     "SHOW_PRESETS",
+    "STEP_FIELDS",
     "SceneReconciler",
     "StructureColorLayer",
     "VIEW_DEFAULT_OPTIONS",
@@ -103,6 +111,7 @@ __all__ = (
     "estimate_membrane",
     "execute_review_command",
     "find_buried_unsatisfied",
+    "format_commands",
     "get_view_spec",
     "interface_partners",
     "loaded_molecules",
@@ -120,6 +129,7 @@ __all__ = (
     "show_preset_command",
     "stacking_pairs",
     "undo_review_view",
+    "validate_commands",
     "validate_view_colors",
     "view_preserves_heteroatom_colors",
     "view_supports_reference",

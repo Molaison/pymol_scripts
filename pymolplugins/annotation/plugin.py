@@ -23,10 +23,41 @@ from dataclasses import dataclass, field, fields, replace
 from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 import traceback
 import sys
-from pymolplugins.annotation.filtering import compile_filter, compile_view
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from pymolplugins.dataset.filtering import compile_filter, compile_view
+from pymolplugins.dataset.file_annotations import (
+    OBJECT_PREFIX,
+    REMARK_PREFIX,
+    annotate_structure_file,
+    derive_object_name,
+    has_annotation_fast,
+    iter_text_file_lines as _iter_text_file_lines,
+    normalize_label_key,
+    read_cif_annotations,
+    read_pdb_annotations,
+    read_text_file as _read_text_file,
+    remove_structure_annotation,
+    sanitize_token as _sanitize_token,
+    split_values as _split_values,
+    strip_existing_cif_comment as _strip_existing_cif_comment,
+    strip_existing_pdb_remark as _strip_existing_pdb_remark,
+    write_cif_annotation,
+    write_pdb_annotation,
+    write_text_file as _write_text_file,
+)
+from pymolplugins.dataset.view import (
+    filter_and_sort_entries as _filter_and_sort_entries,
+    resume_entry_index as _resume_entry_index,
+    sort_entries as _sort_entries,
+    unique_column_name as _unique_csv_column,
+    write_delimited_rows_atomic as _write_delimited_rows_atomic,
+)
 from pymolplugins.annotation.header_filters import normalize_filter_query, read_header_filters, with_group_ranking
 from pymolplugins.annotation.persistence import flush_writes, pending_errors, submit_write
-from pymolplugins.annotation.sources.csv_source import CsvReadCancelled, CsvSourceError, read_csv_header
+from pymolplugins.dataset.sources.csv_source import CsvReadCancelled, CsvSourceError, read_csv_header
 from pymolplugins.annotation.review_config import default_fields, decode_value, field_key, missing_required, validate_fields, validate_score_config
 from pymolplugins.annotation.reference_track import (
     FixedReferenceAppearance, ReferenceTrack, ReferenceView, RowReferenceAlignment,
@@ -42,179 +73,96 @@ from pymolplugins.annotation.provenance import (
     loaded_source_token, forget_loaded_source, source_version_token,
 )
 from pymolplugins.annotation.score_summary import prepare_score_summary
-from pymolplugins.annotation.model import format_numeric_cell
-from pymolplugins.annotation.command_templates import format_commands
+from pymolplugins.dataset.model import format_numeric_cell
+from pymolplugins.presentation.command_templates import format_commands
 from pymolplugins.annotation.review_file import (
     REVIEW_KEYS, bundle_table_name, bundle_view_config, check_review_unchanged, read_review_file, review_paths,
     is_legacy_bundle_step, recover_review_view, validate_review_columns, write_review_override,
 )
-from pymolplugins.annotation.path_formats import rewrite_path
+from pymolplugins.dataset.path_formats import rewrite_path
 from pymolplugins.targets.commands import _execute_checked
 from pymolplugins.core.source_paths import clean_pasted_path, file_url_path, is_file_url
 from pymolplugins.remote.ssh import (
     SshCancelled, SshClient, SshError, SshLocation, is_ssh_path, normalize_source_path,
     parse_ssh_path, ssh_progress,
 )
-
-try:
-    from pymolplugins.core.key_bindings import KeyBindingLease
-    from pymolplugins.core.parameters import extend_command
-    from pymolplugins.core.windows_paths import windows_long_path
-    from pymolplugins.annotation.history_store import (
-        HISTORY_FIELDS,
-        HistoryStoreError,
-        history_summary,
-        latest_config_snapshot,
-        record_config_history,
-        search_config_history,
-    )
-    from pymolplugins.annotation.state_store import (
-        StateStoreError,
-        dataset_state_directory,
-        dataset_state_path,
-        quarantine_invalid_dataset_state,
-        read_dataset_state,
-        write_dataset_state,
-    )
-    from pymolplugins.annotation.annotation_store import (
-        RowAnnotationStore,
-        annotation_sidecar_path,
-        directory_annotation_sidecar_path,
-    )
-    from pymolplugins.annotation.cache import (
-        PersistentStructureCache,
-        SourceIdentity,
-    )
-    from pymolplugins.annotation.mapping_store import (
-        DEFAULT_PROFILE_NAME,
-        MappingStoreError,
-        get_mapping_profile,
-        get_mapping_profile_readonly,
-        list_mapping_profiles,
-        mapping_store_status,
-        remove_mapping_profile,
-        upsert_mapping_profile,
-    )
-    from pymolplugins.annotation.materializer import (
-        CopyMaterializer,
-        DirectMaterializer,
-        MaterializedStructure,
-        SourceChangedError,
-    )
-    from pymolplugins.annotation.model import (
-        AVAILABILITY_AVAILABLE,
-        AVAILABILITY_ERROR,
-        AVAILABILITY_INVALID,
-        AVAILABILITY_MISSING,
-        AVAILABILITY_UNCHECKED,
-        AVAILABILITY_UNREADABLE,
-        AnnotationDataset,
-        AnnotationEntry,
-    )
-    from pymolplugins.annotation.path_resolver import (
-        PathResolution,
-        PathResolver,
-    )
-    from pymolplugins.annotation.sources import (
-        AUTO_DELIMITER,
-        DEFAULT_ENCODING,
-        CsvDatasetSource,
-        CsvSourceError,
-        directory_entry_id,
-    )
-    from pymolplugins.remote.staging import (
-        download_staged_file,
-        stat_staged_file,
-        stat_staged_files,
-    )
-    from pymolplugins.remote.client import WorkerRequestError
-    from pymolplugins.navigation.model import (
-        NavigationEntry,
-        NavigationSession,
-    )
-except ImportError:
-    _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    if _ROOT not in sys.path:
-        sys.path.insert(0, _ROOT)
-    from pymolplugins.core.key_bindings import KeyBindingLease  # type: ignore
-    from pymolplugins.core.parameters import extend_command  # type: ignore
-    from pymolplugins.core.windows_paths import windows_long_path  # type: ignore
-    from pymolplugins.annotation.history_store import (  # type: ignore
-        HISTORY_FIELDS,
-        HistoryStoreError,
-        history_summary,
-        latest_config_snapshot,
-        record_config_history,
-        search_config_history,
-    )
-    from pymolplugins.annotation.state_store import (  # type: ignore
-        StateStoreError,
-        dataset_state_directory,
-        dataset_state_path,
-        quarantine_invalid_dataset_state,
-        read_dataset_state,
-        write_dataset_state,
-    )
-    from pymolplugins.annotation.annotation_store import (  # type: ignore
-        RowAnnotationStore,
-        annotation_sidecar_path,
-        directory_annotation_sidecar_path,
-    )
-    from pymolplugins.annotation.cache import (  # type: ignore
-        PersistentStructureCache,
-        SourceIdentity,
-    )
-    from pymolplugins.annotation.mapping_store import (  # type: ignore
-        DEFAULT_PROFILE_NAME,
-        MappingStoreError,
-        get_mapping_profile,
-        get_mapping_profile_readonly,
-        list_mapping_profiles,
-        mapping_store_status,
-        remove_mapping_profile,
-        upsert_mapping_profile,
-    )
-    from pymolplugins.annotation.materializer import (  # type: ignore
-        CopyMaterializer,
-        DirectMaterializer,
-        MaterializedStructure,
-        SourceChangedError,
-    )
-    from pymolplugins.annotation.model import (  # type: ignore
-        AVAILABILITY_AVAILABLE,
-        AVAILABILITY_ERROR,
-        AVAILABILITY_INVALID,
-        AVAILABILITY_MISSING,
-        AVAILABILITY_UNCHECKED,
-        AVAILABILITY_UNREADABLE,
-        AnnotationDataset,
-        AnnotationEntry,
-    )
-    from pymolplugins.annotation.path_resolver import (  # type: ignore
-        PathResolution,
-        PathResolver,
-    )
-    from pymolplugins.annotation.sources import (  # type: ignore
-        AUTO_DELIMITER,
-        DEFAULT_ENCODING,
-        CsvDatasetSource,
-        CsvSourceError,
-        directory_entry_id,
-    )
-    from pymolplugins.remote.staging import (  # type: ignore
-        download_staged_file,
-        stat_staged_file,
-        stat_staged_files,
-    )
-    from pymolplugins.remote.client import WorkerRequestError  # type: ignore
-    from pymolplugins.navigation.model import (  # type: ignore
-        NavigationEntry,
-        NavigationSession,
-    )
+from pymolplugins.core.key_bindings import KeyBindingLease
+from pymolplugins.core.parameters import extend_command
+from pymolplugins.core.windows_paths import windows_long_path
+from pymolplugins.annotation.history_store import (
+    HISTORY_FIELDS,
+    HistoryStoreError,
+    history_summary,
+    latest_config_snapshot,
+    record_config_history,
+    search_config_history,
+)
+from pymolplugins.dataset.state_store import (
+    StateStoreError,
+    dataset_state_directory,
+    dataset_state_path,
+    quarantine_invalid_dataset_state,
+    read_dataset_state,
+    write_dataset_state,
+)
+from pymolplugins.annotation.annotation_store import (
+    RowAnnotationStore,
+    annotation_sidecar_path,
+    directory_annotation_sidecar_path,
+)
+from pymolplugins.dataset.cache import (
+    PersistentStructureCache,
+    SourceIdentity,
+)
+from pymolplugins.dataset.mapping_store import (
+    DEFAULT_PROFILE_NAME,
+    MappingStoreError,
+    get_mapping_profile,
+    get_mapping_profile_readonly,
+    list_mapping_profiles,
+    mapping_store_status,
+    remove_mapping_profile,
+    upsert_mapping_profile,
+)
+from pymolplugins.dataset.materializer import (
+    CopyMaterializer,
+    DirectMaterializer,
+    MaterializedStructure,
+    SourceChangedError,
+)
+from pymolplugins.dataset.model import (
+    AVAILABILITY_AVAILABLE,
+    AVAILABILITY_ERROR,
+    AVAILABILITY_INVALID,
+    AVAILABILITY_MISSING,
+    AVAILABILITY_UNCHECKED,
+    AVAILABILITY_UNREADABLE,
+    AnnotationDataset,
+    AnnotationEntry,
+)
+from pymolplugins.dataset.path_resolver import (
+    PathResolution,
+    PathResolver,
+)
+from pymolplugins.dataset.sources import (
+    AUTO_DELIMITER,
+    DEFAULT_ENCODING,
+    CsvDatasetSource,
+    CsvSourceError,
+    directory_entry_id,
+)
+from pymolplugins.remote.staging import (
+    download_staged_file,
+    stat_staged_file,
+    stat_staged_files,
+)
+from pymolplugins.remote.client import WorkerRequestError
+from pymolplugins.navigation.model import (
+    NavigationEntry,
+    NavigationSession,
+)
 
 STRUCTURE_PATTERN = r"^.+\.(?:pdb|cif)(?:\.gz)?$"
-OBJECT_PREFIX = "sa"
-REMARK_PREFIX = "REMARK 950 PYMOL_ANNOTATOR"
 REVIEW_STATUS_LABEL = "__pymol_review_status__"
 REVIEW_STATUS_LATER = "later"
 
@@ -222,123 +170,6 @@ REVIEW_STATUS_LATER = "later"
 def _long_path(path: str) -> str:
     """Convert long drive and UNC paths to valid Windows extended paths."""
     return windows_long_path(path)
-
-
-
-def _split_values(values_text: str) -> List[str]:
-    tokens = re.split(r"[,;\n\r]+", values_text or "")
-    values = [token.strip() for token in tokens if token.strip()]
-    deduped = []
-    seen = set()
-    for value in values:
-        if value not in seen:
-            seen.add(value)
-            deduped.append(value)
-    return deduped
-
-
-def _sanitize_token(text: str, fallback: str) -> str:
-    sanitized = re.sub(r"[^0-9A-Za-z_]+", "_", (text or "").strip()).strip("_")
-    return sanitized or fallback
-
-
-def normalize_label_key(label_name: str) -> str:
-    return _sanitize_token(label_name, "label").lower()
-
-
-def derive_object_name(filename: str) -> str:
-    """
-    Build a PyMOL-friendly object name from a file path.
-    PyMOL hides names that start with '_' in the object panel, so we normalize
-    everything to an alphanumeric/underscore token that never begins with '_'.
-    """
-    base_name = os.path.basename(filename)
-    lower_name = base_name.lower()
-    for ext in (".pdb.gz", ".cif.gz", ".pdb", ".cif"):
-        if lower_name.endswith(ext):
-            base_name = base_name[: -len(ext)]
-            lower_name = lower_name[: -len(ext)]
-            break
-
-    starts_with_underscore = base_name.startswith("_")
-    sanitized = re.sub(r"[^0-9A-Za-z_]+", "_", base_name).strip("_")
-
-    if not sanitized:
-        sanitized = OBJECT_PREFIX
-
-    if sanitized[0].isdigit():
-        sanitized = f"{OBJECT_PREFIX}_{sanitized}"
-
-    if starts_with_underscore:
-        sanitized = f"{OBJECT_PREFIX}_{sanitized}"
-
-    return f"{OBJECT_PREFIX}_{sanitized}"
-
-
-def _read_text_file(path: str) -> str:
-    path = _long_path(path)
-    if path.lower().endswith(".gz"):
-        with gzip.open(path, "rt", encoding="utf-8", errors="replace", newline="") as fh:
-            return fh.read()
-    with open(path, "rt", encoding="utf-8", errors="replace", newline="") as fh:
-        return fh.read()
-
-
-def _iter_text_file_lines(path: str) -> Iterator[str]:
-    """Yield decoded structure lines without retaining the complete file."""
-
-    resolved = _long_path(path)
-    opener = gzip.open if resolved.lower().endswith(".gz") else open
-    with opener(
-        resolved,
-        "rt",
-        encoding="utf-8",
-        errors="replace",
-        newline="",
-    ) as handle:
-        yield from handle
-
-
-def _write_text_file(path: str, text: str) -> None:
-    path = _long_path(path)
-    if path.lower().endswith(".gz"):
-        with gzip.open(path, "wt", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        return
-    with open(path, "wt", encoding="utf-8", newline="") as fh:
-        fh.write(text)
-
-
-def _strip_existing_pdb_remark(lines: List[str], label_key: str) -> List[str]:
-    prefix = f"{REMARK_PREFIX} {label_key}="
-    filtered = []
-    for line in lines:
-        if line.startswith(prefix):
-            continue
-        filtered.append(line)
-    return filtered
-
-
-def read_pdb_annotations(path: str) -> Dict[str, str]:
-    """Read all PYMOL_ANNOTATOR remarks from a PDB file."""
-    result = {}
-    pattern = re.compile(rf"^{re.escape(REMARK_PREFIX)}\s+([^=\s]+)=(.*?)" rf"(?:\s+ts=\S+)?\s*$")
-    for line in _iter_text_file_lines(path):
-        match = pattern.match(line)
-        if match:
-            result[match.group(1)] = match.group(2)
-    return result
-
-
-def read_cif_annotations(path: str) -> Dict[str, str]:
-    """Read all PYMOL_ANNOTATOR comments from a CIF file."""
-    result = {}
-    pattern = re.compile(rf"^#\s*{re.escape(REMARK_PREFIX.split()[-1])}\s+([^=\s]+)=(.*?)" rf"(?:\s+ts=\S+)?\s*$")
-    for line in _iter_text_file_lines(path):
-        match = pattern.match(line)
-        if match:
-            result[match.group(1)] = match.group(2)
-    return result
 
 
 def read_structure_annotations(path: str, *, resolved=False) -> Dict[str, str]:
@@ -351,129 +182,6 @@ def read_structure_annotations(path: str, *, resolved=False) -> Dict[str, str]:
     if lower.endswith(".cif") or lower.endswith(".cif.gz"):
         return read_cif_annotations(path)
     return {}
-
-
-def has_annotation_fast(path: str, label_key: str) -> bool:
-    """
-    Fast check if a structure file has a specific annotation.
-    Uses simple string matching instead of full parsing.
-    For PDB files, only reads the header portion since REMARK lines are at the top.
-    """
-    try:
-        path = _long_path(path)
-        lower = path.lower()
-        pdb_marker = f"{REMARK_PREFIX} {label_key}="
-        # CIF uses comment format: # PYMOL_ANNOTATOR key=value
-        cif_marker = f"# PYMOL_ANNOTATOR {label_key}="
-
-        if lower.endswith(".gz"):
-            # For gzip, read in chunks to avoid loading entire file
-            with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
-                # Read up to 512KB for header check
-                content = fh.read(512 * 1024)
-                if pdb_marker in content:
-                    return True
-                if lower.endswith(".cif.gz") and cif_marker in content:
-                    return True
-                # CIF annotations may be at end, need to read more
-                if lower.endswith(".cif.gz"):
-                    rest = fh.read()
-                    if cif_marker in rest:
-                        return True
-        else:
-            # For non-gzip PDB, REMARK is at top, read limited portion
-            if lower.endswith(".pdb"):
-                with open(path, "rt", encoding="utf-8", errors="replace") as fh:
-                    # REMARKs are at file start, 256KB should be enough
-                    content = fh.read(256 * 1024)
-                    return pdb_marker in content
-            else:
-                # CIF: annotations may be at end, read full file
-                with open(path, "rt", encoding="utf-8", errors="replace") as fh:
-                    content = fh.read()
-                    return cif_marker in content
-
-        return False
-    except Exception:
-        return False
-
-
-def write_pdb_annotation(path: str, label_key: str, label_value: str) -> None:
-    text = _read_text_file(path)
-    has_trailing_newline = text.endswith("\n")
-    lines = text.splitlines(keepends=True)
-
-    lines = _strip_existing_pdb_remark(lines, label_key)
-
-    timestamp = datetime.datetime.now().isoformat(timespec="seconds")
-    remark = f"{REMARK_PREFIX} {label_key}={label_value} ts={timestamp}\n"
-
-    insert_at = len(lines)
-    for idx in range(len(lines) - 1, -1, -1):
-        stripped = lines[idx].strip()
-        if stripped == "END" or stripped == "ENDMDL":
-            insert_at = idx
-            break
-    lines.insert(insert_at, remark)
-
-    out = "".join(lines)
-    if has_trailing_newline and not out.endswith("\n"):
-        out += "\n"
-    _write_text_file(path, out)
-
-
-def _strip_existing_cif_comment(lines: List[str], label_key: str) -> List[str]:
-    """Remove existing PYMOL_ANNOTATOR comment for the given label_key."""
-    prefix = f"# PYMOL_ANNOTATOR {label_key}="
-    return [line for line in lines if not line.startswith(prefix)]
-
-
-def write_cif_annotation(path: str, label_key: str, label_value: str) -> None:
-    """Write annotation as a CIF comment to avoid breaking strict parsers like Rosetta."""
-    text = _read_text_file(path)
-    has_trailing_newline = text.endswith("\n")
-    lines = text.splitlines(keepends=True)
-
-    lines = _strip_existing_cif_comment(lines, label_key)
-
-    timestamp = datetime.datetime.now().isoformat(timespec="seconds")
-    # Use comment format similar to PDB REMARK
-    comment = f"# PYMOL_ANNOTATOR {label_key}={label_value} ts={timestamp}\n"
-    lines.append(comment)
-
-    out = "".join(lines)
-    if has_trailing_newline and not out.endswith("\n"):
-        out += "\n"
-    _write_text_file(path, out)
-
-
-def annotate_structure_file(path: str, label_key: str, label_value: str) -> None:
-    lower = path.lower()
-    if lower.endswith(".pdb") or lower.endswith(".pdb.gz"):
-        write_pdb_annotation(path, label_key, label_value)
-        return
-    if lower.endswith(".cif") or lower.endswith(".cif.gz"):
-        write_cif_annotation(path, label_key, label_value)
-        return
-    raise ValueError(f"Unsupported file type: {path}")
-
-
-def remove_structure_annotation(path: str, label_key: str) -> None:
-    """Delete a single PYMOL_ANNOTATOR entry from a structure file (used for undo)."""
-    text = _read_text_file(path)
-    has_trailing_newline = text.endswith("\n")
-    lines = text.splitlines(keepends=True)
-    lower = path.lower()
-    if lower.endswith(".pdb") or lower.endswith(".pdb.gz"):
-        lines = _strip_existing_pdb_remark(lines, label_key)
-    elif lower.endswith(".cif") or lower.endswith(".cif.gz"):
-        lines = _strip_existing_cif_comment(lines, label_key)
-    else:
-        raise ValueError(f"Unsupported file type: {path}")
-    out = "".join(lines)
-    if has_trailing_newline and not out.endswith("\n"):
-        out += "\n"
-    _write_text_file(path, out)
 
 
 @dataclass
@@ -819,51 +527,15 @@ def _view_entries(
         if sort_descending is None
         else bool(sort_descending)
     )
-    columns = tuple(entries[0].metadata) if entries else ()
-    predicate, ranking = compile_view(active_filter, columns)
     hidden = hidden_reference_rows(STATE.reference_track) if hidden_rows is None else hidden_rows
-    visible = [
-        entry
-        for entry in entries
-        if entry.id not in hidden and entry.is_navigable
-        and not entry.error
-        and bool(_entry_source_path(entry))
-        and predicate(entry)
-    ]
-    return _sort_entries(
-        ranking.select(visible) if ranking else visible,
-        column=active_sort,
-        descending=active_descending,
+    return _filter_and_sort_entries(
+        entries,
+        filter_text=active_filter,
+        sort_column=active_sort,
+        sort_descending=active_descending,
+        hidden_ids=hidden,
+        source_path_fn=_entry_source_path,
     )
-
-
-def _sort_entries(
-    entries: Sequence[AnnotationEntry], *, column: str, descending: bool
-) -> List[AnnotationEntry]:
-    """Sort populated values while keeping missing values last."""
-
-    values = list(entries)
-    if not column:
-        return values
-    populated: List[Tuple[object, AnnotationEntry]] = []
-    missing: List[AnnotationEntry] = []
-    for entry in values:
-        value = entry.display_metadata.get(column)
-        if value is None:
-            value = entry.metadata.get(column, "")
-        if value is None or value == "":
-            missing.append(entry)
-        else:
-            populated.append((value, entry))
-    try:
-        numeric = [(float(value), entry) for value, entry in populated]
-    except (TypeError, ValueError):
-        numeric = None
-    if numeric is not None:
-        missing.extend(entry for value, entry in numeric if not math.isfinite(value))
-        populated = [(value, entry) for value, entry in numeric if math.isfinite(value)]
-    populated.sort(key=lambda item: item[0], reverse=bool(descending))
-    return [entry for _value, entry in populated] + missing
 
 
 def _table_view_entries(
@@ -891,17 +563,6 @@ def _table_view_entries(
         column=str(STATE.sort_column or ""),
         descending=bool(STATE.sort_descending),
     )
-
-
-def _resume_entry_index(
-    entries: Sequence[AnnotationEntry], entry_id: str, index: int
-) -> int:
-    resume = max(0, min(int(index), len(entries) - 1))
-    if entry_id:
-        for candidate, entry in enumerate(entries):
-            if entry.id == entry_id:
-                return candidate
-    return resume
 
 
 def _install_entries(
@@ -5008,16 +4669,6 @@ def sa_next_unannotated() -> None:
         traceback.print_exc()
 
 
-def _unique_csv_column(base: str, used: set) -> str:
-    candidate = str(base)
-    suffix = 2
-    while candidate in used:
-        candidate = f"{base}_{suffix}"
-        suffix += 1
-    used.add(candidate)
-    return candidate
-
-
 def _protected_export_paths() -> Dict[str, str]:
     """Return active source/state/annotation files that export must not replace."""
 
@@ -5051,45 +4702,6 @@ def _validate_export_destination(out_path: str) -> str:
             raise ValueError(
                 f"CSV export refuses to overwrite the active {protected_kind}"
             )
-    return destination
-
-
-def _write_delimited_rows_atomic(
-    destination: str,
-    header: Sequence[object],
-    rows: Sequence[Sequence[object]],
-    *,
-    encoding: str,
-    delimiter: str = ",",
-) -> str:
-    """Atomically publish one delimited export and preserve an old destination."""
-
-    import csv
-
-    directory = os.path.dirname(destination) or os.curdir
-    os.makedirs(_long_path(directory), exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(
-        prefix=".structure_annotations.",
-        suffix=".tmp",
-        dir=_long_path(directory),
-    )
-    try:
-        with os.fdopen(
-            descriptor, "w", newline="", encoding=encoding
-        ) as handle:
-            writer = csv.writer(handle, delimiter=delimiter)
-            writer.writerow(header)
-            writer.writerows(rows)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, _long_path(destination))
-        temporary = ""
-    finally:
-        if temporary:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
     return destination
 
 

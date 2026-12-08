@@ -83,15 +83,8 @@ LEGACY_CROSS_LAYER_RATCHET = frozenset(
         ("rfd4/tools.py", "pymolplugins.annotation.panel_style", "workspace->annotation"),
         ("styles/qt_plugin.py", "pymolplugins.host.show_presets", "L1->L2"),
         ("targets/batch_review.py", "pymolplugins.annotation.review_file", "workspace->annotation"),
-        ("targets/batch_runner.py", "pymolplugins.annotation.materializer", "workspace->annotation"),
-        ("targets/batch_sources.py", "pymolplugins.annotation.command_templates", "workspace->annotation"),
-        ("targets/batch_sources.py", "pymolplugins.annotation.mapping_store", "workspace->annotation"),
-        ("targets/batch_sources.py", "pymolplugins.annotation.path_resolver", "workspace->annotation"),
-        ("targets/batch_sources.py", "pymolplugins.annotation.sources", "workspace->annotation"),
-        ("targets/batch_widgets.py", "pymolplugins.annotation.mapping_store", "workspace->annotation"),
         ("targets/batch_widgets.py", "pymolplugins.annotation.plugin", "workspace->annotation"),
         ("targets/batch_widgets.py", "pymolplugins.annotation.qt_widgets", "workspace->annotation"),
-        ("targets/batch_widgets.py", "pymolplugins.annotation.sources", "workspace->annotation"),
     }
 )
 
@@ -425,6 +418,39 @@ class LayerBoundaryTests(unittest.TestCase):
             result.returncode,
             0,
             f"Standalone import of acceptance_interface.py failed:\n{result.stderr}",
+        )
+
+    def test_dataset_clustering_script_is_standalone_and_runs_isolated(self):
+        script = PKG_ROOT / "dataset" / "clustering.py"
+        self.assertTrue(script.is_file())
+        # Optional lazy runtime dependency ``gemmi`` is permitted inside functions,
+        # but the script must never import ``pymolplugins`` or Qt so it can be
+        # executed standalone via runpy / SSH exec().
+        allowed = set(sys.stdlib_module_names) | {"__future__", "gemmi"}
+        forbidden = [
+            mod for mod in _iter_imported_modules(script) if mod.split(".")[0] not in allowed
+        ]
+        self.assertEqual(
+            forbidden,
+            [],
+            f"dataset/clustering.py must never import pymolplugins or unexpected deps: {forbidden}",
+        )
+        probe = (
+            "import runpy, sys; "
+            "sys.path = [p for p in sys.path if 'PymolPlugins' not in p]; "
+            f"ns = runpy.run_path({str(script)!r}); "
+            "assert callable(ns['run_cluster']) and callable(ns['check_dependencies'])"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            f"Standalone runpy execution of dataset/clustering.py failed:\n{result.stderr}",
         )
 
 

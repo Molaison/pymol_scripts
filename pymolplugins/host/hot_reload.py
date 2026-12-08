@@ -30,6 +30,18 @@ _KEEP = {
         "OverlaySpec",
         "ObjectPresentationState",
     ),
+    "dataset.model": (
+        "AnnotationEntry",
+        "AnnotationDataset",
+        "ColumnSpec",
+        "ClusterPartition",
+        "Record",
+        "RecordSet",
+    ),
+    "dataset.path_resolver": (
+        "PathMappingRule",
+        "PathResolverError",
+    ),
     "presentation.registry": (
         "DEFAULT_VIEW_REGISTRY",
         "DEFAULT_OVERLAY_REGISTRY",
@@ -174,11 +186,23 @@ def _sync_presentation_registries(pres_registry, old_namespace):
         pres_registry.DEFAULT_OVERLAY_REGISTRY.register(spec, replace=True)
 
 
+def _canonical_requested_name(name):
+    loaded = sys.modules.get(name)
+    if loaded is not None:
+        canonical = getattr(loaded, "__name__", None)
+        if canonical and (canonical == PACKAGE or canonical.startswith(PACKAGE + ".")):
+            return canonical
+    return name
+
+
 def refresh(modules=""):
     """Reload edited toolkit source, or explicitly named modules on first use."""
     global running
-    requested = {PACKAGE + "." + part.strip().removeprefix(PACKAGE + ".")
-                 for part in str(modules).split("+") if part.strip()}
+    requested = {
+        _canonical_requested_name(PACKAGE + "." + part.strip().removeprefix(PACKAGE + "."))
+        for part in str(modules).split("+")
+        if part.strip()
+    }
     if running:
         raise RuntimeError("Toolkit reload is already running")
     importlib.invalidate_caches()
@@ -196,6 +220,16 @@ def refresh(modules=""):
     prepared = [(name, module, path, source, _prepare(name, module, path, source))
                 for name, module, path, source in _dependency_order(edited)]
     snapshots = {name: vars(module).copy() for name, module, _, _, _ in prepared}
+    sys_module_snapshots = {name: sys.modules.get(name) for name, *_ in prepared}
+    parent_attr_snapshots = []
+    for name, *_ in prepared:
+        if "." in name:
+            parent_name, attr_name = name.rsplit(".", 1)
+            parent_mod = sys.modules.get(parent_name)
+            if parent_mod is not None:
+                had_attr = hasattr(parent_mod, attr_name)
+                old_attr = getattr(parent_mod, attr_name, None) if had_attr else None
+                parent_attr_snapshots.append((parent_mod, attr_name, had_attr, old_attr))
     pres_registry_snapshot = None
     if "pymolplugins.presentation.registry" in edited:
         from pymolplugins.presentation import registry as pres_registry
@@ -211,6 +245,12 @@ def refresh(modules=""):
     try:
         for name, module, _, _, code in prepared:
             exec(code, vars(module))
+            current = sys.modules.get(name)
+            if current is not None and current is not module and "." in name:
+                parent_name, attr_name = name.rsplit(".", 1)
+                parent_mod = sys.modules.get(parent_name)
+                if parent_mod is not None:
+                    setattr(parent_mod, attr_name, current)
         if {"pymolplugins.styles.presets", "pymolplugins.styles.registry"} & edited.keys():
             from pymolplugins.styles import registry
             from pymolplugins.styles.presets import PRESETS, validate_presets
@@ -226,6 +266,16 @@ def refresh(modules=""):
         for name, module, _, _, _ in prepared:
             vars(module).clear()
             vars(module).update(snapshots[name])
+        for name, prev_mod in sys_module_snapshots.items():
+            if prev_mod is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = prev_mod
+        for parent_mod, attr_name, had_attr, old_attr in parent_attr_snapshots:
+            if had_attr:
+                setattr(parent_mod, attr_name, old_attr)
+            elif hasattr(parent_mod, attr_name):
+                delattr(parent_mod, attr_name)
         if pres_registry_snapshot is not None:
             pres_mod, old_views, old_overlays = pres_registry_snapshot
             pres_mod.DEFAULT_VIEW_REGISTRY._specs.clear()
@@ -240,14 +290,15 @@ def refresh(modules=""):
         running = False
 
     for name, module, path, source, _ in prepared:
+        target = sys.modules.get(name, module)
         keep = set(_KEEP.get(name.removeprefix(PACKAGE + "."), ()))
         for key, old in snapshots[name].items():
-            new = getattr(module, key, None)
+            new = getattr(target, key, None)
             if old is new or getattr(old, "__module__", None) != name:
                 continue
             if isinstance(old, type) and isinstance(new, type) and old.__name__ == new.__name__:
                 _patch_class(old, new)
-                if key in keep:
+                if key in keep and target is module:
                     setattr(module, key, old)
             else:
                 _patch_function(old, new)

@@ -99,14 +99,22 @@ Stage 3: FINISH      — Style presets, fixed color overrides, Role context fini
 - **Phase 1 (Implemented)**: Architecture constitution, `pymolplugins/scene/`
   kernel (`SceneRole`, `SceneRegistry`, 4-stage pipeline contracts,
   `CameraGuard`), and AST dependency-direction ratchet tests.
-- **Phase 2 (Next — Highest ROI)**: Introduce `pymolplugins/presentation/`
-  (`SceneReconciler` + `ViewRegistry`), migrate `review_view_presets`,
-  `bundle_view`, `view_colors`, `antibody_cdrs`, `reference_track` appearance,
-  and `host/show_presets` onto the 4-stage pipeline.
-- **Phase 3**: Consolidate `comparison.py`, `reference_track` alignment,
-  `pocket_compare`, `host/compare_structures`, and `collections` pose logic
-  into `pymolplugins/alignment/` (`AlignmentSpec` / `AlignmentResult`).
-- **Phase 4**: Extract `pymolplugins/dataset/` (unified `RecordSet`,
-  clustering partitions, and stratified/diverse sampling shared by `annotation`
-  and `collections`) and slim `annotation/plugin.py` into a thin workflow
-  orchestrator.
+- **Phase 2 (Implemented)**: Introduced `pymolplugins/presentation/`
+  (`SceneReconciler` + `ViewRegistry` + `OverlayRegistry`), migrated
+  `review_view_presets`, `bundle_view`, `view_colors`, `antibody_cdrs`,
+  `reference_track` appearance, and `host/show_presets` onto the 4-stage
+  pipeline.
+- **Phase 3 (Implemented)**: Consolidated `comparison.py`, `reference_track`
+  alignment, `pocket_compare`, `host/compare_structures`, and `collections`
+  pose logic into `pymolplugins/alignment/` (`AlignmentSpec` /
+  `AlignmentResult` / `RigidTransform` / `Kabsch`).
+- **Phase 4 (Implemented)**: Extracted `pymolplugins/dataset/` (unified
+  `Record`/`RecordSet`, `ClusterPartition`, standalone `clustering.py`,
+  filtering/profiles, path resolution/caching/materialization, file annotation
+  I/O, view sorting/export, and unified representative + joint-quantile
+  sampling shared by `annotation`, `targets`, `remote`, and `collections`),
+  extracted pure `presentation/command_templates.py`, and shrank the cross-layer
+  ratchet to 28 edges.
+- **Phase 5 (Next)**: Eliminate remaining Layer 0/1 → Layer 2 and `host`/`targets`
+  → `annotation` ratchet edges (shared UI theme/widgets, focus/geometry/remote
+  decoupling) and continue decomposing `annotation/plugin.py` into thin controllers.

@@ -10,7 +10,7 @@ import tempfile
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-from .cluster_engine import _run
+from pymolplugins.dataset.clustering import _run
 
 
 _MMSEQS_BUILD = "ae60ef6964f3de689139bcfe290d9fad18f70b06"

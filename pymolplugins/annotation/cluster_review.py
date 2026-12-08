@@ -17,56 +17,8 @@ import tempfile
 import threading
 
 from pymolplugins.core.windows_paths import windows_long_path
+from pymolplugins.dataset.filtering import compile_cluster_score
 from pymolplugins.remote.ssh import SshClient, local_source_file, parse_ssh_path
-
-from .filtering import _column_name, _quoted_columns
-
-
-_ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
-               ast.Div: operator.truediv}
-
-
-def compile_cluster_score(expression, columns):
-    """Compile column arithmetic. Missing or invalid numeric values sort last."""
-    source = expression.strip()
-    if not source:
-        return None
-    try:
-        text, aliases = _quoted_columns(source)
-        tree = ast.parse(text, mode="eval")
-        evaluator = _score_node(tree.body, set(columns), aliases)
-    except (SyntaxError, RecursionError, OverflowError) as error:
-        raise ValueError("Enter a score column or a numerical expression using +, -, *, /.") from error
-
-    def score(row):
-        try:
-            result = evaluator(row)
-            return result if math.isfinite(result) else None
-        except (ValueError, TypeError, ArithmeticError):
-            return None
-
-    return score
-
-
-def _score_node(node, columns, aliases):
-    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-        value = float(node.value)
-        return lambda row: value
-    if isinstance(node, (ast.Name, ast.Attribute)):
-        name = _column_name(node)
-        column = aliases.get(name, name)
-        if column not in columns:
-            raise ValueError(f"Unknown score column {column!r}")
-        return lambda row: float(row.get(column, ""))
-    if isinstance(node, ast.UnaryOp) and type(node.op) in (ast.UAdd, ast.USub):
-        value = _score_node(node.operand, columns, aliases)
-        sign = -1 if isinstance(node.op, ast.USub) else 1
-        return lambda row: sign * value(row)
-    if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
-        left, right = (_score_node(child, columns, aliases) for child in (node.left, node.right))
-        combine = _ARITHMETIC[type(node.op)]
-        return lambda row: combine(left(row), right(row))
-    raise ValueError("Use column names, numbers, parentheses and +, -, *, / in a score expression.")
 
 
 @dataclass(frozen=True)
@@ -161,7 +113,7 @@ def cluster_dependencies(method, need_file, *, remote, backend, install, cancel_
     if remote is not None:
         return SshClient(remote, timeout=1800).cluster_dependencies(
             method, need_file=need_file, install=install, cancel_event=cancel_event)
-    from .cluster_engine import check_dependencies
+    from pymolplugins.dataset.clustering import check_dependencies
 
     request = {"method": method, "need_file": need_file, "check_dependencies": True}
     if backend == "wsl":
@@ -178,7 +130,7 @@ def cluster_dependencies(method, need_file, *, remote, backend, install, cancel_
 
 
 def _run_local(request, need_file, cancel_event, *, backend="auto"):
-    from .cluster_engine import run_cluster
+    from pymolplugins.dataset.clustering import run_cluster
 
     if os.name != "nt":
         return run_cluster(request, lambda: _check_cancel(cancel_event))
@@ -219,7 +171,7 @@ def _run_windows(request, cancel_event):
     need_file = request.get("need_file", any(row.get("path") for row in request.get("records", ())))
     executable, env = discover(request["method"], need_file, private=tools_root(), default_python=console_python())
     _, python = native_paths()
-    engine = Path(__file__).with_name("cluster_engine.py")
+    engine = Path(__file__).parents[1] / "dataset" / "clustering.py"
     command = [executable, "-I", "-c", _CLUSTER_ENTRY, str(engine), "", str(python)]
     return _run_cluster_process(command, request, cancel_event, env=env)
 
@@ -247,7 +199,7 @@ def _run_wsl(request, cancel_event):
               'export PATH="$prefix/mmseqs/bin:$prefix/foldseek/bin:$PATH"; '
               'if [ -x "$prefix/python/bin/python" ]; then exec "$prefix/python/bin/python" "$@"; fi; '
               'exec python3 "$@"')
-    engine = Path(__file__).with_name("cluster_engine.py")
+    engine = Path(__file__).parents[1] / "dataset" / "clustering.py"
     worker = engine.parents[1] / "remote" / "ssh_worker.py"
     command = ["wsl.exe", "-e", "sh", "-c", launch, "cluster", "-c", _CLUSTER_ENTRY,
                _wsl_path(engine), _wsl_path(worker)]
@@ -255,7 +207,7 @@ def _run_wsl(request, cancel_event):
 
 
 def _run_cluster_process(command, request, cancel_event, *, env=None):
-    from .cluster_engine import _stop
+    from pymolplugins.dataset.clustering import _stop
 
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,

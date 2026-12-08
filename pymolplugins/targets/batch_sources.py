@@ -8,10 +8,10 @@ import os
 from pathlib import Path
 import uuid
 
-from pymolplugins.annotation.command_templates import format_commands
-from pymolplugins.annotation.mapping_store import get_mapping_profile_readonly
-from pymolplugins.annotation.path_resolver import PathResolver
-from pymolplugins.annotation.sources.csv_source import CsvDatasetSource
+from pymolplugins.dataset.mapping_store import get_mapping_profile_readonly
+from pymolplugins.dataset.path_resolver import PathResolver
+from pymolplugins.dataset.sources.csv_source import CsvDatasetSource
+from pymolplugins.presentation.command_templates import format_commands
 from pymolplugins.core.windows_paths import windows_long_path
 from .batch_plan import BatchPair, id_pairs, id_pattern_glob, natural_key, reference_pairs, select_ids
 
