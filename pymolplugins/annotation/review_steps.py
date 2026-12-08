@@ -73,7 +73,7 @@ def validate_steps(raw, step_cmd="", columns=None):
 
 
 class ReviewObjects:
-    """Own auxiliary scene objects; only changed paths change visibility."""
+    """Own auxiliary objects for the active row and the pending row swap."""
 
     def __init__(self):
         self.source = None
@@ -113,7 +113,9 @@ class ReviewObjects:
         self.products = products
 
     def finish(self, api):
-        retained = set(self.fixed.values()) | {item[1] for item in self.active.values()}
+        active = self.active.values()
+        self.fixed = {key: name for key, name, fixed in active if fixed}
+        retained = {name for _, name, _ in active}
         self.products = {owner: names for owner, names in self.products.items() if owner in retained}
         retained.update(set().union(*self.products.values()) if self.products else set())
         delete_owned(api, self.owned - retained)
@@ -141,10 +143,7 @@ class ReviewObjects:
             if fixed and desired.get(label) == key and label not in changed:
                 continue
             self.park_products(api, [name])
-            if fixed:
-                self.set_enabled(api, name, False)
-            else:
-                self.set_enabled(api, name, False)
+            self.set_enabled(api, name, False)
             del self.active[label]
 
     def load(self, api, item, materialized):

@@ -111,7 +111,7 @@ sa_export_csv "D:/review/scores_reviewed.csv"
 
 ## 自定义审阅步骤（0.16.0 起）
 
-在 **More → Review steps…** 添加命名对象和命令，并按执行顺序排列。`candidate` 必须恰好出现一次，使用主结构列；其他对象通过 `path_column` 指定列。`fixed: true` 复用跨候选相同路径的对象。对象 `on_load_cmd` 在首次加载或定义更新时运行；命令项按列表顺序运行。下例的列名和路径必须存在于自己的表：
+在 **More → Review steps…** 添加命名对象和命令，并按执行顺序排列。`candidate` 必须恰好出现一次，使用主结构列；其他对象通过 `path_column` 指定列。`fixed: true` 会在相邻候选继续使用同一路径时复用对象。换成另一条参考路径或该行没有参考时，旧对象会在切行成功后从 PyMOL 移除。对象 `on_load_cmd` 在首次加载或定义更新时运行；命令项按列表顺序运行。下例的列名和路径必须存在于自己的表：
 
 ```json
 {

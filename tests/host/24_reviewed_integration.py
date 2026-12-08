@@ -761,6 +761,12 @@ class Acceptance:
         panel._next()
         idle()
         assert objects()[0] != original[0] and objects()[1] != original[1]
+        assert original[1] not in cmd.get_names("objects")
+        assert objects()[2] == original[2]
+        replacement = objects()[1]
+        panel._next()
+        idle()
+        assert objects()[1:] == (replacement, original[2])
         assert colors() == native
         choose(panel.reference_follows_view_cb)
         assert colors() == native
@@ -776,7 +782,8 @@ class Acceptance:
         set_colors(("Automatic", "Automatic", "Automatic"))
         assert colors()[0] != native[0] and colors()[1] != native[1] and colors()[2] != native[2]
         return {"model": "0x345678", "fixed": "orange", "track": "cyan",
-                "cross_row": True, "persisted": True, "automatic_restored": True}
+                "cross_row": True, "old_reference_unloaded": True, "shared_reference_reused": True,
+                "persisted": True, "automatic_restored": True}
 
     def reference_visibility(self):
         from pymolplugins.annotation.persistence import flush_writes

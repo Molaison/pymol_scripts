@@ -98,20 +98,40 @@ class OrderedReviewStepsTests(unittest.TestCase):
         self.assertEqual(self.module._preload_queue, [])
         self.assertFalse(any(event == "load" for event, args in self.events))
 
-    def test_changed_path_disables_old_fixed_and_revisit_reuses_it(self):
+    def test_changed_fixed_path_unloads_old_and_revisiting_loads_it_again(self):
         self.load()
-        first = self.module._review_objects.active["scaffold"][1]
+        objects = self.module._review_objects
+        first = objects.active["scaffold"][1]
+        shared = objects.active["environment"][1]
         self.module._navigate_annotation("goto", 2)
-        second = self.module._review_objects.active["scaffold"][1]
+        second = objects.active["scaffold"][1]
         self.assertNotEqual(first, second)
-        self.assertIn(first, self.fake.types)
-        self.assertNotIn(first, self.fake.enabled)
+        self.assertNotIn(first, self.fake.types)
+        self.assertEqual(objects.active["environment"][1], shared)
         self.module._navigate_annotation("goto", 0)
-        self.assertEqual(self.module._review_objects.active["scaffold"][1], first)
-        self.assertIn(second, self.fake.types)
-        self.assertNotIn(second, self.fake.enabled)
-        self.module._review_objects.clear(self.fake)
-        self.assertFalse({first, second} & set(self.fake.types))
+        returned = objects.active["scaffold"][1]
+        self.assertNotIn(returned, {first, second})
+        self.assertNotIn(second, self.fake.types)
+        self.assertEqual(objects.active["environment"][1], shared)
+
+    def test_failed_candidate_load_restores_references_from_previous_row(self):
+        self.load()
+        state = self.module.STATE
+        objects = self.module._review_objects
+        previous = (state.index, state.current_object, dict(objects.active), set(self.fake.enabled))
+        original = self.fake.load
+
+        def load(path, name, *args, **kwargs):
+            if Path(path).name == "c.pdb" and not name.startswith("sa_scaffold_"):
+                raise RuntimeError("failed after staging the next reference")
+            return original(path, name, *args, **kwargs)
+
+        with mock.patch.object(self.fake, "load", side_effect=load), \
+                self.assertRaisesRegex(RuntimeError, "failed after staging"):
+            self.module._navigate_annotation("goto", 2)
+        self.assertEqual((state.index, state.current_object, objects.active, self.fake.enabled), previous)
+        names = {name for name in self.fake.types if name.startswith("sa_scaffold_")}
+        self.assertEqual(names, {objects.active["scaffold"][1]})
 
     def test_failure_prepares_before_changing_candidate_or_scene(self):
         self.load()
@@ -128,9 +148,11 @@ class OrderedReviewStepsTests(unittest.TestCase):
         self.load()
         from dataclasses import replace
         state = self.module.STATE
+        previous_ref = state.step_context["scaffold"]
         state.entries[1] = replace(state.entries[1], metadata=dict(state.entries[1].metadata, anchor_path=""))
         self.module._navigate_annotation("goto", 1)
         self.assertNotIn("scaffold", state.step_context)
+        self.assertNotIn(previous_ref, self.fake.types)
         state.step_assets.pop(state.entries[0].id)
         state.entries[0] = replace(state.entries[0], metadata=dict(state.entries[0].metadata, anchor_path=""))
         state.step_cmd = "zoom {scaffold}"
