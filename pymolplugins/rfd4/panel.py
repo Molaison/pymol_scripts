@@ -193,8 +193,12 @@ class WorkflowPanel(QtWidgets.QWidget):
 
     def _build_input(self):
         layout = self._page("1 输入")
-        self.import_button = primary(button("打开 CIF…", self.import_file, layout))
+        open_row = QtWidgets.QHBoxLayout()
+        self.import_button = primary(button("打开 CIF…", self.import_file, open_row))
         self.import_button.setToolTip("打开带注释的 CIF / mmCIF，保留设计条件")
+        restore = button("恢复会话…", self.restore_session_history, open_row)
+        restore.setToolTip("重新打开 Studio 保存的工作区、历史结构或旧会话")
+        layout.addLayout(open_row)
         examples = QtWidgets.QHBoxLayout()
         self.example_combo = QtWidgets.QComboBox()
         self.example_combo.setToolTip("设计示例")
@@ -755,6 +759,62 @@ class WorkflowPanel(QtWidgets.QWidget):
 
     def open_session(self, sid):
         self.request(lambda: self.api.view(sid), self._activate_view, "正在打开所选结构…")
+
+    def restore_session_history(self):
+        api = self.api
+        if api is not None:
+            self.request(
+                api.session_history, lambda catalog: self._choose_session_history(api, catalog),
+                "正在读取会话历史…",
+                lambda error: self._choose_session_history(api, {}, str(error)),
+            )
+
+    def _choose_session_history(self, api, catalog, error=None):
+        from .session_history import SessionHistoryDialog
+
+        if api is not self.api:
+            return
+        dialog = SessionHistoryDialog(self, catalog, error)
+        if dialog.exec_() != QtWidgets.QDialog.Accepted or api is not self.api:
+            return
+        kind, identity, name = dialog.selected()
+        if kind == "session":
+            self.request(lambda: api.view(identity), lambda view: self._restore_history_view(view, name),
+                         "正在恢复保存的会话…")
+        else:
+            self.request(lambda: api.workspace(identity),
+                         lambda workspace: self._choose_workspace_structure(api, identity, workspace),
+                         "正在读取保存的结构…")
+
+    def _choose_workspace_structure(self, api, identity, workspace):
+        from .session_history import WorkspaceStructureDialog
+
+        if api is not self.api:
+            return
+        nodes = workspace.get("nodes", [])
+        if not nodes:
+            raise ValueError("此工作区没有可恢复的结构。")
+        node, as_input = nodes[0], False
+        if len(nodes) > 1 or node.get("kind") in ("input", "output"):
+            dialog = WorkspaceStructureDialog(self, workspace)
+            if dialog.exec_() != QtWidgets.QDialog.Accepted or api is not self.api:
+                return
+            node, as_input = dialog.nodes.currentData(), dialog.as_input.isChecked()
+
+        def restore():
+            opened = api.open_workspace_structure(identity, node["id"], as_input)
+            return api.view(opened["session_id"])
+
+        def restored(view):
+            self._restore_history_view(view, view.get("name") if as_input else node.get("name"))
+            if node.get("kind") in ("input", "output") and not as_input:
+                self.status.setText("已恢复保存的结构。可在恢复会话时选择作为新输入打开。")
+
+        self.request(restore, restored, "正在恢复保存的结构…")
+
+    def _restore_history_view(self, view, label):
+        self._activate_view(view, label or None)
+        self.status.setText("已恢复会话 · 修订 %s。" % view["revision"])
 
     def reload_view(self):
         if self.current:

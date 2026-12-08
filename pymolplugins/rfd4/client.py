@@ -85,6 +85,16 @@ class ApiClient:
     def view(self, session_id):
         return self.request("GET", "/api/pymol/sessions/%s/view" % session_id)
 
+    def session_history(self):
+        return self.request("GET", "/api/workspaces")
+
+    def workspace(self, workspace_id):
+        return self.request("GET", "/api/workspaces/%s" % workspace_id)
+
+    def open_workspace_structure(self, workspace_id, node_id, as_input=False):
+        action = "continue" if as_input else "open"
+        return self.request("POST", "/api/workspaces/%s/nodes/%s/%s" % (workspace_id, node_id, action), {})
+
     def edit(self, session_id, revision, operation, payload):
         return self.request("POST", "/api/pymol/sessions/%s/edit" % session_id,
                             {"revision": revision, "operation": operation, "payload": payload})
