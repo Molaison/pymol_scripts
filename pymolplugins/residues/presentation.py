@@ -9,7 +9,7 @@ import re
 
 from ._coretosurf import COLORS, Residue, format_rosetta
 from pymolplugins.residues.analysis import quoted
-from pymolplugins.annotation.reference_track import molecule_identity
+from pymolplugins.scene import molecule_identity
 
 
 _command_snapshots = []

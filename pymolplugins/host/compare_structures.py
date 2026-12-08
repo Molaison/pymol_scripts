@@ -12,9 +12,9 @@ from pymolplugins.annotation.comparison import (
     COLORS, METHODS, ComparisonAlignment, Overlay, _style_overlay, bake_comparison_pose,
 )
 from pymolplugins.annotation.panel_style import apply_style
-from pymolplugins.annotation.review_view_presets import loaded_molecules
-from pymolplugins.annotation.reference_track import molecule_identity
 from pymolplugins.core.pymol_display import display_updates
+from pymolplugins.presentation.presets import loaded_molecules
+from pymolplugins.scene import molecule_identity
 
 
 _dialog = None

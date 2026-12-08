@@ -2,6 +2,8 @@
 
 from string import Formatter
 
+from pymolplugins.presentation.selections import LIPID_SELECTION, chain_selection as _chain_selection
+
 
 STEP_FIELDS = {"object", "selection", "candidate", "file", "index", "count", "entry_id", "row_number"}
 BUCKET_FIELDS = STEP_FIELDS | {"label", "value"}
@@ -17,7 +19,6 @@ VIEW_PRESETS = {
     "mass_residue_colors": "MASS paper · residue-number gradient",
 }
 CORE_VIEW_PRESETS = ("overview", "interface_detail", "membrane_layer", "mass_residue_colors")
-LIPID_SELECTION = "resn POPC+POPE+POPG+POPS+DPPC+DPPE+DOPC+DOPE+DOPS+DLPC+DMPC+CHOL+CLR"
 
 
 def viewing_preset(name, object_name, api, *, reference_name="", reference_object="",
@@ -64,14 +65,6 @@ def _review_viewing_preset(name, target_chain, binder_chain, mode, radius, scope
         command = show_preset_command("mass", "{object}", target_chain=target_chain, binder_chain=binder_chain)
         note = "MASS paper palette by residue number. Select a target to color both chains, each over its own range."
     return [command], note
-
-
-def _chain_selection(placeholder, object_name, chain, api):
-    if chain is None or chain not in api.get_chains("(%s) and polymer.protein" % object_name):
-        raise ValueError("Choose an existing protein chain for " + placeholder)
-    if any(char in chain for char in '"\\\r\n;{}'):
-        raise ValueError("This chain identifier cannot be used in a command template")
-    return '({' + placeholder + '}) and polymer.protein and chain "' + chain + '"'
 
 
 def _candidate_chains(object_name, api, target_chain, binder_chain):

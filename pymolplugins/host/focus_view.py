@@ -8,13 +8,13 @@ from uuid import uuid4
 
 from pymol import util
 
-from pymolplugins.annotation._bundle_skill.acceptance_interface import draw_buried_unsatisfied, interface_atom_sticks
-from pymolplugins.annotation.interface_polar import capture_interface_polar, find_buried_unsatisfied
 from pymolplugins.annotation.compare_scene import molecule_signature
-from pymolplugins.annotation.review_view_presets import (
+from pymolplugins.presentation.interface_atoms import draw_buried_unsatisfied, interface_atom_sticks
+from pymolplugins.presentation.interface_polar import capture_interface_polar, find_buried_unsatisfied
+from pymolplugins.presentation.presets import (
     _capture_interactions, _compute_interface, _indices, draw_interface_contacts, interface_partners,
 )
-from pymolplugins.annotation.review_view_geometry import residue_key
+from pymolplugins.presentation.view_geometry import residue_key
 
 if TYPE_CHECKING:
     from pymolplugins.annotation.bundle_view import CavityRender

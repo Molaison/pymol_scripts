@@ -12,13 +12,33 @@ ROOT = Path(__file__).resolve().parents[1]
 _sources = {}
 running = False
 
-# Owners whose current objects represent live data, jobs, windows or undo.
+# Owners whose current objects represent live data, jobs, windows, singletons,
+# or canonical enum/contract identities that must not split across reloads.
 _KEEP = {
     "annotation.plugin": ("STATE", "_panel"),
     "styles.registry": ("_REGISTRY",),
+    "scene.roles": (
+        "SceneRole",
+        "ReferenceViewPolicy",
+        "CameraPolicy",
+        "SceneObject",
+        "TargetScope",
+    ),
+    "scene.pipeline": (
+        "Stage",
+        "ViewSpec",
+        "OverlaySpec",
+        "ObjectPresentationState",
+    ),
+    "presentation.registry": (
+        "DEFAULT_VIEW_REGISTRY",
+        "DEFAULT_OVERLAY_REGISTRY",
+    ),
+    "presentation.reconciler": ("_ACTIVE_DERIVED_BY_API",),
+    "presentation.presets": ("_OVERLAYS", "_BASE_STATE", "_CAVITY_RENDERER"),
     "host.updater_widgets": ("_controller",),
     "host.compare_structures": ("_dialog",),
-    "host.show_presets": ("_dialog",),
+    "host.show_presets": ("_dialog", "_SHARED_SCENE", "_SHARED_RECONCILER"),
     "collections.plugin": ("_dialog",),
     "residues.presentation": ("_command_snapshots", "_selections"),
     "remote.ssh": ("_sessions", "_sessions_lock", "_progress_context"),
@@ -32,13 +52,23 @@ def remember_sources():
 
 
 def _modules():
+    """Yield deduplicated toolkit modules, always preferring canonical module names."""
+    by_id = {}
     for name, module in tuple(sys.modules.items()):
-        if name == PACKAGE or name.startswith(PACKAGE + "."):
-            filename = getattr(module, "__file__", None)
-            if filename and filename.endswith(".py"):
-                path = Path(filename).resolve()
-                if path.is_relative_to(ROOT):
-                    yield name, module, path
+        if not (name == PACKAGE or name.startswith(PACKAGE + ".")):
+            continue
+        filename = getattr(module, "__file__", None)
+        if not (filename and filename.endswith(".py")):
+            continue
+        path = Path(filename).resolve()
+        if not path.is_relative_to(ROOT):
+            continue
+        mid = id(module)
+        canonical = getattr(module, "__name__", None) == name
+        if mid not in by_id or canonical:
+            by_id[mid] = (name, module, path)
+    for item in by_id.values():
+        yield item
 
 
 def _assignment_name(node):
@@ -64,6 +94,9 @@ def _prepare(name, module, path, source):
     keep = set(_KEEP.get(name.removeprefix(PACKAGE + "."), ()))
     retained = []
     for node in tree.body:
+        # Note: ClassDef in _KEEP is intentionally kept in the AST so exec() builds
+        # the updated class; post-exec patching applies method edits in-place onto
+        # the preserved class object and restores the canonical class binding.
         var = _assignment_name(node)
         if var in vars(module) and var in prior:
             if var in keep:
@@ -121,6 +154,26 @@ def _dependency_order(edited):
     return ordered
 
 
+def _sync_presentation_registries(pres_registry, old_namespace):
+    old_view_ids = {spec.id for spec in old_namespace.get("BUILTIN_VIEW_SPECS", ())}
+    new_view_specs = tuple(pres_registry.BUILTIN_VIEW_SPECS)
+    new_view_ids = {spec.id for spec in new_view_specs}
+    for removed_id in old_view_ids - new_view_ids:
+        pres_registry.DEFAULT_VIEW_REGISTRY._specs.pop(removed_id, None)
+    for spec in new_view_specs:
+        pres_registry.DEFAULT_VIEW_REGISTRY.register(spec, replace=True)
+
+    old_overlay_ids = {
+        spec.id for spec in old_namespace.get("BUILTIN_OVERLAY_SPECS", ())
+    }
+    new_overlay_specs = tuple(pres_registry.BUILTIN_OVERLAY_SPECS)
+    new_overlay_ids = {spec.id for spec in new_overlay_specs}
+    for removed_id in old_overlay_ids - new_overlay_ids:
+        pres_registry.DEFAULT_OVERLAY_REGISTRY._specs.pop(removed_id, None)
+    for spec in new_overlay_specs:
+        pres_registry.DEFAULT_OVERLAY_REGISTRY.register(spec, replace=True)
+
+
 def refresh(modules=""):
     """Reload edited toolkit source, or explicitly named modules on first use."""
     global running
@@ -143,6 +196,15 @@ def refresh(modules=""):
     prepared = [(name, module, path, source, _prepare(name, module, path, source))
                 for name, module, path, source in _dependency_order(edited)]
     snapshots = {name: vars(module).copy() for name, module, _, _, _ in prepared}
+    pres_registry_snapshot = None
+    if "pymolplugins.presentation.registry" in edited:
+        from pymolplugins.presentation import registry as pres_registry
+
+        pres_registry_snapshot = (
+            pres_registry,
+            dict(pres_registry.DEFAULT_VIEW_REGISTRY._specs),
+            dict(pres_registry.DEFAULT_OVERLAY_REGISTRY._specs),
+        )
     from pymol import cmd
     keywords = getattr(cmd, "keyword", {}).copy()
     running = True
@@ -154,10 +216,22 @@ def refresh(modules=""):
             from pymolplugins.styles.presets import PRESETS, validate_presets
 
             registry._REGISTRY.presets, registry._REGISTRY.lookup = validate_presets(PRESETS)
+        if "pymolplugins.presentation.registry" in edited:
+            from pymolplugins.presentation import registry as pres_registry
+
+            _sync_presentation_registries(
+                pres_registry, snapshots["pymolplugins.presentation.registry"]
+            )
     except Exception:
         for name, module, _, _, _ in prepared:
             vars(module).clear()
             vars(module).update(snapshots[name])
+        if pres_registry_snapshot is not None:
+            pres_mod, old_views, old_overlays = pres_registry_snapshot
+            pres_mod.DEFAULT_VIEW_REGISTRY._specs.clear()
+            pres_mod.DEFAULT_VIEW_REGISTRY._specs.update(old_views)
+            pres_mod.DEFAULT_OVERLAY_REGISTRY._specs.clear()
+            pres_mod.DEFAULT_OVERLAY_REGISTRY._specs.update(old_overlays)
         if isinstance(getattr(cmd, "keyword", None), dict):
             cmd.keyword.clear()
             cmd.keyword.update(keywords)
@@ -166,12 +240,15 @@ def refresh(modules=""):
         running = False
 
     for name, module, path, source, _ in prepared:
+        keep = set(_KEEP.get(name.removeprefix(PACKAGE + "."), ()))
         for key, old in snapshots[name].items():
             new = getattr(module, key, None)
             if old is new or getattr(old, "__module__", None) != name:
                 continue
             if isinstance(old, type) and isinstance(new, type) and old.__name__ == new.__name__:
                 _patch_class(old, new)
+                if key in keep:
+                    setattr(module, key, old)
             else:
                 _patch_function(old, new)
         _sources[path] = source
@@ -193,17 +270,7 @@ def activate():
     refresh("host.plugin")
     modules = ("host.manifest", "host.help_catalog", "host.plugin",
                "residues.analysis", "residues.commands", "styles.registry")
-    result = plugin.pp_reload("+".join(modules))
-    remember_sources()
-
-    from pymol.gui import get_qtwindow
-    window = get_qtwindow()
-    menus = getattr(window, "menudict", {})
-    maintenance = menus.get("PluginQt|PymolPlugins|Maintenance")
-    if maintenance is not None:
-        for action in maintenance.actions():
-            if action.text() == "Reload toolkit":
-                action.triggered.disconnect()
-                action.triggered.connect(lambda: plugin.pp_reload())
-                break
-    return result
+    loaded = [name for name in modules if PACKAGE + "." + name in sys.modules]
+    if loaded:
+        refresh("+".join(loaded))
+    return plugin.pp_reload()

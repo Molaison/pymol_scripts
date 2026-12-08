@@ -14,40 +14,36 @@ from pymolplugins.core.math3d import (
     fit_rigid_transform, homogeneous_to_ttt, mat4_multiply, ttt_to_homogeneous,
 )
 from pymolplugins.core.windows_paths import windows_long_path
-
-from .view_colors import normalize_view_color
+from pymolplugins.presentation import (
+    REFERENCE_COLORS as _REFERENCE_COLORS,
+    REFERENCE_OVERLAY_TRANSPARENCY as _VIEW_OVERLAY_TRANSPARENCY,
+    REFERENCE_VIEW_SETTINGS as _VIEW_SETTINGS,
+    AppearanceSnapshot,
+    apply_reference_finish,
+    normalize_view_color,
+    reference_color,
+)
+from pymolplugins.scene import molecule_identity
 
 
 _PDB_ID = re.compile(r"[1-9][A-Za-z0-9]{3}")
 _DIRECTIONS = ("row_to_reference", "reference_to_row")
 _SOURCES = ("row", "file", "pdb")
 _MODES = ("auto", "protein", "ligand")
-_VIEW_OVERLAY_TRANSPARENCY = 0.65
-_REFERENCE_COLORS = ("yelloworange", "skyblue", "violet", "teal", "salmon", "slate")
-_VIEW_SETTINGS = ("cartoon_color", "cartoon_transparency", "stick_transparency")
-
-
-def reference_color(index):
-    return _REFERENCE_COLORS[index % len(_REFERENCE_COLORS)]
 
 
 def style_reference_overlay(api, name, view, color, action):
     """Draw a reference as translucent context over the candidate's view."""
     from .review_view_presets import review_view_overlays
 
-    ref = _scope(name, "")
-    if view in {"overview", "interface"}:
-        api.set("cartoon_color", color, name)
-        api.color(color, f"{ref} and elem C")
-    for setting in ("cartoon_transparency", "stick_transparency"):
-        api.set(setting, _VIEW_OVERLAY_TRANSPARENCY, name)
-    for overlay in review_view_overlays(api, name, action):
-        if api.get_type(overlay) == "object:cgo":
-            api.set("cgo_transparency", _VIEW_OVERLAY_TRANSPARENCY, overlay)
-        else:
-            api.set("stick_transparency", _VIEW_OVERLAY_TRANSPARENCY, overlay)
-            api.set("transparency", max(_VIEW_OVERLAY_TRANSPARENCY,
-                                        api.get_setting_float("transparency", overlay)), overlay)
+    apply_reference_finish(
+        api,
+        name,
+        view,
+        color,
+        overlay_names=review_view_overlays(api, name, action),
+        transparency=_VIEW_OVERLAY_TRANSPARENCY,
+    )
 
 
 @dataclass(frozen=True)
@@ -62,29 +58,20 @@ class FixedReferenceAppearance:
     """Remember the atom appearance and object-level overrides changed by View."""
 
     def __init__(self, api, view):
-        from pymol import setting
-
         self.view = view
-        name = view.name
-        self.identity = molecule_identity(api, name)
-        self.atoms = {}
-        api.iterate(f"%{name}", "atoms[index] = (color, reps)", space={"atoms": self.atoms})
-        settings = {index: value for index, _, value in (api.get_object_settings(name) or ())}
-        self.settings = {key: settings.get(setting._get_index(key)) for key in _VIEW_SETTINGS}
+        self._snapshot = AppearanceSnapshot(api, view.name, settings=_VIEW_SETTINGS)
+        self.identity = self._snapshot.identity
+        self.atoms = self._snapshot.atoms
+        self.settings = self._snapshot.settings
 
     def restore(self, api, name):
         from .review_view_presets import clear_review_view
 
-        clear_review_view(api, name, self.view)
-        if name not in api.get_names("objects") or molecule_identity(api, name) != self.identity:
-            return
-        for key, value in self.settings.items():
-            if value is None:
-                api.unset(key, name, quiet=1)
-            else:
-                api.set(key, value, name)
-        api.alter(f"%{name}", "color, reps = atoms.get(index, (color, reps))", space={"atoms": self.atoms})
-        api.rebuild(f"%{name}")
+        self._snapshot.restore(
+            api,
+            name,
+            cleanup=lambda: clear_review_view(api, name, self.view),
+        )
 
 
 def validate_reference_track(raw):
@@ -262,16 +249,6 @@ def _protein_pairs(api, row, reference, owner, ref_name):
 def _ttt(api, name):
     value = api.get_object_ttt(name, quiet=1)
     return tuple(value) if value is not None else None
-
-
-def molecule_identity(api, name, *, create=True):
-    """Keep a molecule's lifetime distinct from its reusable scene name."""
-    key = "_pp_review_identity"
-    token = api.get_property(key, name)
-    if token is None and create:
-        token = uuid4().hex
-        api.set_property(key, token, name)
-    return token
 
 
 class ReversibleAlignment:

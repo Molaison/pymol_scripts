@@ -5,7 +5,8 @@ from weakref import WeakKeyDictionary, ref
 from pymol.Qt import QtCore, QtWidgets
 from pymol.gui import get_qtwindow
 
-from pymolplugins.annotation.bundle_view import CandidateCavity, prepare_candidate_cavity
+from pymolplugins.annotation.bundle_view import prepare_candidate_cavity
+from pymolplugins.presentation.selections import CandidateCavity
 from pymolplugins.annotation.panel_style import apply_style
 from pymolplugins.annotation.view_controls import CavityControls
 from pymolplugins.annotation.view_jobs import CavityJobs

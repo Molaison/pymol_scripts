@@ -3,15 +3,45 @@
 from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
-from pymolplugins.annotation.bundle_view import CandidateCavity, draw_candidate_cavity, prepare_candidate_cavity
+from pymolplugins.annotation.bundle_view import draw_candidate_cavity, prepare_candidate_cavity
 from pymolplugins.annotation.panel_style import apply_style
-from pymolplugins.annotation.review_membrane import MembraneNotice
-from pymolplugins.annotation.review_view_presets import (
-    SHOW_PRESETS, draw_review_view, loaded_molecules, prepare_review_command, show_preset_command,
-)
 from pymolplugins.annotation.view_controls import CavityControls, ViewLayers
 from pymolplugins.annotation.view_jobs import ViewJobs
+from pymolplugins.presentation import (
+    SHOW_PRESETS,
+    CandidateCavity,
+    MembraneNotice,
+    SceneReconciler,
+    draw_review_view,
+    loaded_molecules,
+    prepare_review_command,
+    register_builtin_view_handlers,
+    register_cavity_renderer,
+    review_view_undoable,
+    show_preset_command,
+    undo_review_view,
+)
+from pymolplugins.scene import (
+    ObjectPresentationState,
+    SceneObject,
+    SceneRegistry,
+    SceneRole,
+    molecule_identity,
+)
 from pymolplugins.styles.widgets import AppearancePage
+
+_SHARED_SCENE = SceneRegistry()
+_SHARED_RECONCILER = register_builtin_view_handlers(SceneReconciler(_SHARED_SCENE))
+
+
+def shared_preset_engine():
+    """Return the process-wide SceneRegistry and SceneReconciler for Structure views."""
+    return _SHARED_SCENE, _SHARED_RECONCILER
+
+
+def ensure_cavity_renderer():
+    """Ensure the Layer 1 preset engine has the cavity compute/draw callbacks wired."""
+    register_cavity_renderer(prepare_candidate_cavity, draw_candidate_cavity)
 
 
 _dialog = None
@@ -122,6 +152,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.setModal(False)
         self.resize(560, 620)
         self.request = 0
+        self._scene, self._reconciler = shared_preset_engine()
         self._view_applied = False
         self._view_applied_object = ""
         self._build()
@@ -250,9 +281,13 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.appearance_label.setVisible(index == 1)
         self._refresh_scope()
 
+    def _derived_names(self):
+        return {obj.name for obj in self._scene.by_role(SceneRole.DERIVED)}
+
     def refresh_objects(self):
         previous = self.objects.currentData()
-        names = loaded_molecules(cmd)
+        self._scene.prune_missing(cmd)
+        names = loaded_molecules(cmd, exclude=self._derived_names())
         enabled = set(cmd.get_names("objects", enabled_only=1))
         choice = previous if previous in names else next((name for name in names if name in enabled), None)
         preserve_empty = self.appearance_objects.was_cleared()
@@ -296,8 +331,6 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self._update_options()
 
     def _update_options(self):
-        from pymolplugins.annotation.review_view_presets import review_view_undoable
-
         key = self.preset.currentData()
         self.layers.set_view(key)
         self.options.setVisible(key in ("interface", "mass"))
@@ -315,11 +348,16 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         )
         self.second.setEnabled(self.mode.currentData() != "ligand" if interface else self.first.currentData() != "auto")
         ready = bool(self.objects.currentData())
+        current_target = self.objects.currentData()
         self.apply.setEnabled(ready)
         self.copy.setEnabled(ready)
         self.structure_undo.setEnabled(
-            ready and self._view_applied
-            and review_view_undoable(cmd, self.objects.currentData())
+            ready
+            and self._view_applied
+            and (
+                self._reconciler.has_snapshot(current_target)
+                or review_view_undoable(cmd, current_target)
+            )
         )
         self.color_page.refresh()
         self.lighting_page.refresh()
@@ -340,14 +378,15 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.quick_view_status.setText("Command copied.")
 
     def _undo_view(self):
-        from pymolplugins.annotation.review_view_presets import undo_review_view
-
         source = self.objects.currentData()
         if not source:
             return
         self.jobs.cancel()
         self.cavities.reset(False)
         self.request += 1
+        self._scene.prune_missing(cmd)
+        if source in self._scene:
+            self._reconciler.restore_object(cmd, source)
         undo_review_view(cmd, source)
         self._view_applied = False
         self._view_applied_object = ""
@@ -361,22 +400,56 @@ class ShowPresetsDialog(QtWidgets.QDialog):
             return
         self.request += 1
         key = self.preset.currentData()
+        source_id = molecule_identity(cmd, source, create=True)
         self.cavities.reset(key == "interface")
-        self.jobs.start((self.request, source), [(source, self.command())], title=SHOW_PRESETS[key], exclusive=True)
+        self.jobs.start(
+            (self.request, source, source_id),
+            [(source, self.command())],
+            title=SHOW_PRESETS[key],
+            exclusive=True,
+        )
 
     def _is_current(self, identity):
-        return (identity == (self.request, self.objects.currentData())
-                and identity[1] in cmd.get_names("objects"))
+        req_id, source, saved_mol_id = identity
+        if (req_id, source) != (self.request, self.objects.currentData()):
+            return False
+        if source not in cmd.get_names("objects"):
+            return False
+        if saved_mol_id is not None and molecule_identity(cmd, source, create=False) != saved_mol_id:
+            return False
+        return True
 
     def _prepare(self, owner, command):
         return prepare_review_command(command, cmd)
 
     def _draw(self, owner, source, action, draw, data, exclusive):
-        from pymolplugins.annotation.review_view_presets import capture_review_view_base
+        if isinstance(data, MembraneNotice) and not data.placed:
+            self._view_applied = True
+            self._view_applied_object = source
+            self.structure_undo.setEnabled(
+                self._reconciler.has_snapshot(source) or review_view_undoable(cmd, source)
+            )
+            return data
 
-        if self.preset.currentData() in ("overview", "interface", "mass"):
-            capture_review_view_base(cmd, source)
-        followup = draw_review_view(cmd, source, action, draw, data, exclusive=exclusive)
+        self._scene.prune_missing(cmd)
+        self._scene.register(
+            SceneObject(source, SceneRole.PRIMARY, owner="show_presets"),
+            api=cmd,
+        )
+        view_id = self.preset.currentData()
+        captured = []
+
+        def run_draw():
+            captured.append(draw(data))
+            return None
+
+        self._reconciler.reconcile_object(
+            cmd,
+            source,
+            ObjectPresentationState(base_view_id=view_id),
+            precomputed_view_draw=run_draw,
+        )
+        followup = captured[0] if captured else None
         if isinstance(followup, MembraneNotice):
             self._view_applied = True
             self._view_applied_object = source
@@ -395,7 +468,11 @@ class ShowPresetsDialog(QtWidgets.QDialog):
             return
 
         def show_cavity(result):
+            before = set(cmd.get_names("objects"))
             rendered = draw_review_view(cmd, source, draw_candidate_cavity, draw_cavity, result)
+            created = sorted(set(cmd.get_names("objects")) - before)
+            if source in self._scene and created:
+                self._reconciler.track_derived(cmd, source, created, tags=("cavity",))
             self.cavities.show_result(rendered)
             self._view_applied = True
             self._view_applied_object = source

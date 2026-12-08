@@ -46,7 +46,7 @@ class ObservedChain:
 
 def capture_chains(api, source, request):
     from pymol.exporting import _resn_to_aa
-    from .reference_track import molecule_identity
+    from pymolplugins.scene import molecule_identity
 
     chains = []
     for model in api.get_object_list(f"%{source}"):
@@ -168,7 +168,7 @@ class AntibodyCartoon:
         self._applied = []
 
     def clear(self, api):
-        from .reference_track import molecule_identity
+        from pymolplugins.scene import molecule_identity
 
         existing = set(api.get_names("objects"))
         for model, identity, expected, before in self._applied:
@@ -190,7 +190,7 @@ class AntibodyCartoon:
         self.rows.clear()
 
     def draw(self, api, chains, numbered):
-        from .reference_track import molecule_identity
+        from pymolplugins.scene import molecule_identity
 
         self.clear(api)
         highlights = defaultdict(list)

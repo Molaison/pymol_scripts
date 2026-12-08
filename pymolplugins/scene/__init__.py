@@ -4,6 +4,11 @@ This package is strictly UI-agnostic (zero Qt imports) and depends only on the
 Python standard library and ``pymolplugins.core``.
 """
 
+from .identity import (
+    IDENTITY_PROPERTY_KEY,
+    molecule_identity,
+    reset_molecule_identity,
+)
 from .pipeline import (
     CameraGuard,
     ObjectPresentationState,
@@ -17,6 +22,8 @@ from .registry import (
     ExternalObjectError,
     SceneError,
     SceneRegistry,
+    StaleObjectError,
+    UnregisteredObjectError,
 )
 from .roles import (
     CameraPolicy,
@@ -31,6 +38,7 @@ __all__ = (
     "CameraPolicy",
     "CyclicOwnershipError",
     "ExternalObjectError",
+    "IDENTITY_PROPERTY_KEY",
     "ObjectPresentationState",
     "OverlaySpec",
     "ReferenceViewPolicy",
@@ -39,7 +47,11 @@ __all__ = (
     "SceneRegistry",
     "SceneRole",
     "Stage",
+    "StaleObjectError",
     "TargetScope",
+    "UnregisteredObjectError",
     "ViewSpec",
     "effective_base_view",
+    "molecule_identity",
+    "reset_molecule_identity",
 )

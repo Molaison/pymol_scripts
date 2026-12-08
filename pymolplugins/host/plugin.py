@@ -16,7 +16,7 @@ REPOSITORY_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", 
 if REPOSITORY_ROOT not in sys.path:
     sys.path.insert(0, REPOSITORY_ROOT)
 
-from pymolplugins.annotation.review_view_presets import VIEW_DEFAULT_OPTIONS  # noqa: E402
+from pymolplugins.presentation.presets import VIEW_DEFAULT_OPTIONS  # noqa: E402
 from pymolplugins.core.parameters import (  # noqa: E402
     as_bool,
     extend_command,
@@ -741,10 +741,19 @@ def pp_view(preset="", object_name="", mode=VIEW_DEFAULT_OPTIONS["mode"],
         return show_presets()
     if preset == "focus" and not object_name:
         return toggle_interactive_focus()
-    from pymolplugins.annotation.review_view_presets import execute_review_command, show_preset_command
+    from pymolplugins.presentation.presets import (
+        execute_review_command,
+        show_preset_command,
+    )
+    from .show_presets import ensure_cavity_renderer, shared_preset_engine
 
     if not object_name:
         raise ValueError("Specify a loaded object, or open the picker with pp_view.")
+    ensure_cavity_renderer()
+    scene, reconciler = shared_preset_engine()
+    scene.prune_missing(cmd)
+    if object_name in scene or reconciler.has_snapshot(object_name):
+        reconciler.restore_object(cmd, object_name)
     command = show_preset_command(preset, object_name, mode, radius, scope, target_chain, binder_chain,
                                   surface, transparency, nucleic)
     return execute_review_command(command, cmd, exclusive=True)
@@ -805,7 +814,7 @@ try:
         "task_command_or_preset",
         "",
     ]
-    from pymolplugins.annotation.review_view_presets import SHOW_PRESETS, loaded_molecules
+    from pymolplugins.presentation.presets import SHOW_PRESETS, loaded_molecules
 
     cmd.auto_arg[0]["pp_view"] = [lambda: cmd.Shortcut(("focus", *SHOW_PRESETS)), "preset", ", "]
     cmd.auto_arg[1]["pp_view"] = [lambda: cmd.Shortcut(loaded_molecules(cmd)), "object", ""]

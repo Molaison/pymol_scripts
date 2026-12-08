@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import FrozenSet, Iterable, Mapping, Optional
 
@@ -48,7 +48,12 @@ def default_reference_policy(role: SceneRole) -> Optional[ReferenceViewPolicy]:
 
 @dataclass(frozen=True)
 class SceneObject:
-    """Immutable metadata record for a scene object tracked by SceneRegistry."""
+    """Immutable metadata record for a scene object tracked by SceneRegistry.
+
+    Note: ``view_policy`` remains ``None`` when not explicitly pinned on the
+    object so ``effective_base_view`` can cleanly honor per-render
+    ``ObjectPresentationState.reference_policy`` overrides.
+    """
 
     name: str
     role: SceneRole
@@ -56,6 +61,7 @@ class SceneObject:
     parent: Optional[str] = None
     camera_policy: Optional[CameraPolicy] = None
     view_policy: Optional[ReferenceViewPolicy] = None
+    instance_id: Optional[str] = None
     tags: FrozenSet[str] = field(default_factory=frozenset)
     metadata: Mapping[str, object] = field(default_factory=dict)
 
@@ -92,26 +98,35 @@ class SceneObject:
             raise ValueError("EXTERNAL objects must always use CameraPolicy.NEVER")
         object.__setattr__(self, "camera_policy", cam)
 
-        vpol = (
-            default_reference_policy(self.role)
-            if self.view_policy is None
-            else self.view_policy
-        )
-        if vpol is not None and not isinstance(vpol, ReferenceViewPolicy):
-            raise TypeError(
-                "view_policy must be ReferenceViewPolicy or None, "
-                f"got {type(vpol).__name__}"
-            )
-        object.__setattr__(self, "view_policy", vpol)
+        if self.view_policy is not None:
+            if not isinstance(self.view_policy, ReferenceViewPolicy):
+                raise TypeError(
+                    "view_policy must be ReferenceViewPolicy or None, "
+                    f"got {type(self.view_policy).__name__}"
+                )
+            if self.role is not SceneRole.REFERENCE:
+                raise ValueError(
+                    f"view_policy is only valid for REFERENCE objects, not {self.role.value}"
+                )
+
+        if self.instance_id is not None:
+            object.__setattr__(self, "instance_id", str(self.instance_id))
 
         object.__setattr__(self, "owner", str(self.owner or "").strip())
         object.__setattr__(self, "tags", frozenset(str(tag) for tag in self.tags))
         object.__setattr__(self, "metadata", dict(self.metadata))
 
+    def with_instance_id(self, instance_id: Optional[str]) -> "SceneObject":
+        return replace(self, instance_id=instance_id)
+
 
 @dataclass(frozen=True)
 class TargetScope:
-    """Declarative filter selecting which registered objects an operation affects."""
+    """Declarative filter selecting which registered objects an operation affects.
+
+    When ``include_derived=True``, DERIVED descendants of matched parents are
+    included by ownership cascade regardless of their own tags.
+    """
 
     roles: FrozenSet[SceneRole]
     owner: Optional[str] = None

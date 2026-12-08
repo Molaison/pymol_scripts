@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import FrozenSet, Mapping, Optional, Tuple
+from typing import FrozenSet, List, Mapping, Optional, Tuple
 
 from .roles import CameraPolicy, ReferenceViewPolicy, SceneObject, SceneRole
 
@@ -29,6 +29,7 @@ class ViewSpec:
     title: str
     supports_reference: bool = True
     preserve_heteroatom_colors: bool = False
+    tint_reference_context: bool = True
     allows_camera_focus: bool = True
     tags: FrozenSet[str] = field(default_factory=frozenset)
 
@@ -79,8 +80,8 @@ def effective_base_view(
     Constitutional rules:
     - EXTERNAL objects are never rendered by the pipeline (returns None).
     - PRIMARY objects use their own ``base_view_id``.
-    - REFERENCE objects follow their ``view_policy`` (falling back to
-      ``obj_state.reference_policy``):
+    - REFERENCE objects follow their explicit ``obj.view_policy`` if set,
+      otherwise ``obj_state.reference_policy``:
         * HIDDEN          -> None
         * KEEP_OWN        -> obj_state.base_view_id
         * INHERIT_PRIMARY -> primary_state.base_view_id iff the corresponding
@@ -111,22 +112,26 @@ def effective_base_view(
 
 
 class CameraGuard:
-    """Guarantee that operations under CameraPolicy.NEVER cannot alter PyMOL's camera."""
+    """Guarantee that operations under CameraPolicy.NEVER cannot alter PyMOL's camera.
+
+    Supports safe re-entrant nesting via an internal LIFO snapshot stack.
+    """
 
     def __init__(self, api, policy: CameraPolicy) -> None:
         self._api = api
         self._policy = policy
-        self._saved_view = None
+        self._saved_views: List[object] = []
 
     def __enter__(self) -> "CameraGuard":
         if self._policy is CameraPolicy.NEVER and hasattr(self._api, "get_view"):
-            self._saved_view = self._api.get_view()
+            self._saved_views.append(self._api.get_view())
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        if self._saved_view is not None and hasattr(self._api, "set_view"):
+        if self._saved_views and hasattr(self._api, "set_view"):
+            saved = self._saved_views.pop()
             try:
-                self._api.set_view(self._saved_view, animate=0)
+                self._api.set_view(saved, animate=0)
             except TypeError:
-                self._api.set_view(self._saved_view)
+                self._api.set_view(saved)
         return False

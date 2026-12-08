@@ -1123,7 +1123,7 @@ def _render_interface(
     state = result.run.source.state
     receptor, ligand = parameters.get("receptor_selection"), parameters.get("ligand_selection")
     if receptor and ligand and hasattr(cmd_api, "load_cgo"):
-        from pymolplugins.annotation._bundle_skill.acceptance_interface import (
+        from pymolplugins.presentation.interface_atoms import (
             assembly_details, atom_selection, draw_buried_unsatisfied, interface_atom_sticks,
         )
 

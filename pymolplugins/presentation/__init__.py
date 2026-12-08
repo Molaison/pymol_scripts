@@ -1,0 +1,127 @@
+"""Layer 1 unified presentation engine (4-stage rendering, presets, registries, colors).
+
+Strictly UI-agnostic (zero Qt imports) and never imports Layer 2 workspaces.
+"""
+
+from .colors import (
+    REP_COLOR_SETTINGS,
+    StructureColorLayer,
+    normalize_view_color,
+    validate_view_colors,
+)
+from .handlers import (
+    BUILTIN_HANDLER_VIEWS,
+    make_preset_view_handler,
+    register_builtin_view_handlers,
+)
+from .interface_polar import capture_interface_polar, find_buried_unsatisfied
+from .membrane import (
+    MembraneNotice,
+    MembranePlacement,
+    draw_membrane,
+    estimate_membrane,
+)
+from .presets import (
+    QUICK_VIEWS,
+    REVIEW_VIEW_COMMANDS,
+    SHOW_PRESETS,
+    VIEW_DEFAULT_OPTIONS,
+    capture_review_view_base,
+    clear_review_view,
+    draw_interface_contacts,
+    draw_interface_segments,
+    draw_review_view,
+    encode_review_command,
+    execute_review_command,
+    interface_partners,
+    loaded_molecules,
+    parse_review_command,
+    prepare_review_command,
+    quick_view_command,
+    register_cavity_renderer,
+    review_view_overlays,
+    review_view_undoable,
+    show_preset_command,
+    undo_review_view,
+)
+from .reconciler import ReconcileOutcome, SceneReconciler
+from .reference_style import (
+    REFERENCE_COLORS,
+    REFERENCE_OVERLAY_TRANSPARENCY,
+    REFERENCE_VIEW_SETTINGS,
+    AppearanceSnapshot,
+    apply_reference_finish,
+    reference_color,
+)
+from .registry import (
+    DEFAULT_OVERLAY_REGISTRY,
+    DEFAULT_VIEW_REGISTRY,
+    OverlayRegistry,
+    ViewRegistry,
+    get_view_spec,
+    view_preserves_heteroatom_colors,
+    view_supports_reference,
+    view_tints_reference_context,
+)
+from .selections import CandidateCavity, LIPID_SELECTION, chain_selection
+from .view_geometry import HYDROPHOBIC, aromatic_rings, residue_key, stacking_pairs
+
+__all__ = (
+    "AppearanceSnapshot",
+    "BUILTIN_HANDLER_VIEWS",
+    "CandidateCavity",
+    "DEFAULT_OVERLAY_REGISTRY",
+    "DEFAULT_VIEW_REGISTRY",
+    "HYDROPHOBIC",
+    "LIPID_SELECTION",
+    "MembraneNotice",
+    "MembranePlacement",
+    "OverlayRegistry",
+    "QUICK_VIEWS",
+    "REFERENCE_COLORS",
+    "REFERENCE_OVERLAY_TRANSPARENCY",
+    "REFERENCE_VIEW_SETTINGS",
+    "REP_COLOR_SETTINGS",
+    "REVIEW_VIEW_COMMANDS",
+    "ReconcileOutcome",
+    "SHOW_PRESETS",
+    "SceneReconciler",
+    "StructureColorLayer",
+    "VIEW_DEFAULT_OPTIONS",
+    "ViewRegistry",
+    "apply_reference_finish",
+    "aromatic_rings",
+    "capture_interface_polar",
+    "capture_review_view_base",
+    "chain_selection",
+    "clear_review_view",
+    "draw_interface_contacts",
+    "draw_interface_segments",
+    "draw_membrane",
+    "draw_review_view",
+    "encode_review_command",
+    "estimate_membrane",
+    "execute_review_command",
+    "find_buried_unsatisfied",
+    "get_view_spec",
+    "interface_partners",
+    "loaded_molecules",
+    "make_preset_view_handler",
+    "normalize_view_color",
+    "parse_review_command",
+    "prepare_review_command",
+    "quick_view_command",
+    "reference_color",
+    "register_builtin_view_handlers",
+    "register_cavity_renderer",
+    "residue_key",
+    "review_view_overlays",
+    "review_view_undoable",
+    "show_preset_command",
+    "stacking_pairs",
+    "undo_review_view",
+    "validate_view_colors",
+    "view_preserves_heteroatom_colors",
+    "view_supports_reference",
+    "view_tints_reference_context",
+)

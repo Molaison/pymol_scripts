@@ -16,6 +16,8 @@ import sys
 from typing import Callable
 
 from pymolplugins.core.windows_paths import windows_long_path
+from pymolplugins.presentation.presets import register_cavity_renderer
+from pymolplugins.presentation.selections import CandidateCavity
 from pymolplugins.remote.ssh import SshClient, is_ssh_path, parse_ssh_path
 from .review_file import bundle_matches_table
 
@@ -33,14 +35,6 @@ class BundleViewRequest:
     config: dict
     row_path: str
     label: str
-
-
-@dataclass(frozen=True)
-class CandidateCavity:
-    title: str
-    identity: str
-    capture: Callable
-    interface: bool = False
 
 
 @dataclass(frozen=True)
@@ -334,3 +328,6 @@ def draw_candidate_cavity(api, view, payload):
         + ("Read from cache." if cached else "Calculated for this structure.")
     )
     return CavityRender(status, tooltip, volumes, {kind: name for kind, name in names.items() if name in products})
+
+
+register_cavity_renderer(prepare_candidate_cavity, draw_candidate_cavity)

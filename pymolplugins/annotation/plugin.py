@@ -6331,6 +6331,22 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
                 self.dataChanged.emit(index, index, [role])
 
 
+def _panel_presentation_engine(panel):
+    scene = getattr(panel, "_scene", None)
+    reconciler = getattr(panel, "_reconciler", None)
+    if scene is None or reconciler is None:
+        from pymolplugins.presentation import SceneReconciler, register_builtin_view_handlers
+        from pymolplugins.scene import SceneRegistry
+
+        scene = panel._scene = SceneRegistry()
+        color_layer = getattr(panel, "_view_color_layer", None)
+        reconciler = panel._reconciler = register_builtin_view_handlers(
+            SceneReconciler(scene, color_layer=color_layer)
+        )
+        panel._view_color_layer = reconciler.color_layer
+    return scene, reconciler
+
+
 class StructureAnnotatorPanel(QtWidgets.QWidget):
     minimum_dock_width = 560
 
@@ -6403,6 +6419,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._reference_tracks = {}
         self._reference_results = {}
         self._fixed_reference_appearances = {}
+        _panel_presentation_engine(self)
         self._view_jobs = ViewJobs(self, self._view_is_current, self._prepare_candidate_view, self._draw_candidate_view)
         from .review_controller import ReviewController
         self.review = ReviewController(self, sys.modules[__name__])
@@ -8509,8 +8526,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         return references
 
     def _restore_fixed_reference_views(self):
-        for name, appearance in self._fixed_reference_appearances.items():
-            appearance.restore(cmd, name)
+        _, reconciler = _panel_presentation_engine(self)
+        for name, appearance in list(self._fixed_reference_appearances.items()):
+            if reconciler.has_snapshot(name) or name in reconciler.scene:
+                reconciler.restore_object(cmd, name)
+            elif appearance is not None:
+                appearance.restore(cmd, name)
         self._fixed_reference_appearances.clear()
 
     def _edit_view_colors(self):
@@ -8549,9 +8570,39 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         STATE.reference_track = ((updated_tracks[0] if updated_tracks else {})
                                  if isinstance(STATE.reference_track, dict) else updated_tracks)
         self._apply_view_colors(STATE.current_object)
+        self._refresh_fixed_reference_auto_tints()
         _save_current_dataset_state(background=True)
 
+    def _refresh_fixed_reference_auto_tints(self):
+        if not self._quick_view or not self._review_preferences.get("reference_follows_view"):
+            return
+        from pymolplugins.presentation import apply_reference_finish
+
+        fixed_overrides = STATE.view_colors.get("fixed", {}) if STATE.source_mode == "csv" else {}
+        _, reconciler = _panel_presentation_engine(self)
+        for name, label, auto_color in self._fixed_reference_objects():
+            if name not in self._fixed_reference_appearances:
+                continue
+            if fixed_overrides.get(label):
+                continue
+            derived = [
+                child.name
+                for child in reconciler.scene.children_of(name, recursive=True, derived_only=True)
+            ]
+            apply_reference_finish(
+                cmd,
+                name,
+                self._quick_view,
+                auto_color,
+                overlay_names=derived,
+                apply_tint=True,
+            )
+
     def _restore_view_colors(self, names=None):
+        reconciler = getattr(self, "_reconciler", None)
+        if reconciler is not None:
+            reconciler.restore_color_overrides(cmd, names)
+            return
         layer = getattr(self, "_view_color_layer", None)
         if layer is not None:
             layer.restore(cmd, names)
@@ -8586,13 +8637,15 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     targets[track.name] = color
         elements = getattr(self, "_element_stick_sources", set())
         elements.intersection_update(cmd.get_names("objects"))
+        reconciler = getattr(self, "_reconciler", None)
         layer = getattr(self, "_view_color_layer", None)
-        if not targets and not elements and layer is None:
+        if not targets and not elements and layer is None and reconciler is None:
             return ()
-        if layer is None:
-            layer = self._view_color_layer = StructureColorLayer()
+        if reconciler is None:
+            _, reconciler = _panel_presentation_engine(self)
+        self._view_color_layer = reconciler.color_layer
         with display_updates(cmd):
-            return layer.apply(cmd, targets, element_sticks=elements)
+            return reconciler.apply_color_overrides(cmd, targets, element_sticks=elements)
 
     def _has_fixed_view_colors(self):
         return STATE.source_mode == "csv" and (
@@ -8719,6 +8772,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._restore_fixed_reference_views()
             for track in self._reference_tracks.values():
                 track.restore_view(cmd)
+            scene, _ = _panel_presentation_engine(self)
+            scene.prune_missing(cmd)
             self._apply_view_colors(STATE.current_object)
             return
         owner = STATE.current_object
@@ -8734,11 +8789,42 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._view_jobs.append(identity, recipe, title="Reference view")
 
     def _prepare_reference_view(self, owner, request):
-        from .reference_track import molecule_identity
-        from .review_view_presets import draw_review_view, prepare_review_command, quick_view_command
+        from pymolplugins.presentation import (
+            DEFAULT_VIEW_REGISTRY,
+            draw_review_view,
+            prepare_review_command,
+            quick_view_command,
+            view_preserves_heteroatom_colors,
+        )
+        from pymolplugins.scene import (
+            CameraGuard,
+            CameraPolicy,
+            ObjectPresentationState,
+            ReferenceViewPolicy,
+            SceneObject,
+            SceneRole,
+            effective_base_view,
+            molecule_identity,
+        )
 
         name, track = request.name, request.track
-        view = self._quick_view
+        scene, reconciler = _panel_presentation_engine(self)
+        scene.prune_missing(cmd)
+        policy = (
+            ReferenceViewPolicy.INHERIT_PRIMARY
+            if self._review_preferences["reference_follows_view"]
+            else ReferenceViewPolicy.KEEP_OWN
+        )
+        ref_obj = scene.register(
+            SceneObject(name, SceneRole.REFERENCE, owner="annotation", view_policy=policy),
+            api=cmd,
+        )
+        view = effective_base_view(
+            ref_obj,
+            ObjectPresentationState(),
+            ObjectPresentationState(base_view_id=self._quick_view or None),
+            DEFAULT_VIEW_REGISTRY.as_mapping(),
+        )
 
         def is_current():
             return (view and view == self._quick_view and self._review_preferences["reference_follows_view"]
@@ -8761,25 +8847,46 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         def show(data):
             if not is_current() or molecule_identity(cmd, name) != identity:
                 return
-            camera = cmd.get_view()
-            appearances = self._fixed_reference_appearances
             if track is None:
+                appearances = self._fixed_reference_appearances
                 if name in appearances:
                     return
                 self._restore_view_colors({name})
-                appearances[name] = FixedReferenceAppearance(cmd, request)
-            try:
-                draw_review_view(cmd, source, request, draw, data, exclusive=track is not None)
-                style_reference_overlay(cmd, name, view, request.color, request)
-                self._mark_element_sticks(name, view == "interface")
-            except Exception:
-                if track is None:
-                    appearances.pop(name).restore(cmd, name)
-                else:
+                scene.register(
+                    SceneObject(name, SceneRole.REFERENCE, owner="annotation", view_policy=policy),
+                    api=cmd,
+                )
+                fixed_color = (
+                    STATE.view_colors.get("fixed", {}).get(request.label, "")
+                    if STATE.source_mode == "csv"
+                    else ""
+                )
+                reconciler.reconcile_object(
+                    cmd,
+                    name,
+                    ObjectPresentationState(
+                        base_view_id=None,
+                        color_override=fixed_color or None,
+                    ),
+                    primary_state=ObjectPresentationState(base_view_id=view),
+                    reference_color=request.color,
+                    precomputed_view_draw=lambda: (draw(data), None)[1],
+                )
+                appearances[name] = reconciler.snapshot_for(name)
+                self._mark_element_sticks(name, view_preserves_heteroatom_colors(view))
+                return
+            with CameraGuard(cmd, CameraPolicy.NEVER):
+                try:
+                    before = set(cmd.get_names("objects"))
+                    draw_review_view(cmd, source, request, draw, data, exclusive=True)
+                    created = sorted(set(cmd.get_names("objects")) - before)
+                    if created and name in scene:
+                        reconciler.track_derived(cmd, name, created, tags=("reference_track",))
+                    style_reference_overlay(cmd, name, view, request.color, request)
+                    self._mark_element_sticks(name, view_preserves_heteroatom_colors(view))
+                except Exception:
                     track.restore_view(cmd)
-                raise
-            finally:
-                cmd.set_view(camera, animate=0)
+                    raise
 
         return source, request, compute, show
 
@@ -8813,23 +8920,68 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _draw_candidate_view(self, owner, source, action, draw, data, exclusive):
         from .bundle_view import _draw_bundle
-        from .review_view_presets import _draw_interface, _show_overview, _show_mass, draw_membrane
         from pymolplugins.core.pymol_display import display_updates
+        from pymolplugins.presentation import (
+            draw_membrane,
+            view_preserves_heteroatom_colors,
+        )
+        from pymolplugins.presentation.presets import _draw_interface, _show_mass, _show_overview
+        from pymolplugins.scene import SceneObject, SceneRole
+
+        scene, reconciler = _panel_presentation_engine(self)
+        is_primary_draw = bool(
+            source
+            and source in cmd.get_names("objects")
+            and not isinstance(action, (ReferenceTrack, ReferenceView))
+        )
+        if is_primary_draw:
+            scene.prune_missing(cmd)
+            scene.register(
+                SceneObject(source, SceneRole.PRIMARY, owner="annotation"),
+                api=cmd,
+            )
+
+        action_view_id = None
+        if action is _draw_interface:
+            action_view_id = "interface"
+        elif action is _draw_bundle:
+            action_view_id = (
+                "bundle_ligand_pocket"
+                if data and data[0].config.get("view") == "ligand_pocket"
+                else "bundle"
+            )
+        elif action is _show_overview:
+            action_view_id = "overview"
+        elif action is _show_mass:
+            action_view_id = "mass"
+        elif action is draw_membrane:
+            action_view_id = "membrane"
+
+        def _render_and_track():
+            before = set(cmd.get_names("objects")) if is_primary_draw else None
+            result = self._render_candidate_view(owner, source, action, draw, data, exclusive)
+            if is_primary_draw and source in scene:
+                created = sorted(set(cmd.get_names("objects")) - before)
+                if created:
+                    reconciler.track_derived(cmd, source, created, tags=("candidate_view",))
+            return result
 
         elements = getattr(self, "_element_stick_sources", ())
-        uses_colors = (self._has_fixed_view_colors() or elements
-                       or action in (_draw_interface, _draw_bundle) or self._quick_view == "interface")
+        uses_colors = (
+            self._has_fixed_view_colors()
+            or elements
+            or (action_view_id is not None and view_preserves_heteroatom_colors(action_view_id))
+            or view_preserves_heteroatom_colors(self._quick_view)
+        )
         if not uses_colors:
-            return self._render_candidate_view(owner, source, action, draw, data, exclusive)
+            return _render_and_track()
         with display_updates(cmd):
             try:
-                result = self._render_candidate_view(owner, source, action, draw, data, exclusive)
-                if action is _draw_interface:
-                    self._mark_element_sticks(source, True)
-                elif action is _draw_bundle:
-                    self._mark_element_sticks(source, data[0].config.get("view") == "ligand_pocket")
-                elif action in (_show_overview, _show_mass, draw_membrane):
-                    self._mark_element_sticks(source, False)
+                result = _render_and_track()
+                if action_view_id is not None:
+                    self._mark_element_sticks(
+                        source, view_preserves_heteroatom_colors(action_view_id)
+                    )
                 return result
             finally:
                 self._apply_view_colors(owner)
