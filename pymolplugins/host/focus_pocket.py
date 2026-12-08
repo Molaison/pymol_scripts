@@ -19,6 +19,11 @@ _DEFAULTS = {"radius": 5.0, "transparency": 0.7, "facing": True}
 _LAYERS = {"surface": "Pocket surface", "ligand": "Ligand surface", "voids": "Void points"}
 _SHOW_ALL_SETTING = "interactive_focus/show_all_pockets"
 _POCKETS = WeakKeyDictionary()
+_NATIVE_LAYER_STYLE = """
+QCheckBox, QLabel { color: #cecece; font-size: 12px; font-weight: normal; }
+QCheckBox { spacing: 6px; }
+QCheckBox:disabled { color: #a6a6a6; }
+"""
 
 
 def pocket_for(wizard):
@@ -39,7 +44,7 @@ def _option(key, label, value):
 
 
 class PocketLayers(QtWidgets.QWidget):
-    def __init__(self, pocket, parent):
+    def __init__(self, pocket, parent, *, native=False):
         super().__init__(parent)
         self.pocket = pocket
         layout = QtWidgets.QVBoxLayout(self)
@@ -59,7 +64,11 @@ class PocketLayers(QtWidgets.QWidget):
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        apply_style(self, "focusPocketLayers")
+        if native:
+            # The wizard sits on PyMOL's dark sidebar even with a light Qt palette.
+            self.setStyleSheet(_NATIVE_LAYER_STYLE)
+        else:
+            apply_style(self, "focusPocketLayers")
 
     def refresh(self):
         pocket = self.pocket
@@ -150,7 +159,7 @@ class FocusPocket:
         contents = getattr(window, "contentsPanelFrame", None)
         self.host_wizard = getattr(contents, "wizard_dialog", None)
         if self.host_wizard is not None:
-            self.panel = PocketLayers(self, self.host_wizard)
+            self.panel = PocketLayers(self, self.host_wizard, native=True)
             self.host_wizard.wizardShownRequested.connect(self._insert_layers)
             self.host_wizard.wizardHiddenRequested.connect(self.panel.hide)
             self._insert_layers()
