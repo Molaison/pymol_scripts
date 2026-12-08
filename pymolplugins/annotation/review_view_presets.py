@@ -26,6 +26,14 @@ _OVERVIEW_ALIASES = {
     "nucleic": (False, 0.5, True), "oligomer": (True, 0.65, False),
 }
 _OVERLAYS = WeakKeyDictionary()
+_BASE_STATE = WeakKeyDictionary()
+_REP_NAMES = ("lines", "sticks", "spheres", "cartoon", "ribbon", "surface",
+              "mesh", "dots", "nonbonded", "labels")
+VIEW_DEFAULT_OPTIONS = {
+    "mode": "auto", "radius": "4", "scope": "nearby",
+    "target_chain": "auto", "binder_chain": "auto",
+    "surface": "0", "transparency": "0.5", "nucleic": "1",
+}
 
 
 def loaded_molecules(api):
@@ -41,7 +49,7 @@ def encode_review_command(name, *values):
     return name + " " + buffer.getvalue().rstrip("\n")
 
 
-def quick_view_command(view, source, radius="4", mass_chain=None):
+def quick_view_command(view, source, radius=VIEW_DEFAULT_OPTIONS["radius"], mass_chain=None):
     return show_preset_command(view, source, radius=radius, binder_chain=mass_chain)
 
 
@@ -52,9 +60,14 @@ def _chain_option(value):
     return value if value.startswith("chain:") else "chain:" + value
 
 
-def show_preset_command(view, source, mode="auto", radius="4", scope="nearby",
-                        target_chain="auto", binder_chain="auto", surface="0",
-                        transparency="0.5", nucleic="1"):
+def show_preset_command(view, source, mode=VIEW_DEFAULT_OPTIONS["mode"],
+                        radius=VIEW_DEFAULT_OPTIONS["radius"],
+                        scope=VIEW_DEFAULT_OPTIONS["scope"],
+                        target_chain=VIEW_DEFAULT_OPTIONS["target_chain"],
+                        binder_chain=VIEW_DEFAULT_OPTIONS["binder_chain"],
+                        surface=VIEW_DEFAULT_OPTIONS["surface"],
+                        transparency=VIEW_DEFAULT_OPTIONS["transparency"],
+                        nucleic=VIEW_DEFAULT_OPTIONS["nucleic"]):
     if view not in SHOW_PRESETS and view not in _OVERVIEW_ALIASES:
         raise ValueError("Choose " + ", ".join(SHOW_PRESETS))
     options = ()
@@ -74,8 +87,7 @@ def _preset_fields(name, raw):
         source, *args = values
         return name.removeprefix("sa_view_"), source, args
     view, source, *options = values
-    defaults = dict(mode="auto", radius="4", scope="nearby", target_chain="auto", binder_chain="auto",
-                    surface="0", transparency="0.5", nucleic="1")
+    defaults = dict(VIEW_DEFAULT_OPTIONS)
     keys = tuple(defaults)
     if len(options) > len(keys):
         raise ValueError("Too many display preset options.")
@@ -225,6 +237,10 @@ def review_view_overlays(api, source, action=None):
                          if obj == source and (action is None or recipe is action)))
 
 
+def review_view_undoable(api, source):
+    return bool(review_view_overlays(api, source)) or source in _BASE_STATE.get(api, {})
+
+
 def clear_review_view(api, source, action=None):
     """Remove the selected view overlays belonging to the given molecule."""
     overlays = _OVERLAYS.get(api, {})
@@ -232,6 +248,48 @@ def clear_review_view(api, source, action=None):
         if key[0] == source and (action is None or key[1] is action):
             for name in overlays.pop(key):
                 api.delete(name)
+
+
+def capture_review_view_base(api, source):
+    """Remember the object's own reps/colors before a view restyles it."""
+    states = _BASE_STATE.setdefault(api, {})
+    if source in states or source not in api.get_names("objects"):
+        return
+    reps = tuple(rep for rep in _REP_NAMES
+                 if api.count_atoms(f"%{source} and rep {rep}"))
+    colors = {}
+    try:
+        api.iterate(f"%{source}", "colors[index]=color", space={"colors": colors})
+    except Exception:
+        colors = {}
+    states[source] = {
+        "reps": reps,
+        "colors": colors,
+        "atoms": api.count_atoms(f"%{source}"),
+    }
+
+
+def _restore_review_view_base(api, source):
+    state = _BASE_STATE.get(api, {}).pop(source, None)
+    if not state or source not in api.get_names("objects"):
+        return False
+    if api.count_atoms(f"%{source}") != state["atoms"]:
+        return False
+    api.hide("everything", f"%{source}")
+    for rep in state["reps"]:
+        api.show(rep, f"%{source}")
+    if state["colors"]:
+        api.alter(f"%{source}",
+                  "color = colors[index] if index in colors else color",
+                  space={"colors": state["colors"]})
+        api.rebuild(f"%{source}")
+    return True
+
+
+def undo_review_view(api, source):
+    """Clear overlays and restore the object's pre-view reps and colors."""
+    clear_review_view(api, source)
+    return _restore_review_view_base(api, source)
 
 
 def draw_review_view(api, source, action, draw, data, *, exclusive=False):

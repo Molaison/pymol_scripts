@@ -124,7 +124,7 @@ review.json 的 steps 列表定义命名对象和命令的执行顺序。固定�
 
 - **Plugin > PymolPlugins > Show presets…**（或 `pp_view`）用于调整已加载分子的显示。
 - 在 PyMOL 控制台运行 `pp_help` 查看常用命令。
-- **Plugin > PymolPlugins > Pair and export files…**（或 `pp_batch`）用于批量结构处理。
+- **Review > Tools > Compare or process structures…**（或 `pp_batch`）用于批量结构处理。
 - **Settings > Automation > Viewing presets…** 提供保持相机、界面表面、固定参考叠合、候选 Cα 对齐，以及PPI、PLI、寡聚体、膜蛋白、DNA/RNA、cartoon和surface草稿；不需要API。参考预设需选择已加载的固定 Review steps 对象。原生 align 会创建或更新 _align1/_align2；对齐只移动候选，需检查复合物的链对应。
 - **AI command drafts… > AI settings…** 可配置自定义 API 地址、Key、模型及 Responses 或 Chat Completions 格式。Windows 还可使用 Codex (Debian WSL)。Remember key使用Windows账户加密，否则Key仅保留到PyMOL退出。
 - 预设和AI都先预览、编辑、确认插入，再点 **Save commands**；生成不执行。

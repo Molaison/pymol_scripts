@@ -214,7 +214,7 @@ class SourceLocationControls(QtWidgets.QWidget):
             "<p>Inspect the structure, choose labels, then use <b>Save and next</b>. "
             "By default a single-choice label click saves one candidate when required fields are complete. "
             "Use <b>More</b> to change click-saving or automatic advance. "
-            "Use <b>Data → Recent configurations…</b> to reopen your work. "
+            "Use <b>Tools → Recent configurations…</b> to reopen your work. "
             "SSH annotations are saved locally; remote files are not changed.</p>"
             "<h3>No SSH server listed?</h3>"
             "<p>Ask your administrator for the server address, username and login method. "

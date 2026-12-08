@@ -38,7 +38,7 @@ _HEAD_ATOMS = {
 def estimate_membrane(calpha, phosphorus, pdb, chains):
     import numpy as np
 
-    from .review_membrane_tmdet import tmdet_slab
+    from .review_membrane_tmdet import TmDetUnavailable, tmdet_slab
     from .review_view_geometry import _lipid_slab
 
     leaflets = _lipid_slab(np.asarray(phosphorus))
@@ -50,6 +50,10 @@ def estimate_membrane(calpha, phosphorus, pdb, chains):
         return MembraneNotice("Membrane position unavailable · could not stage this protein for TmDet.")
     try:
         placement = tmdet_slab(pdb)
+    except TmDetUnavailable as error:
+        text = f"Membrane position unavailable · {error}\n{error.action}"
+        tooltip = f"{text}\n\n{error.diagnostic}" if error.diagnostic else text
+        return MembraneNotice(text, tooltip)
     except (OSError, RuntimeError, ValueError, ParseError, SubprocessError) as error:
         reason = str(error).strip() or type(error).__name__
         return MembraneNotice(f"Membrane position unavailable · {reason.splitlines()[0]}", reason)

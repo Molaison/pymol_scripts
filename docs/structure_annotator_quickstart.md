@@ -31,9 +31,9 @@
 
 ![实际 Windows PyMOL 的结构、评分和保存按钮](images/structure_annotator/02_review_and_labels.png)
 
-暂时无法判断时选择 **More → Mark current for later**；**Next unreviewed** 和 **Next marked for later** 分别继续未审阅项和回看暂缓项。下次主动选择 **Data → Continue last review** 恢复来源、筛选和位置；面板不会自动连接历史 SSH 源。首次导入后历史记录仍在后台保存时，Continue 可能短暂不可用。
+暂时无法判断时选择 **More → Mark current for later**；**Next unreviewed** 和 **Next marked for later** 分别继续未审阅项和回看暂缓项。下次主动选择 **Tools → Continue last review** 恢复来源、筛选和位置；面板不会自动连接历史 SSH 源。首次导入后历史记录仍在后台保存时，Continue 可能短暂不可用。
 
-源结构和评分表不会被标注流程改写。需要交接时，**Data → Export review handoff…** 导出进度和标签摘要，但不包含结构；导出带标签的表格时选择新路径。
+源结构和评分表不会被标注流程改写。需要交接时，**Tools → Export review handoff…** 导出进度和标签摘要，但不包含结构；导出带标签的表格时选择新路径。
 
 <a id="4-筛选排序和保存候选组"></a>
 ## 筛选并保存常用条件

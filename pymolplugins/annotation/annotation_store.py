@@ -973,6 +973,30 @@ class RowAnnotationStore:
             )
             return self._append_event_unlocked(event)
 
+    def undo_event(self, sequence: int) -> Optional[Dict[str, object]]:
+        """Undo one recorded event, or its whole batch, only if it is still newest."""
+        target_sequence = int(sequence)
+        with self._lock:
+            self._refresh_if_changed_unlocked()
+            if target_sequence in self._batch_reversible:
+                return self.undo_batch(target_sequence)
+            target = self._reversible.get(target_sequence)
+            if target is None or target_sequence in self._undone:
+                return None
+            key, _restored = target
+            if _newest_for_key(key, self._key_history, self._undone) != target_sequence:
+                raise AnnotationStoreError(
+                    "undo target is not the newest active event for its key"
+                )
+            event = self._new_event(
+                "undo",
+                entry_id=key[0],
+                label=key[1],
+                target_seq=target_sequence,
+                **_version_fields(key[2]),
+            )
+            return self._append_event_unlocked(event)
+
     def reload(self) -> Dict[str, Dict[str, str]]:
         """Reload the log from disk and return a defensive current snapshot."""
 
@@ -1021,6 +1045,17 @@ class RowAnnotationStore:
             if refresh:
                 self._refresh_if_changed_unlocked()
             return self._snapshot_unlocked()
+
+    def stored_entry_ids(self, label: Optional[str] = None, *, refresh: bool = True) -> frozenset:
+        """Entry IDs that have any saved value, regardless of source version."""
+
+        with self._lock:
+            if refresh:
+                self._refresh_if_changed_unlocked()
+            return frozenset(
+                entry_id for (entry_id, name, _version) in self._state
+                if label is None or name == label
+            )
 
     def unversioned_entries_with_value(self, label, value, *, refresh=True):
         """Return matching IDs, cached across candidates and unrelated quality writes."""

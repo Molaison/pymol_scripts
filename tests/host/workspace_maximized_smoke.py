@@ -143,10 +143,10 @@ def widget_snapshot(widget, available, taskbar_rect=None):
 def field_bottom(panel):
     widgets = list(panel._value_buttons)
     form = panel.review.form
-    if form.optional_toggle.isVisible():
-        widgets.append(form.optional_toggle)
     widgets.extend(editor for editor in form.editors.values() if editor.isVisible())
-    return max(widget_rect(widget).bottom() for widget in widgets if widget.isVisible())
+    viewport = widget_rect(form.scroll.viewport())
+    return max(widget_rect(widget).intersected(viewport).bottom()
+               for widget in widgets if widget.isVisible() and widget_rect(widget).intersects(viewport))
 
 
 def collect_geometry(window, panel=None):
@@ -379,6 +379,7 @@ def run_host(output, result, root):
         annotation.STATE = annotation.AnnotatorState()
         annotation.STATE.preload_enabled = False
         annotation.STATE.auto_advance = True
+        annotation.STATE.save_on_label_click = False
         annotation.STATE.annotation_fields = [
             {"name": "quality", "type": "single", "required": True, "values": ["Good", "Bad"]},
             {"name": "notes", "type": "text", "required": False, "values": []},
@@ -387,6 +388,7 @@ def run_host(output, result, root):
         panel = annotation.show_structure_annotator_panel()
         app.processEvents()
         wait_for(app, lambda: panel.review is not None and panel.review.form is not None and not panel._csv_task_id)
+        panel.save_on_label_click_cb.setChecked(False)
         assert panel.workspace_window.mode == "docked"
         assert window.dockWidgetArea(panel.workspace_window) == QtCore.Qt.LeftDockWidgetArea
         assert panel.review.form.save_button.text() == "Save and next"

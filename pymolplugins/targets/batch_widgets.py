@@ -94,6 +94,7 @@ def _columns(dialog, form):
     dialog.a_column = QtWidgets.QComboBox()
     dialog.id_column = QtWidgets.QComboBox()
     for title, widget in (("Candidate column", dialog.a_column), ("ID column", dialog.id_column)):
+        widget.setAccessibleName(title)
         widget.setEditable(True)
         widget.setMinimumContentsLength(10)
         widget.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -118,17 +119,23 @@ def _path_options(dialog, form):
     advanced.setContentsMargins(0, 8, 0, 0)
     advanced.setSpacing(14)
     dialog.profile = QtWidgets.QComboBox()
+    dialog.profile.setAccessibleName("Server profile")
     dialog.profile.setEditable(True)
     dialog.profile.addItem("custom")
     for profile in read_mapping_store_readonly()["profiles"]:
         if profile["name"] != "custom":
             dialog.profile.addItem(profile["name"])
     dialog.base = QtWidgets.QLineEdit()
+    dialog.base.setAccessibleName("Base folder")
     dialog.target_format = QtWidgets.QComboBox()
+    dialog.target_format.setAccessibleName("This computer's path format")
     dialog.target_format.addItems(["custom", "windows", "posix", "wsl"])
     dialog.distribution = QtWidgets.QLineEdit()
+    dialog.distribution.setAccessibleName("WSL distribution")
     dialog.encoding = QtWidgets.QLineEdit("utf-8-sig")
+    dialog.encoding.setAccessibleName("CSV encoding")
     dialog.delimiter = QtWidgets.QComboBox()
+    dialog.delimiter.setAccessibleName("CSV separator")
     dialog.delimiter.addItems(["auto", "comma", "tab", "semicolon", "pipe"])
     for title, widget in (("Server profile", dialog.profile), ("Base folder", dialog.base),
                           ("This computer's format", dialog.target_format),
@@ -145,15 +152,18 @@ def _input_page(dialog):
     form.setSpacing(14)
     form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
     dialog.workflow = QtWidgets.QComboBox()
+    dialog.workflow.setAccessibleName("Task")
     dialog.workflow.addItem("Process and save structures", "process")
     dialog.workflow.addItem("Review in PyMOL", "review")
     selectors = QtWidgets.QWidget()
     row = QtWidgets.QHBoxLayout(selectors)
     row.setContentsMargins(0, 0, 0, 0)
     dialog.source = QtWidgets.QComboBox()
+    dialog.source.setAccessibleName("Input source")
     dialog.source.addItem("Folder / file patterns", "files")
     dialog.source.addItem("CSV table", "csv")
     dialog.mode = QtWidgets.QComboBox()
+    dialog.mode.setAccessibleName("Pairing")
     dialog.mode.addItem("All against reference", "reference")
     dialog.mode.addItem("Match files by ID", "paired")
     row.addWidget(dialog.source, 1)
@@ -178,6 +188,7 @@ def _input_page(dialog):
     _columns(dialog, form)
     dialog.b_edit, dialog.b_file_row = _line_with_browse(dialog.browse_b)
     dialog.b_column = QtWidgets.QComboBox()
+    dialog.b_column.setAccessibleName("Reference column")
     dialog.b_column.setEditable(True)
     dialog.b_stack = QtWidgets.QStackedWidget()
     dialog.b_stack.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
@@ -186,6 +197,7 @@ def _input_page(dialog):
     dialog.b_label = QtWidgets.QLabel("Reference file")
     form.addRow(dialog.b_label, dialog.b_stack)
     dialog.ids = QtWidgets.QLineEdit()
+    dialog.ids.setAccessibleName("Limit to IDs")
     dialog.ids.setPlaceholderText("1-20,25")
     dialog.ids.setToolTip("Empty selects all IDs. Comma-separated IDs and numeric ranges are accepted.")
     form.addRow("Limit to IDs", dialog.ids)
@@ -195,6 +207,7 @@ def _input_page(dialog):
     form.addRow(dialog.output_label, output_row)
     dialog.save_b = QtWidgets.QCheckBox("Also save processed reference")
     dialog.on_error = QtWidgets.QComboBox()
+    dialog.on_error.setAccessibleName("On error")
     dialog.on_error.addItem("Stop on error", "stop")
     dialog.on_error.addItem("Continue with next pair", "continue")
     form.addRow(dialog.save_b, dialog.on_error)
@@ -217,6 +230,7 @@ def _pattern_options(dialog, form):
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(14)
     dialog.match = QtWidgets.QComboBox()
+    dialog.match.setAccessibleName("Filename matching")
     for label, value in (("ID template", "template"), ("Wildcard", "glob"), ("Regular expression", "regex")):
         dialog.match.addItem(label, value)
     dialog.match.setToolTip("Template: {id}. Wildcard: one * captures the ID; {id} also allows other wildcards.")
@@ -241,6 +255,7 @@ def _command_page(dialog):
     dialog.preset = QtWidgets.QComboBox()
     dialog.preset.addItems(list(_PRESETS) + ["Custom"])
     dialog.commands = QtWidgets.QPlainTextEdit(_PRESETS["Align"])
+    dialog.commands.setTabChangesFocus(True)
     dialog.commands.setObjectName("commandEditor")
     dialog.commands.setToolTip("One PyMOL command per line. Fields: {A}, {B}, {id}, {index}, "
                                "{A_source}, {B_source}, {output_A}, {output_B}, {output_dir}.")
@@ -256,6 +271,7 @@ def _command_page(dialog):
 
 def _footer(dialog, layout):
     dialog.summary = QtWidgets.QLabel("Choose inputs, then preview the pairs.")
+    dialog.summary.setAccessibleName("Batch status")
     dialog.summary.setProperty("role", "muted")
     dialog.summary.setWordWrap(True)
     dialog.progress = QtWidgets.QProgressBar()
@@ -267,6 +283,7 @@ def _footer(dialog, layout):
     layout.addWidget(dialog.summary)
     layout.addWidget(dialog.progress)
     dialog.error_box = QtWidgets.QPlainTextEdit()
+    dialog.error_box.setAccessibleName("Batch error")
     dialog.error_box.setProperty("role", "error")
     dialog.error_box.setReadOnly(True)
     dialog.error_box.setMaximumHeight(80)
@@ -309,6 +326,7 @@ class BatchPage(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         self._annotator_inputs = None
+        self._pristine = True
         self.source_scope = QtWidgets.QWidget()
         source_row = QtWidgets.QHBoxLayout(self.source_scope)
         source_row.setContentsMargins(0, 0, 0, 0)
@@ -318,11 +336,11 @@ class BatchPage(QtWidgets.QWidget):
         self.review_source = None
         self.review_scopes = {}
         self.scope_choice = QtWidgets.QComboBox()
-        self.scope_choice.setAccessibleName("Batch input scope")
+        self.scope_choice.setAccessibleName("Review scope")
         self.scope_choice.currentIndexChanged.connect(self._scope_changed)
         self.scope_choice.hide()
         source_row.addWidget(self.source_scope_label, 1)
-        self.use_annotator_source = QtWidgets.QPushButton("Use this source")
+        self.use_annotator_source = QtWidgets.QPushButton("Use review source")
         self.use_annotator_source.clicked.connect(self._apply_annotator_inputs)
         source_row.addWidget(self.use_annotator_source)
         self.source_scope.hide()
@@ -358,6 +376,12 @@ class BatchPage(QtWidgets.QWidget):
         self.splitter.setSizes([400, 175])
         layout.addWidget(self.splitter, 1)
         _footer(self, layout)
+        # The Task row is inserted at visual row 0 after its children were
+        # created, so pin the focus chain to what the user sees.
+        for first, second in ((self.workflow, self.review_view),
+                              (self.review_view, self.source),
+                              (self.source, self.mode)):
+            QtWidgets.QWidget.setTabOrder(first, second)
         self.prepare_timer = QtCore.QTimer(self)
         self.prepare_timer.setInterval(30)
         self.prepare_timer.timeout.connect(self._poll_preparation)
@@ -379,6 +403,7 @@ class BatchPage(QtWidgets.QWidget):
         self.commands.textChanged.connect(self._commands_changed)
         self._mode_changed()
         self._commands_changed()
+        self._pristine = True
 
     def _reveal_recipe(self, expanded):
         if expanded:
@@ -407,6 +432,7 @@ class BatchPage(QtWidgets.QWidget):
         self.use_annotator_source.setEnabled(self.future is None and not (self.runner and self.runner.running))
 
     def _apply_annotator_inputs(self):
+        self._pristine = False
         current = self.config()
         self.scope_choice.setCurrentIndex(self.scope_choice.findData(""))
         self._set_initial(replace(self._annotator_inputs, output=current.output, commands=current.commands,
@@ -439,11 +465,13 @@ class BatchPage(QtWidgets.QWidget):
         self.on_error.setCurrentIndex(self.on_error.findData(config.on_error))
         if config.source == "csv" and config.mode == "paired":
             self.b_column.setCurrentText(config.b)
+        self._pristine = True
 
-    def offer_review(self, source, scopes, preferred):
+    def offer_review(self, source, scopes, preferred, *, activate=False):
         if self.future is not None or (self.runner is not None and self.runner.running):
             self.summary.setText("Finish or stop the current batch, then reopen from the review.")
             return
+        pristine = self._pristine
         self.review_source = source
         self.review_scopes = scopes
         self.scope_choice.blockSignals(True)
@@ -457,6 +485,9 @@ class BatchPage(QtWidgets.QWidget):
         self.source_scope.show()
         self.source_scope_label.show()
         self._scope_changed()
+        if activate and pristine:
+            self.workflow.setCurrentIndex(self.workflow.findData("review"))
+            self._mode_changed()
 
     def _scope_changed(self, *args):
         scope = self.scope_choice.currentData()
@@ -470,6 +501,11 @@ class BatchPage(QtWidgets.QWidget):
             self.source_scope_label.setText(f"Input scope · {self.scope_choice.currentText()} · Preview to check pairs")
         else:
             self.source_scope_label.setText("Choose the inputs and preview the file pairs.")
+        if self.workflow.currentData() == "review":
+            self.run_button.setText(
+                "Create review from this scope" if scope in self.review_scopes
+                else "Create and open review…"
+            )
         self.invalidate()
 
     def config(self):
@@ -494,7 +530,9 @@ class BatchPage(QtWidgets.QWidget):
         for widget in (self.output_label, self.output_row, self.save_b, self.on_error, self.export_button):
             widget.setVisible(not review)
         self.command_section.setVisible(not review)
-        self.run_button.setText("Create and open review…" if review else "Run batch")
+        locked_review = review and self.scope_choice.currentData() in self.review_scopes
+        self.run_button.setText("Create review from this scope" if locked_review
+                                else "Create and open review…" if review else "Run batch")
         self.model.headers = ("ID", "Candidate file", "Reference file", "Status", "Last step", "Error") if review else PairTableModel.headers
         self.model.review = review
         self.model.headerDataChanged.emit(QtCore.Qt.Horizontal, 0, len(self.model.headers) - 1)
@@ -523,6 +561,7 @@ class BatchPage(QtWidgets.QWidget):
     def invalidate(self, *args):
         if self.future is not None or (self.runner is not None and self.runner.running):
             return
+        self._pristine = False
         self.plan = self.runner = None
         if self.model.rows:
             self.model.set_rows([])
@@ -540,6 +579,9 @@ class BatchPage(QtWidgets.QWidget):
         return self.future is not None or (self.runner is not None and self.runner.running)
 
     def _busy(self, busy):
+        focused = QtWidgets.QApplication.focusWidget()
+        if busy:
+            self._focus_before_busy = focused
         self.setup_area.setEnabled(not busy)
         self.scope_choice.setEnabled(not busy)
         self.preview_button.setEnabled(not busy)
@@ -548,6 +590,22 @@ class BatchPage(QtWidgets.QWidget):
         self.stop_button.setVisible(busy)
         self.progress.setVisible(busy)
         self.use_annotator_source.setEnabled(not busy)
+        if busy:
+            footer = (self.preview_button, self.run_button, self.export_button)
+            # Disabling the form or a footer button would otherwise drop
+            # keyboard focus on the floor while Stop is the only live action.
+            if (focused is None or focused in footer or focused is self.stop_button
+                    or focused is self.setup_area
+                    or self.setup_area.isAncestorOf(focused)):
+                self.stop_button.setFocus()
+        else:
+            restore = getattr(self, "_focus_before_busy", None)
+            self._focus_before_busy = None
+            if focused is None or focused is self.stop_button:
+                target = (restore if restore is not None
+                          and restore.isVisible() and restore.isEnabled()
+                          else self.preview_button)
+                target.setFocus()
         self.busy_changed.emit()
 
     def _error(self, exc):
@@ -744,7 +802,7 @@ class BatchPage(QtWidgets.QWidget):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export results", "", "JSON (*.json)")
         if path:
             try:
-                with open(native_path(path), "x", encoding="utf-8") as handle:
+                with open(native_path(path), "w", encoding="utf-8") as handle:
                     json.dump(self.runner.report(), handle, indent=2, ensure_ascii=False)
                     handle.write("\n")
             except Exception as exc:

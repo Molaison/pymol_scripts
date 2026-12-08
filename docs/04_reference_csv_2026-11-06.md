@@ -88,7 +88,7 @@ inputs first; do not start with the only copy of a production score table.
 
 显式步骤先在后台准备全部必需文件，再由 Qt 主线程按顺序提交。固定对象已准备的路径复用缓存，不逐步重新 SSH stat。准备失败或取消会保留旧场景；迟到结果不会提交到另一个候选或数据源。显式步骤不提前加载场景中的候选对象，原有预加载设置保留，文件缓存仍生效。
 
-未配置 `steps` 时沿用“candidate → step_cmd”。旧 `reference_column` 可继续使用，它只映射成名为 reference 的通用固定对象，不再附带自动对齐、颜色或视图动作，也不作为通用启动项常驻展示。
+未配置 `steps` 时沿用“candidate → step_cmd”。旧 `reference_column` 可继续使用，它只映射成名为 reference 的通用固定对象，默认不自动对齐、不着色、不调整视图，也不作为通用启动项常驻展示；需要按行参考对齐时，在 **Table options** 开启 **Auto-align to row reference**。
 
 ## 新用户快速开始
 
@@ -497,7 +497,7 @@ settings. The settings visible in the GUI determine the import.
 Close and reopen the panel, then test a fresh PyMOL session. A fresh panel must
 show the import page without applying historical settings or starting a load.
 Reopening the panel in a session with loaded data preserves that live session.
-Open **Data > Recent configurations…**, search a saved path or command, and select a
+Open **Tools > Recent configurations…**, search a saved path or command, and select a
 configuration. **Restore configuration** changes workflow settings and pending
 import inputs without loading or replacing the active source. **Restore and
 load** uses exactly the chosen configuration, including its selected scores

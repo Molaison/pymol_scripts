@@ -75,7 +75,7 @@ def check_slow_folder(panel, annotation, directory, app, qt_test, qt):
         return real_annotations(*args, **kwargs)
 
     panel._show_import()
-    panel.source_mode_combo.setCurrentIndex(0)
+    panel.source_type_combo.setCurrentIndex(panel.source_type_combo.findData("directory"))
     panel.dir_edit.setText(str(folder))
     old_source, old_object = annotation.STATE.dataset.source_path, annotation.STATE.current_object
     beats = []

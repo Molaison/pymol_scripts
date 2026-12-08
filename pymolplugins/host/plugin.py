@@ -12,11 +12,11 @@ from typing import Dict, List, Tuple
 
 from pymol import cmd
 
-
 REPOSITORY_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if REPOSITORY_ROOT not in sys.path:
     sys.path.insert(0, REPOSITORY_ROOT)
 
+from pymolplugins.annotation.review_view_presets import VIEW_DEFAULT_OPTIONS  # noqa: E402
 from pymolplugins.core.parameters import (  # noqa: E402
     as_bool,
     extend_command,
@@ -727,8 +727,13 @@ def pp_wizard(topic="welcome"):
     return show_wizard(topic)
 
 
-def pp_view(preset="", object_name="", mode="auto", radius="4", scope="nearby",
-            target_chain="auto", binder_chain="auto", surface="0", transparency="0.5", nucleic="1"):
+def pp_view(preset="", object_name="", mode=VIEW_DEFAULT_OPTIONS["mode"],
+            radius=VIEW_DEFAULT_OPTIONS["radius"], scope=VIEW_DEFAULT_OPTIONS["scope"],
+            target_chain=VIEW_DEFAULT_OPTIONS["target_chain"],
+            binder_chain=VIEW_DEFAULT_OPTIONS["binder_chain"],
+            surface=VIEW_DEFAULT_OPTIONS["surface"],
+            transparency=VIEW_DEFAULT_OPTIONS["transparency"],
+            nucleic=VIEW_DEFAULT_OPTIONS["nucleic"]):
     """Open Structure views, toggle Interactive focus, or apply a structure view."""
     preset = str(preset).strip().lower()
     if not preset:

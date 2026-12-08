@@ -42,20 +42,32 @@ class SelectionState:
 
     def restore(self, entry_ids, cursor_id):
         model = self.panel._dataset_model
-        rows = sorted(model.row_for_entry(entry_id) for entry_id in entry_ids
-                      if entry_id in self.panel._entry_id_to_active_index)
-        selection = QtCore.QItemSelection()
-        if rows:
-            start = end = rows[0]
-            for row in rows[1:] + [None]:
-                if row is not None and row == end + 1:
-                    end = row
-                    continue
-                selection.select(model.index(start, 0), model.index(end, model.columnCount() - 1))
-                start = end = row
-        current = model.index(model.row_for_entry(cursor_id), 2)
         selection_model = self.panel.dataset_table.selectionModel()
         flags = QtCore.QItemSelectionModel
+        rows = sorted(row for entry_id in entry_ids
+                      if entry_id in self.panel._entry_id_to_active_index
+                      for row in (model.row_for_entry(entry_id),) if row >= 0)
+        if not rows:
+            self.updating = True
+            try:
+                selection_model.clearSelection()
+                selection_model.setCurrentIndex(QtCore.QModelIndex(), flags.NoUpdate)
+                self.revision += 1
+            finally:
+                self.updating = False
+            return
+        cursor_row = model.row_for_entry(cursor_id)
+        if cursor_row < 0:
+            cursor_row = rows[0]
+        selection = QtCore.QItemSelection()
+        start = end = rows[0]
+        for row in rows[1:] + [None]:
+            if row is not None and row == end + 1:
+                end = row
+                continue
+            selection.select(model.index(start, 0), model.index(end, model.columnCount() - 1))
+            start = end = row
+        current = model.index(cursor_row, 2)
         self.updating = True
         try:
             selection_model.setCurrentIndex(current, flags.NoUpdate)
@@ -88,7 +100,9 @@ class ScoreController:
 
     def refresh(self, selected_count=1):
         state = self.owner.STATE
-        has_scores = state.source_mode == "csv" and state.dataset is not None and self.panel._table_mode != "preview"
+        has_scores = (state.source_mode == "csv" and state.dataset is not None
+                      and bool(state.display_columns)
+                      and self.panel._table_mode != "preview")
         self.panel.review.form.score_button.setVisible(has_scores)
         if not has_scores:
             self.panel.score_dialog.close()
@@ -165,6 +179,7 @@ class ReviewController:
             if self.form_targets and self.form.dirty:
                 self.drafts[frozenset(self.form_targets)] = self.form.updates()
             self.panel.quick_values_layout.removeWidget(self.form)
+            self.form.hide()
             self.form.deleteLater()
         self.form = AnnotationForm(self.owner._annotation_fields(), self.panel)
         self.form.score_button.clicked.connect(self.panel.score_dialog.show)
@@ -275,11 +290,22 @@ class ReviewController:
         values = self.form.fields[0]["values"]
         if 1 <= digit <= len(values):
             self.quick_label(values[digit - 1])
-            if self.form.fields[0]["type"] == "single":
+            if self.form.fields[0]["type"] == "single" and len(self.targets()) == 1:
                 self.save(quick=True)
 
     def save(self, quick=False, force_advance=False):
-        if self.panel._csv_task_id or self.panel._pending_navigation is not None or not self.form.isEnabled():
+        if self.panel._csv_task_id:
+            self.panel.status_label.setText(
+                "Saving the current annotation; wait for it to finish before saving again."
+                if self.panel._csv_task_kind in {"annotations", "annotation_undo"}
+                else "Wait for the current candidate to finish loading."
+            )
+            return
+        if self.panel._pending_navigation is not None:
+            self.panel.status_label.setText("Wait for the current candidate to finish loading.")
+            return
+        if not self.form.isEnabled():
+            self.panel.status_label.setText("Select a candidate to annotate before saving.")
             return
         if not self.form.can_save():
             if self.form.dirty:
@@ -373,6 +399,10 @@ class ReviewController:
         self.form_signature = None
         self.panel._schedule_state_save()
         self.panel._refresh_status()
+        count = len(result["entry_ids"])
+        action = "Undid" if pending["undo"] else "Saved"
+        noun = "annotation" if count == 1 else "annotations"
+        self.panel.status_label.set_transient(f"{action} {count} {noun}.")
         if pending["advance"] and state.current_entry_id() == pending["current"]:
             primary = pending["fields"][0]
             value = pending["updates"].get(primary["name"])

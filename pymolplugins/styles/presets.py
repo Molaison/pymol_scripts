@@ -75,23 +75,22 @@ KNOWN_SETTINGS = frozenset(
     )
 )
 
-VALID_REPRESENTATIONS = frozenset(
-    (
-        "cartoon",
-        "dots",
-        "ellipsoids",
-        "everything",
-        "labels",
-        "lines",
-        "mesh",
-        "nb_spheres",
-        "nonbonded",
-        "ribbon",
-        "spheres",
-        "sticks",
-        "surface",
-    )
+REPRESENTATION_NAMES = (
+    "cartoon",
+    "dots",
+    "ellipsoids",
+    "everything",
+    "labels",
+    "lines",
+    "mesh",
+    "nb_spheres",
+    "nonbonded",
+    "ribbon",
+    "spheres",
+    "sticks",
+    "surface",
 )
+VALID_REPRESENTATIONS = frozenset(REPRESENTATION_NAMES)
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 

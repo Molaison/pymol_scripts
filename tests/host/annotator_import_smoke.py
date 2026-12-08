@@ -120,7 +120,7 @@ def run(output, real_source):
             assert annotation.STATE.step_cmd == "zoom {object}"
             assert panel.csv_edit.text() == "" and panel.main_tabs.currentIndex() == 1
             assert not panel.import_button.isVisible() and panel.history_button.isVisible()
-            assert panel.directory_mode_button.isVisible() and panel.dir_browse.isVisible()
+            assert panel.source_type_combo.isVisible() and panel.dir_browse.isVisible()
             assert (directory / "history.json").read_bytes() == history_before
             with patch.object(cmd, "load", side_effect=AssertionError("Configuration-only restore loaded a structure")):
                 choose_history(panel, app, "cyan", False, qt_test, qt, output)
@@ -151,7 +151,7 @@ def run(output, real_source):
             assert os.path.isfile(copied.path)
             qt_test.mouseClick(panel.import_button, qt.LeftButton)
             assert panel.main_tabs.currentIndex() == 1
-            panel.source_mode_combo.setCurrentIndex(panel.source_mode_combo.findData("directory"))
+            panel.source_type_combo.setCurrentIndex(panel.source_type_combo.findData("directory"))
             panel.dir_edit.setText(long_dir)
             qt_test.mouseClick(panel.load_btn, qt.LeftButton)
             wait_for(app, lambda: not panel._csv_task_id)
@@ -205,7 +205,8 @@ def run(output, real_source):
             with patch.object(cmd, "load", side_effect=AssertionError("Reopening loaded structures")):
                 panel = annotation.show_structure_annotator_panel()
                 qt_test.qWait(100)
-            assert (annotation.STATE.source_mode, annotation.STATE.dataset_dir, annotation.STATE.current_object) == identity
+            assert (annotation.STATE.source_mode, annotation.STATE.dataset_dir) == identity[:2]
+            assert "existing_scene" in cmd.get_names("objects")
             result["live_session_preserved_on_reopen"] = "passed"
             result.update(status="passed", pymol=cmd.get_version()[0])
             return result
@@ -220,7 +221,7 @@ def run(output, real_source):
             flush_writes()
             annotation._delete_managed_objects(False)
             if long_dir is not None:
-                shutil.rmtree(windows_long_path(long_dir))
+                shutil.rmtree(windows_long_path(str(Path(long_dir).parents[1]), threshold=0))
 
 
 def main():

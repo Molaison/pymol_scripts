@@ -29,15 +29,29 @@ QLabel { background: transparent; }
 QLabel[role='muted'] { color: #687078; font-size: 9pt; }
 QLabel#datasetTitle { font-size: 12pt; font-weight: 600; }
 QLabel#currentTitle { font-size: 15pt; font-weight: 600; }
-QLabel#position { color: #687078; font-size: 9pt; }
 QLabel#selectionCount { color: #2854ab; font-size: 10pt; }
+QLabel[role='scoreValue'] { font-size: 13pt; font-weight: 600; }
+QLabel[role='scoreRelative'] { color: #46515c; }
+QLabel[role='scoreBadge'], QLabel[role='reviewBadge'] { padding: 2px 6px; border-radius: 4px; }
+QLabel[tone='good'] { background: #dcefdc; color: #195724; }
+QLabel[tone='bad'] { background: #fbe1de; color: #8d2424; }
+QLabel[tone='middle'], QPushButton[role='laterToggle']:checked:enabled {
+    background: #fff0ce; color: #71520b;
+}
+QLabel[tone='neutral'] { background: #eceff2; color: #46515c; }
 QFrame#candidateCard { background: #f6f7f8; border: 0; }
 QFrame#reviewCard, QFrame#sourceCard { background: white; border: 0; }
 QPushButton, QToolButton {
     background: #fff; border: 1px solid #d8dce0; border-radius: 4px;
     padding: 6px 11px; min-height: 20px;
 }
-QPushButton[role='compact'], QToolButton[role='compact'] { padding: 4px 8px; }
+QPushButton[role='compact'], QToolButton[role='compact'], QPushButton[role='laterToggle'] { padding: 4px 8px; }
+QPushButton#position {
+    background: transparent; border-color: transparent; color: #2854ab;
+    font-size: 9pt; text-decoration: underline; padding: 2px 5px;
+}
+QPushButton#position:hover { background: #eaf0fa; }
+QPushButton#position:focus { border-color: #356ae6; }
 QPushButton:hover, QToolButton:hover { background: #f0f4fc; border-color: #aabddd; }
 QPushButton:focus, QToolButton:focus { border-color: #356ae6; }
 QPushButton[role='quiet']:focus, QToolButton[role='quiet']:focus,
@@ -50,7 +64,7 @@ QPushButton[role='primary']:disabled { background: #dce5f7; border-color: #dce5f
 QPushButton[role='choice'] { padding: 9px 12px; border: 2px solid #d8dce0; min-width: 42px; font-weight: 500; }
 QPushButton[role='choice']:checked { background: #eaf0ff; border-color: #356ae6; color: #2854ab; }
 QWidget#annotationForm QPushButton[role='choice'] { padding: 5px 9px; }
-QWidget#annotationForm QPushButton[role='primary'] { padding: 5px 14px; }
+QWidget#annotationForm QPushButton[role='primary'] { padding: 5px 7px; }
 QPushButton[role='quiet'], QToolButton[role='quiet'] { background: transparent; border-color: transparent; color: #626a73; }
 QPushButton[role='quiet']:hover, QToolButton[role='quiet']:hover { background: #eaf0fa; color: #274a8b; }
 QToolButton[role='view'] { background: transparent; border-color: transparent; color: #4d5968; }
@@ -58,11 +72,13 @@ QToolButton[role='view']:hover { background: #edf2fa; }
 QToolButton[role='view']:checked { background: #eaf0ff; border-color: #9db4e5; color: #2854ab; }
 QToolButton[role='view']:disabled { color: #9ba1a8; }
 QToolButton[popupMode='1'], QToolButton[popupMode='2'] { padding-right: 28px; }
+QWidget#annotationForm QToolButton[role='compact'] { padding: 4px 20px 4px 6px; }
 QToolButton[role='icon'] {
     background: transparent; border: 0; padding: 0;
     min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px;
 }
 QToolButton[role='icon']:hover { background: #eef1f4; }
+QToolButton[role='icon']:focus { border: 2px solid #356ae6; border-radius: 4px; }
 QComboBox {
     min-height: 28px; padding: 0 27px 0 7px;
     background: white; border: 1px solid #d8dce0; border-radius: 4px;
@@ -97,6 +113,12 @@ QLineEdit:disabled { background: #f5f7fa; color: #9ba6b6; }
 QLabel[role='error'], QPlainTextEdit[role='error'] {
     color: #982e36; background: #fff0f1; border: 0; padding: 10px; border-radius: 6px;
 }
+QFrame#errorBanner { background: #fff0f1; border-radius: 6px; }
+QFrame#errorBanner QLabel[role='error'] { background: transparent; padding: 0; }
+QPushButton[role='dismissError'] {
+    background: transparent; border-color: transparent; color: #982e36; padding: 0 5px;
+}
+QPushButton[role='dismissError']:hover { background: #fbe1de; }
 QSpinBox { min-height: 28px; }
 QTableWidget QComboBox, QTableWidget QSpinBox { min-height: 24px; }
 QTableWidget QLineEdit { padding: 2px 5px; }
@@ -133,7 +155,7 @@ QTabBar::tab:selected { border-bottom-color: #356ae6; color: #292d32; }
 """
 
 
-_MAC_DARK_COLORS = {
+_DARK_COLORS = {
     "white": "#25272a",
     "#fff": "#2e3034",
     "#292d32": "#ecedf0",
@@ -173,33 +195,116 @@ _MAC_DARK_COLORS = {
     "#dce3ea": "#515967",
     "#e8edf7": "#343e52",
     "#dce3ee": "#535b68",
+    "#dcefdc": "#254437",
+    "#195724": "#a7e5bd",
+    "#fbe1de": "#512f33",
+    "#8d2424": "#ffc0bc",
+    "#fff0ce": "#4d3e27",
+    "#71520b": "#f2d085",
+    "#eceff2": "#3a3f47",
+    "#46515c": "#c6ced8",
 }
 _STYLE_COLORS = re.compile(r"#[0-9a-f]{6}\b|#fff\b|\bwhite\b")
 
 
+def _dark_palette():
+    return QtWidgets.QApplication.palette().color(QtGui.QPalette.Window).lightness() < 128
+
+
 def workspace_style():
-    """Return the workspace style using the effective macOS application palette."""
+    """Return the workspace style using the application palette."""
     icons = Path(__file__).resolve().parents[1] / "host" / "icons"
     style = STYLE.replace("DROPDOWN_ICON", (icons / "chevron-down.png").as_posix())
     style = style.replace("DROPDOWN_DISABLED_ICON", (icons / "chevron-down-disabled.png").as_posix())
-    if sys.platform != "darwin":
-        return style
-    style = style.replace("font-family: 'Segoe UI'; ", "").replace("Consolas", "Menlo")
-    # Use the Windows logical font heights without relying on Cocoa's point DPI.
-    for points, pixels in ((9, 12), (10, 13), (12, 16), (15, 20)):
-        style = style.replace(f"font-size: {points}pt", f"font-size: {pixels}px")
-    if QtWidgets.QApplication.palette().color(QtGui.QPalette.Window).lightness() < 128:
-        style = _STYLE_COLORS.sub(lambda match: _MAC_DARK_COLORS.get(match[0], match[0]), style)
+    if sys.platform == "darwin":
+        style = style.replace("font-family: 'Segoe UI'; ", "").replace("Consolas", "Menlo")
+        # Use the Windows logical font heights without relying on Cocoa's point DPI.
+        for points, pixels in ((9, 12), (10, 13), (12, 16), (13, 17), (15, 20)):
+            style = style.replace(f"font-size: {points}pt", f"font-size: {pixels}px")
+    if _dark_palette():
+        style = _STYLE_COLORS.sub(lambda match: _DARK_COLORS.get(match[0], match[0]), style)
         style += "QPushButton[role='primary']:enabled { color: white; }"
     return style
+
+
+def shortcut_keycap(digit):
+    colors = _DARK_COLORS if _dark_palette() else {}
+    pixmap = QtGui.QPixmap(32, 32)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(QtCore.Qt.transparent)
+    painter = QtGui.QPainter(pixmap)
+    painter.setRenderHint(QtGui.QPainter.Antialiasing)
+    painter.setPen(QtCore.Qt.NoPen)
+    painter.setBrush(QtGui.QColor(colors.get("#eceff2", "#eceff2")))
+    bounds = QtCore.QRect(0, 0, 16, 16)
+    painter.drawRoundedRect(bounds, 3, 3)
+    painter.setPen(QtGui.QColor(colors.get("#46515c", "#46515c")))
+    font = painter.font()
+    font.setPixelSize(11)
+    font.setBold(True)
+    painter.setFont(font)
+    painter.drawText(bounds, QtCore.Qt.AlignCenter, str(digit))
+    painter.end()
+    return QtGui.QIcon(pixmap)
+
+
+class ErrorBanner(QtWidgets.QFrame):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("errorBanner")
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(10, 4, 4, 4)
+        self.label = QtWidgets.QLabel()
+        self.label.setWordWrap(True)
+        self.label.setOpenExternalLinks(False)
+        self.label.setProperty("role", "error")
+        layout.addWidget(self.label, 1)
+        self.dismiss_button = QtWidgets.QPushButton("×")
+        self.dismiss_button.setProperty("role", "dismissError")
+        self.dismiss_button.setAccessibleName("Dismiss error")
+        self.dismiss_button.setToolTip("Dismiss error")
+        self.dismiss_button.setAutoDefault(False)
+        self.dismiss_button.clicked.connect(self.label.hide)
+        layout.addWidget(self.dismiss_button, 0, QtCore.Qt.AlignTop)
+        self.label.installEventFilter(self)
+        self.label.hide()
+        self.hide()
+
+    def eventFilter(self, watched, event):
+        if watched is self.label:
+            if event.type() == QtCore.QEvent.ShowToParent:
+                self.show()
+            elif event.type() == QtCore.QEvent.HideToParent:
+                self.hide()
+        return super().eventFilter(watched, event)
 
 
 class StatusLabel(QtWidgets.QLabel):
     """Show operation feedback only while it contains a message."""
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.transient_timer = QtCore.QTimer(self)
+        self.transient_timer.setSingleShot(True)
+        self.transient_timer.setInterval(7000)
+        self.transient_timer.timeout.connect(self.clear)
+
     def setText(self, text):
+        self.transient_timer.stop()
         super().setText(str(text))
         self.setVisible(bool(text))
+
+    def clear(self):
+        self.setText("")
+
+    def set_transient(self, text):
+        self.setText(text)
+        if text:
+            self.transient_timer.start()
+
+    def clear_regular(self):
+        if not self.transient_timer.isActive():
+            self.clear()
 
 
 class ElidedLabel(QtWidgets.QLabel):

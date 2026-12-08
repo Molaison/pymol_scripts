@@ -25,14 +25,105 @@ def _combo(entries, label):
     return combo
 
 
+def _model_selection(name):
+    return 'model "%s"' % str(name).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _objects_selection(names):
+    return " or ".join(_model_selection(name) for name in names)
+
+
+class MultiObjectButton(QtWidgets.QToolButton):
+    """A compact checkable object menu that resolves to one PyMOL selection."""
+
+    changed = QtCore.pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._names = []
+        self._checked = []
+        self._cleared = False
+        self.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.setMinimumWidth(180)
+        self.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        self.setMenu(QtWidgets.QMenu(self))
+        self._sync_text()
+
+    def set_objects(self, names, preferred=(), preserve_empty=False):
+        self._names = list(dict.fromkeys(names))
+        previous = [name for name in preferred if name in self._names]
+        if not previous:
+            previous = [name for name in self._checked if name in self._names]
+        if not previous and not preserve_empty and self._names:
+            previous = [self._names[0]]
+        self._checked = previous
+        self._cleared = bool(preserve_empty and not previous)
+        self._rebuild_menu()
+        self._sync_text()
+
+    def was_cleared(self):
+        return self._cleared
+
+    def checked_objects(self):
+        return [name for name in self._names if name in self._checked]
+
+    def selection(self):
+        return _objects_selection(self.checked_objects())
+
+    def _rebuild_menu(self):
+        menu = self.menu()
+        menu.clear()
+        for name in self._names:
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(name in self._checked)
+            action.triggered.connect(lambda checked, value=name: self._toggle(value, checked))
+        if self._names:
+            menu.addSeparator()
+            menu.addAction("Select all").triggered.connect(self._select_all)
+            menu.addAction("Clear").triggered.connect(self._clear)
+
+    def _toggle(self, name, checked):
+        if checked and name not in self._checked:
+            self._checked.append(name)
+            self._cleared = False
+        elif not checked and name in self._checked:
+            self._checked.remove(name)
+            self._cleared = not self._checked
+        self._sync_text()
+        self.changed.emit()
+
+    def _select_all(self):
+        self._checked = list(self._names)
+        self._cleared = False
+        self._rebuild_menu()
+        self._sync_text()
+        self.changed.emit()
+
+    def _clear(self):
+        self._checked = []
+        self._cleared = True
+        self._rebuild_menu()
+        self._sync_text()
+        self.changed.emit()
+
+    def _sync_text(self):
+        names = self.checked_objects()
+        self.setText(names[0] if len(names) == 1 else f"{len(names)} objects")
+        self.setToolTip("\n".join(names) if names else "Choose at least one object")
+
+
 class ShowPresetsDialog(QtWidgets.QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("PymolPlugins · Change scene view")
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         self.setModal(False)
-        self.resize(500, 290)
+        self.resize(560, 620)
         self.request = 0
+        self._view_applied = False
+        self._view_applied_object = ""
         self._build()
         self.jobs = ViewJobs(self, self._is_current, self._prepare, self._draw)
         self.finished.connect(lambda _result: self.jobs.close())
@@ -41,6 +132,12 @@ class ShowPresetsDialog(QtWidgets.QDialog):
     def _refresh_scope(self, *_):
         if self.tabs.currentIndex() == 2:
             self.scope_label.setText("Applies to the whole scene")
+        elif self.tabs.currentIndex() == 1:
+            names = self.appearance_objects.checked_objects()
+            self.scope_label.setText(
+                f"Applies to {len(names)} object" + ("" if len(names) == 1 else "s")
+                if names else "Choose at least one object"
+            )
         else:
             target = self.objects.currentText()
             self.scope_label.setText(f"Applies to {target}" if target else "Choose a loaded object")
@@ -58,7 +155,13 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         refresh = QtWidgets.QPushButton("Refresh")
         refresh.clicked.connect(self.refresh_objects)
         object_row.addWidget(refresh)
-        form.addRow("Object", object_row)
+        self.object_row = QtWidgets.QWidget(self)
+        self.object_row.setLayout(object_row)
+        form.addRow("Object", self.object_row)
+        self.object_label = form.labelForField(self.object_row)
+        self.appearance_objects = MultiObjectButton(self)
+        form.addRow("Color objects", self.appearance_objects)
+        self.appearance_label = form.labelForField(self.appearance_objects)
         layout.addWidget(object_picker)
         self.scope_label = QtWidgets.QLabel()
         self.scope_label.setProperty("role", "muted")
@@ -68,12 +171,14 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         layout.addWidget(self.tabs)
         structure = QtWidgets.QWidget(self.tabs)
         self.tabs.addTab(structure, "Structure")
-        self.color_page = AppearancePage("color", self.objects.currentData, self.tabs)
+        self.color_page = AppearancePage(
+            "color", self._appearance_target, self.tabs,
+            selection=self._appearance_selection, targets=self._appearance_targets
+        )
         self.lighting_page = AppearancePage("lighting", self.objects.currentData, self.tabs)
         self.tabs.addTab(self.color_page, "Color")
         self.tabs.addTab(self.lighting_page, "Lighting")
-        self.tabs.currentChanged.connect(lambda index: object_picker.setVisible(index != 2))
-        self.tabs.currentChanged.connect(self._refresh_scope)
+        self.tabs.currentChanged.connect(self._tab_changed)
         layout = QtWidgets.QVBoxLayout(structure)
         form = QtWidgets.QFormLayout()
         self.preset = _combo(((title, key) for key, title in SHOW_PRESETS.items()), "Structure view")
@@ -102,26 +207,58 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.quick_view_status.setTextFormat(QtCore.Qt.PlainText)
         layout.addWidget(self.quick_view_status)
         row = QtWidgets.QHBoxLayout()
+        self.structure_undo = QtWidgets.QPushButton("Undo view")
+        self.structure_undo.setObjectName("structure_undo")
+        self.structure_undo.setToolTip("Remove the current View layers from this object; the camera is not restored.")
+        self.structure_undo.clicked.connect(self._undo_view)
         self.copy = QtWidgets.QPushButton("Copy command")
         self.apply = QtWidgets.QPushButton("Apply to object")
         self.apply.setProperty("role", "primary")
         self.apply.clicked.connect(self.apply_preset)
         self.copy.clicked.connect(self.copy_command)
+        row.addWidget(self.structure_undo)
         row.addWidget(self.copy)
         row.addStretch(1)
         row.addWidget(self.apply)
         layout.addLayout(row)
         self.objects.currentIndexChanged.connect(self._object_changed)
+        self.appearance_objects.changed.connect(self._appearance_changed)
         self.preset.currentIndexChanged.connect(self._preset_changed)
         self.mode.currentIndexChanged.connect(self._update_options)
         self.first.currentIndexChanged.connect(self._update_options)
         apply_style(self, "showPresets")
+        self._tab_changed(self.tabs.currentIndex())
+
+    def _appearance_target(self):
+        names = self.appearance_objects.checked_objects()
+        return names[0] if names else ""
+
+    def _appearance_selection(self):
+        return self.appearance_objects.selection()
+
+    def _appearance_targets(self):
+        return self.appearance_objects.checked_objects()
+
+    def _appearance_changed(self):
+        self._refresh_scope()
+        self.color_page.refresh()
+
+    def _tab_changed(self, index):
+        self.object_row.setVisible(index == 0)
+        self.object_label.setVisible(index == 0)
+        self.appearance_objects.setVisible(index == 1)
+        self.appearance_label.setVisible(index == 1)
+        self._refresh_scope()
 
     def refresh_objects(self):
         previous = self.objects.currentData()
         names = loaded_molecules(cmd)
         enabled = set(cmd.get_names("objects", enabled_only=1))
         choice = previous if previous in names else next((name for name in names if name in enabled), None)
+        preserve_empty = self.appearance_objects.was_cleared()
+        appearance = [] if preserve_empty else (
+            self.appearance_objects.checked_objects() or ([choice] if choice else [])
+        )
         self.objects.blockSignals(True)
         self.objects.clear()
         for name in names:
@@ -129,14 +266,17 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         if choice is not None:
             self.objects.setCurrentIndex(self.objects.findData(choice))
         self.objects.blockSignals(False)
+        self.appearance_objects.set_objects(names, appearance, preserve_empty=preserve_empty)
         if previous != self.objects.currentData():
             self._object_changed()
+        self._refresh_scope()
         self._update_options()
 
     def _object_changed(self):
+        source = self.objects.currentData()
+        self._view_applied = bool(source) and self._view_applied_object == source
         self._refresh_scope()
         self.jobs.cancel()
-        source = self.objects.currentData()
         chains = cmd.get_chains(f"%{source} and polymer.protein") if source else []
         for combo in (self.first, self.second):
             previous = combo.currentData()
@@ -156,6 +296,8 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self._update_options()
 
     def _update_options(self):
+        from pymolplugins.annotation.review_view_presets import review_view_undoable
+
         key = self.preset.currentData()
         self.layers.set_view(key)
         self.options.setVisible(key in ("interface", "mass"))
@@ -164,12 +306,21 @@ class ShowPresetsDialog(QtWidgets.QDialog):
             control.setVisible(key == "interface")
             form.labelForField(control).setVisible(key == "interface")
         interface = key == "interface"
-        form.labelForField(self.first).setText("Target chain" if interface else "First chain")
-        form.labelForField(self.second).setText("Partner chain" if interface else "Second chain")
+        mass = key == "mass"
+        form.labelForField(self.first).setText(
+            "Target chain" if interface else "Partner chain" if mass else "First chain"
+        )
+        form.labelForField(self.second).setText(
+            "Partner chain" if interface else "Target chain" if mass else "Second chain"
+        )
         self.second.setEnabled(self.mode.currentData() != "ligand" if interface else self.first.currentData() != "auto")
         ready = bool(self.objects.currentData())
         self.apply.setEnabled(ready)
         self.copy.setEnabled(ready)
+        self.structure_undo.setEnabled(
+            ready and self._view_applied
+            and review_view_undoable(cmd, self.objects.currentData())
+        )
         self.color_page.refresh()
         self.lighting_page.refresh()
         if not ready:
@@ -187,6 +338,21 @@ class ShowPresetsDialog(QtWidgets.QDialog):
     def copy_command(self):
         QtWidgets.QApplication.clipboard().setText(self.command())
         self.quick_view_status.setText("Command copied.")
+
+    def _undo_view(self):
+        from pymolplugins.annotation.review_view_presets import undo_review_view
+
+        source = self.objects.currentData()
+        if not source:
+            return
+        self.jobs.cancel()
+        self.cavities.reset(False)
+        self.request += 1
+        undo_review_view(cmd, source)
+        self._view_applied = False
+        self._view_applied_object = ""
+        self.structure_undo.setEnabled(False)
+        self.quick_view_status.setText(f"{self.preset.currentText()} view cleared for {source}.")
 
     def apply_preset(self):
         source = self.objects.currentData()
@@ -206,10 +372,20 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         return prepare_review_command(command, cmd)
 
     def _draw(self, owner, source, action, draw, data, exclusive):
+        from pymolplugins.annotation.review_view_presets import capture_review_view_base
+
+        if self.preset.currentData() in ("overview", "interface", "mass"):
+            capture_review_view_base(cmd, source)
         followup = draw_review_view(cmd, source, action, draw, data, exclusive=exclusive)
         if isinstance(followup, MembraneNotice):
+            self._view_applied = True
+            self._view_applied_object = source
+            self.structure_undo.setEnabled(True)
             return followup
         if not isinstance(followup, CandidateCavity):
+            self._view_applied = True
+            self._view_applied_object = source
+            self.structure_undo.setEnabled(True)
             self.jobs.warnings.append(f"{self.preset.currentText()} applied to {owner}.")
             return
         try:
@@ -221,6 +397,9 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         def show_cavity(result):
             rendered = draw_review_view(cmd, source, draw_candidate_cavity, draw_cavity, result)
             self.cavities.show_result(rendered)
+            self._view_applied = True
+            self._view_applied_object = source
+            self.structure_undo.setEnabled(True)
             return "", rendered.tooltip
 
         self.jobs.start_cavity(followup.title, compute, show_cavity)
@@ -240,6 +419,7 @@ def show_presets(tab=None, source=None, palette=None):
         if index < 0:
             raise ValueError(f"The loaded object {source} is unavailable in Structure views.")
         _dialog.objects.setCurrentIndex(index)
+        _dialog.appearance_objects.set_objects(loaded_molecules(cmd), [source])
     if tab is not None:
         _dialog.tabs.setCurrentIndex({"structure": 0, "color": 1, "lighting": 2}[tab])
     if palette is not None:

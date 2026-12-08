@@ -21,6 +21,10 @@ class ScoresTable(QtWidgets.QTableView):
     """Use native row selection and preview on an unmodified click."""
 
     candidateClicked = QtCore.Signal(object)
+    _navigation_keys = frozenset((
+        QtCore.Qt.Key_Up, QtCore.Qt.Key_Down, QtCore.Qt.Key_PageUp,
+        QtCore.Qt.Key_PageDown, QtCore.Qt.Key_Home, QtCore.Qt.Key_End,
+    ))
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -32,6 +36,13 @@ class ScoresTable(QtWidgets.QTableView):
     def mousePressEvent(self, event):
         self._press_modifiers = event.modifiers()
         super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        super().keyPressEvent(event)
+        selection_modifiers = QtCore.Qt.ShiftModifier | QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier
+        if (event.key() in self._navigation_keys and not event.modifiers() & selection_modifiers
+                and self.currentIndex().isValid()):
+            self.candidateClicked.emit(self.currentIndex())
 
     def _candidate_clicked(self, index):
         selection_modifiers = QtCore.Qt.ShiftModifier | QtCore.Qt.ControlModifier | QtCore.Qt.MetaModifier
@@ -70,6 +81,7 @@ class ColumnPicker(QtWidgets.QToolButton):
         self._selected = []
         self._columns = []
         self.setText("Columns…")
+        self.setAccessibleName("Score columns menu")
         self.setToolTip("Choose which score columns to show")
         self.menu = QtWidgets.QMenu(self)
         content = QtWidgets.QWidget()
@@ -77,15 +89,18 @@ class ColumnPicker(QtWidgets.QToolButton):
         layout = QtWidgets.QVBoxLayout(content)
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText("Search column names")
+        self.search.setAccessibleName("Search score columns")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
         layout.addWidget(self.search)
         self.items = QtWidgets.QListWidget()
+        self.items.setAccessibleName("Score columns")
         self.items.setUniformItemSizes(True)
         self.items.setMinimumHeight(230)
         self.items.itemChanged.connect(self._count)
         layout.addWidget(self.items)
         self.count_label = QtWidgets.QLabel()
+        self.count_label.setAccessibleName("Selected column count")
         layout.addWidget(self.count_label)
         row = QtWidgets.QHBoxLayout()
         self.all_button = QtWidgets.QPushButton("Select all")
@@ -502,15 +517,32 @@ class AnnotationShortcuts(QtCore.QObject):
         self.app = QtWidgets.QApplication.instance()
         self.enabled = False
         shortcut_class = getattr(QtWidgets, "QShortcut", None) or QtGui.QShortcut
-        callbacks = {"Alt+Right": panel._next, "Alt+Left": panel._prev, "Alt+Z": panel._undo}
-        callbacks.update({f"Alt+{i}": lambda digit=i: panel._annotate_digit(digit) for i in range(1, 10)})
+        save_key = QtGui.QKeySequence(QtGui.QKeySequence.Save).toString()
+        callbacks = {"Alt+Right": (panel._next, False), "Alt+Left": (panel._prev, False),
+                     "Alt+Z": (panel._undo, False), save_key: (panel.review.save, True)}
+        callbacks.update({
+            f"Alt+{i}": (lambda digit=i: panel._annotate_digit(digit), False)
+            for i in range(1, 10)
+        })
         self.shortcuts = []
-        for key, callback in callbacks.items():
+        for key, (callback, allow_in_editor) in callbacks.items():
             shortcut = shortcut_class(QtGui.QKeySequence(key), panel)
             shortcut.setContext(qt_enum("ShortcutContext", "ApplicationShortcut"))
             shortcut.setAutoRepeat(False)
-            shortcut.activated.connect(callback)
+            shortcut.activated.connect(self._guard(callback, allow_in_editor))
             self.shortcuts.append(shortcut)
+
+    def _guard(self, callback, allow_in_editor):
+        def run():
+            if self.app.activePopupWidget() is not None:
+                return
+            focused = self.app.focusWidget()
+            editors = (QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit,
+                       QtWidgets.QAbstractSpinBox)
+            if not allow_in_editor and isinstance(focused, editors):
+                return
+            callback()
+        return run
 
     def set_enabled(self, enabled):
         enabled = bool(enabled)
@@ -584,8 +616,11 @@ class AnnotationShortcuts(QtCore.QObject):
             return False
         if in_host and widget is getattr(main, "lineedit", None):
             return not widget.text()
+        # Item views own the arrow keys: Left/Right move between columns and
+        # Up/Down between rows, so navigation must not swallow them.
         editors = (QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit,
-                   QtWidgets.QComboBox, QtWidgets.QAbstractSpinBox, QtWidgets.QSlider)
+                   QtWidgets.QComboBox, QtWidgets.QAbstractSpinBox, QtWidgets.QSlider,
+                   QtWidgets.QAbstractItemView)
         while widget is not None:
             if isinstance(widget, editors):
                 return False

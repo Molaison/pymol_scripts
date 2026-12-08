@@ -86,7 +86,7 @@ pp_interact_clear my_contacts
 | `surface_background` | 半透明表面与明亮背景的场景灯光设置 |
 | `alphafold_plddt` | 按 B 字段中的 pLDDT 为所选原子着色 |
 
-在 **Change scene view…** 中用 **Color** 和 **Lighting** 分别选择对象配色与场景灯光。pLDDT 样式要求所选原子的 B 值均为有限的 0–100，包括 0；使用前确认该字段确实记录 pLDDT。每页的 **Undo last style** 只撤销该页拥有的最新样式；其他操作占据撤销栈顶时，需要先撤销该操作。
+在 **Change scene view…** 中用 **Structure**、**Color** 和 **Lighting** 分别调整视图、对象配色与场景灯光。Structure 页的 **Undo view** 会移除当前对象由 View 生成的图层，但不恢复相机。**Color objects** 的勾选菜单可一次选择多个已加载对象，一次 Apply 使用同一 snapshot 应用到全部选中对象；单个 **Undo last style** 会把这一批一起恢复。pLDDT 样式要求所选原子的 B 值均为有限的 0–100，包括 0；使用前确认该字段确实记录 pLDDT。Structure 页的 **Undo view** 只清除当前对象的 View 图层；Color/Lighting 页的 **Undo last style** 只撤销该页拥有的最新样式；其他操作占据撤销栈顶时，需要先撤销该操作。
 
 ```pymol
 pp_style_list

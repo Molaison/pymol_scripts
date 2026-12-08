@@ -34,7 +34,7 @@ def _check_onboarding(annotation, directory, menu, output):
     from pymolplugins.annotation.persistence import flush_writes
 
     app = QtWidgets.QApplication.instance()
-    action = next(action for action in menu.actions() if action.text() == "Structure Annotator")
+    action = next(action for action in menu.actions() if action.text() == "Review structures…")
     action.trigger()
     app.processEvents()
     panel = annotation._panel
@@ -47,7 +47,9 @@ def _check_onboarding(annotation, directory, menu, output):
     assert not panel.source_open_button.isEnabled()
     assert panel.quick_start_button.isVisible() and panel.quick_start_button.accessibleName() == "Quick start"
     assert not panel.resume_button.isVisible() and not panel.history_button.isVisible()
-    assert [label.text() for label in panel.source_tab.findChildren(QtWidgets.QLabel) if label.isVisible()] == ["Open from", "Path"]
+    assert [label.text() for label in panel.source_tab.findChildren(QtWidgets.QLabel) if label.isVisible()] == [
+        "Open from", "File or folder", "Input type",
+    ]
 
     empty_config = directory / "empty-ssh-config"
     empty_config.write_text("# No saved servers on this new computer\n")
@@ -300,7 +302,8 @@ def _check_onboarding(annotation, directory, menu, output):
     flush_writes()
     annotation._delete_managed_objects(False)
     return {"fresh_settings": True, "empty_ssh_setup_action": True,
-            "open_page_visible_labels": ["Open from", "Path"], "ssh_advanced_disclosure": True,
+            "open_page_visible_labels": ["Open from", "File or folder", "Input type"],
+            "ssh_advanced_disclosure": True,
             "dialog_geometry": dialog_geometry,
             "contextual_score_help": True, "later_badge": True, "conditional_filter_counts": True,
             "in_app_quick_start_opened": True, "first_csv_rows": 3,
@@ -329,10 +332,14 @@ def _check_install(package, directory, parent, menu, *, onboarding=False, bundle
     assert Path(runtime.REPOSITORY_ROOT).resolve() == installed.resolve()
     for name, module in list(sys.modules.items()):
         if name == "pymolplugins" or name.startswith("pymolplugins."):
-            Path(module.__file__).resolve().relative_to(installed.resolve())
+            module_file = getattr(module, "__file__", None)
+            locations = [module_file] if module_file else list(getattr(module, "__path__", ()))
+            assert locations, name
+            for location in locations:
+                Path(location).resolve().relative_to(installed.resolve())
     menu = next(action.menu() for action in menu.actions() if action.text() == "PymolPlugins")
     labels = [action.text() for action in menu.actions()]
-    assert {"Show presets…", "Structure Annotator", "Batch Processing", "Maintenance"} <= set(labels), labels
+    assert {"Change scene view…", "Review structures…", "Maintenance"} <= set(labels), labels
     maintenance = next(action.menu() for action in menu.actions() if action.text() == "Maintenance")
     assert "Updates" in {action.text() for action in maintenance.actions()}
     annotation = importlib.import_module("pymolplugins.annotation.plugin")
@@ -349,44 +356,47 @@ def _check_install(package, directory, parent, menu, *, onboarding=False, bundle
         return {"status": "passed", "plugin_version": info.get_version(),
                 "pymol_version": cmd.get_version()[0], "installed_entry": info.filename,
                 "onboarding": result}
-    batch = importlib.import_module("pymolplugins.targets.batch_widgets")
-    batch_action = next(action for action in menu.actions() if action.text() == "Batch Processing")
-    batch_action.trigger()
     from pymol.Qt import QtGui, QtWidgets
-    QtWidgets.QApplication.processEvents()
-    assert batch._DIALOG.isVisible() and batch._DIALOG.save_b.isChecked()
-    assert batch._DIALOG.match.count() == 3
-    shared_style = importlib.import_module("pymolplugins.annotation.panel_style")
-    assert batch._DIALOG.styleSheet() == shared_style.STYLE
-    assert batch._DIALOG.objectName() == "batchWorkspace"
-    assert QtGui.QFontInfo(batch._DIALOG.source.font()).family() == "Segoe UI"
-    assert QtGui.QFontInfo(batch._DIALOG.commands.font()).family() == "Consolas"
-    assert batch._DIALOG.run_button.property("role") == "primary"
-    assert Path(batch.__file__).resolve().is_relative_to(installed.resolve())
-    host = batch._DIALOG.workspace_window
-    assert host.parentWidget() is parent and not host.isFloating()
-    host.set_mode("floating")
-    assert host.isFloating() and batch._DIALOG.window_mode_button.isEnabled()
-    host.set_mode("docked")
-    annotation_action = next(action for action in menu.actions() if action.text() == "Structure Annotator")
+    annotation_action = next(action for action in menu.actions() if action.text() == "Review structures…")
     annotation_action.trigger()
     QtWidgets.QApplication.processEvents()
-    annotation_host = annotation._panel.workspace_window
-    assert annotation_host in parent.tabifiedDockWidgets(host)
-    assert annotation._panel.styleSheet() == shared_style.STYLE
-    annotation_host.set_mode("floating")
-    assert annotation_host.isFloating()
+    panel = annotation._panel
+    batch_action = next(action for action in panel.more_button.menu().actions()
+                        if action.text() == "Compare or process structures…")
+    batch_action.trigger()
+    QtWidgets.QApplication.processEvents()
+    batch = panel._batch_page
+    assert batch.isVisible() and batch.save_b.isChecked()
+    assert batch.match.count() == 3
+    shared_style = importlib.import_module("pymolplugins.annotation.panel_style")
+    assert panel.styleSheet() == shared_style.workspace_style() + shared_style.SCROLLBAR_STYLE
+    assert batch.objectName() == "batchWorkspace"
+    assert QtGui.QFontInfo(batch.source.font()).family() == "Segoe UI"
+    assert QtGui.QFontInfo(batch.commands.font()).family() == "Consolas"
+    assert batch.run_button.property("role") == "primary"
+    batch_module = importlib.import_module(type(batch).__module__)
+    assert Path(batch_module.__file__).resolve().is_relative_to(installed.resolve())
+    host = panel.workspace_window
+    assert host.parentWidget() is parent and not host.isFloating()
+    host.set_mode("floating")
+    assert host.isFloating() and panel.window_mode_button.isEnabled() and batch.window() is panel.window()
+    host.set_mode("docked")
+    assert not host.isFloating()
+    panel.back_button.click()
     ssh = importlib.import_module("pymolplugins.remote.ssh")
     ssh_source = importlib.import_module("pymolplugins.annotation.sources.ssh_source")
     for module in (ssh, ssh_source):
         Path(module.__file__).resolve().relative_to(installed.resolve())
     assert ssh._REMOTE_SCRIPT == Path(ssh.__file__).with_name("ssh_worker.py").read_text(encoding="utf-8")
-    annotation._panel.source_location.connection.setCurrentIndex(1)
-    assert annotation._panel.source_location.remote
-    assert annotation._panel.source_location.connection.isVisible()
-    assert annotation._panel.source_location.profile is annotation._panel.source_location.connection
-    annotation._panel.close()
-    batch._DIALOG.close()
+    config = directory / "ssh-config"
+    config.write_text("Host acceptance\n    HostName example.invalid\n", encoding="utf-8")
+    controls = panel.source_location
+    controls.config.setText(str(config))
+    controls._reload_profiles()
+    controls.connection.setCurrentText("acceptance")
+    assert controls.remote and controls.connection.isVisible()
+    assert controls.profile is controls.connection
+    panel.close()
     return {
         "status": "passed",
         "os": os.name,
@@ -400,9 +410,9 @@ def _check_install(package, directory, parent, menu, *, onboarding=False, bundle
         "compat_commands": loaded["command_audit"]["declared_compat_count"],
         "menus": labels,
         "structure_annotator_import": "passed",
-        "batch_processing_menu_dialog": "passed",
+        "batch_processing_tools_page": "passed",
         "batch_processing_shared_theme": "passed",
-        "installed_workspace_modes_and_tabification": "passed",
+        "installed_workspace_modes": "passed",
         "installed_ssh_modules_and_profile_control": "passed",
     }
 

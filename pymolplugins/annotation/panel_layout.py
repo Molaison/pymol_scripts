@@ -6,7 +6,7 @@ from pymolplugins.host.ui_icons import set_tool_icon
 
 from .qt_widgets import CollapsibleSection, ColumnPicker, qt_enum
 from .review_widgets import ScoreFooter
-from .panel_style import ElidedLabel, StatusLabel, apply_style, card
+from .panel_style import ErrorBanner, ElidedLabel, StatusLabel, apply_style, card
 
 
 def _row(*widgets):
@@ -45,16 +45,14 @@ def _scroll(content):
 def build_panel(panel):
     apply_style(panel)
     layout = QtWidgets.QVBoxLayout(panel)
-    layout.setContentsMargins(20, 12, 20, 8)
-    layout.setSpacing(8)
+    layout.setContentsMargins(12, 10, 12, 8)
+    layout.setSpacing(6)
     _header(panel, layout)
-    panel.error_label = QtWidgets.QLabel()
-    panel.error_label.setWordWrap(True)
-    panel.error_label.setOpenExternalLinks(False)
+    error_banner = panel.error_banner = ErrorBanner()
+    panel.error_label = error_banner.label
     panel.error_label.linkActivated.connect(panel._error_link)
-    panel.error_label.setProperty("role", "error")
-    panel.error_label.hide()
-    layout.addWidget(panel.error_label)
+    panel.error_label.setAccessibleName("Structure Annotator error")
+    layout.addWidget(error_banner)
     panel.main_tabs = QtWidgets.QStackedWidget()
     panel.review_tab = _review_page(panel)
     panel.source_tab = _source_page(panel)
@@ -71,6 +69,7 @@ def build_panel(panel):
     panel.progress_bar.hide()
     layout.addWidget(panel.progress_bar)
     panel.status_label = StatusLabel()
+    panel.status_label.setAccessibleName("Structure Annotator status")
     panel.status_label.setProperty("role", "muted")
     panel.status_label.setWordWrap(True)
     panel.status_label.hide()
@@ -88,6 +87,10 @@ def _header(panel, layout):
 
     header = QtWidgets.QHBoxLayout()
     header.setSpacing(4)
+    tools = panel.header_tools = QtWidgets.QWidget()
+    tools_layout = QtWidgets.QHBoxLayout(tools)
+    tools_layout.setContentsMargins(0, 0, 0, 0)
+    tools_layout.setSpacing(4)
     panel.back_button = QtWidgets.QToolButton()
     panel.back_button.setText("Back")
     set_tool_icon(panel.back_button, "left")
@@ -131,13 +134,13 @@ def _header(panel, layout):
     panel.more_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
     menu = QtWidgets.QMenu(panel)
     menu.addSection("Review data")
-    panel.history_action = menu.addAction("Recent reviews…", panel._show_configuration_history)
+    panel.history_action = menu.addAction("Recent configurations…", panel._show_configuration_history)
     menu.addAction("Continue last review", panel._continue_last_review)
     panel.export_action = QtWidgets.QAction("Export annotations…", panel)
     panel.export_action.triggered.connect(panel._export_csv)
     panel.handoff_action = menu.addAction("Export review handoff…", panel._export_review_handoff)
     menu.addAction("Compare or process structures…", panel._show_batch_processing)
-    menu.addAction("Save configuration", panel._save_ui_state)
+    menu.addAction("Save configuration", panel._save_configuration)
     panel.reload_remote_action = menu.addAction("Reload SSH source", panel._reload_remote_data)
     panel.clear_remote_cache_action = menu.addAction("Clear local SSH cache", panel._clear_remote_cache)
     menu.aboutToShow.connect(panel._update_remote_actions)
@@ -147,18 +150,21 @@ def _header(panel, layout):
     from pymolplugins.host.wizard import show_wizard
     panel.quick_start_button = _button("Help", lambda: show_wizard("review"), "compact")
     panel.quick_start_button.setAccessibleName("Quick start")
-    header.addWidget(panel.import_button)
-    header.addWidget(panel.view_open_button)
-    header.addWidget(panel.compare_toggle)
+    panel.quick_start_button.setToolTip("Open the Structure Annotator quick start")
+    tools_layout.addWidget(panel.import_button)
+    tools_layout.addWidget(panel.view_open_button)
+    tools_layout.addWidget(panel.compare_toggle)
+    tools_layout.addWidget(panel.more_button)
     panel.reference_track_button = _button("References…", panel._edit_reference_track, "compact")
     panel.reference_track_button.setEnabled(False)
-    header.addWidget(panel.reference_track_button)
-    header.addWidget(panel.more_button)
+    tools_layout.addWidget(panel.reference_track_button)
+    tools_layout.addStretch()
     header.addWidget(panel.settings_button)
     header.addWidget(panel.quick_start_button)
     panel.window_mode_button = WindowModeButton(panel)
     header.addWidget(panel.window_mode_button)
     layout.addLayout(header)
+    layout.addWidget(tools)
 
 
 def _source_page(panel):
@@ -200,14 +206,14 @@ def _source_page(panel):
     path_form = QtWidgets.QFormLayout()
     path_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
     path_form.addRow("File or folder", _row(panel.source_path_edit, panel.source_browse_button))
-    layout.addLayout(path_form)
     panel.source_options_section = CollapsibleSection("Import options")
     options_form = QtWidgets.QFormLayout(panel.source_options_section.content)
     panel.source_type_combo = QtWidgets.QComboBox()
     for title, value in (("Detect from path", "auto"), ("Folder", "directory"), ("CSV / TSV table", "csv")):
         panel.source_type_combo.addItem(title, value)
     panel.source_type_combo.currentIndexChanged.connect(panel._source_type_changed)
-    options_form.addRow("Input type", panel.source_type_combo)
+    path_form.addRow("Input type", panel.source_type_combo)
+    layout.addLayout(path_form)
     panel.directory_group = QtWidgets.QWidget()
     form = QtWidgets.QFormLayout(panel.directory_group)
     form.setContentsMargins(0, 0, 0, 0)
@@ -232,7 +238,7 @@ def _source_page(panel):
     footer = QtWidgets.QHBoxLayout()
     panel.scene_groups_button = _button("Use groups already in PyMOL…", panel._load_scene_groups, "quiet")
     layout.addWidget(panel.scene_groups_button, 0, QtCore.Qt.AlignLeft)
-    panel.history_button = _button("Recent…", panel._show_configuration_history, "quiet")
+    panel.history_button = _button("Recent configurations…", panel._show_configuration_history, "quiet")
     footer.addWidget(panel.history_button)
     panel.resume_button = _button("Continue last review", panel._continue_last_review, "quiet")
     panel.resume_button.setToolTip("Restore the most recent source, view and candidate position.")
@@ -264,6 +270,7 @@ def _csv_fields(panel, form):
     panel.display_columns_edit.hide()
     panel.header_status_label = QtWidgets.QLabel(panel)
     panel.header_status_label.setWordWrap(True)
+    panel.header_status_label.setAccessibleName("Source status")
     panel.header_status_label.hide()
     panel.source_column_picker = ColumnPicker()
     panel.source_column_picker.selectionChanged.connect(panel._source_columns_selected)
@@ -415,11 +422,13 @@ def _review_page(panel):
     panel.compare_bar.pocket_done.clicked.connect(lambda: panel.compare_toggle.setChecked(False))
     layout.addWidget(panel.compare_bar)
     panel.quick_view_status = StatusLabel()
+    panel.quick_view_status.setAccessibleName("Structure view status")
     panel.quick_view_status.setProperty("role", "muted")
     panel.quick_view_status.setWordWrap(True)
     panel.quick_view_status.hide()
     layout.addWidget(panel.quick_view_status)
     panel.reference_track_status = StatusLabel()
+    panel.reference_track_status.setAccessibleName("Reference alignment status")
     panel.reference_track_status.setProperty("role", "muted")
     panel.reference_track_status.setWordWrap(True)
     panel.reference_track_status.hide()
@@ -431,8 +440,8 @@ def _review_page(panel):
     candidates_layout = QtWidgets.QVBoxLayout(candidates)
     candidates_layout.setContentsMargins(10, 4, 10, 2)
     candidates_layout.setSpacing(3)
-    toolbar = QtWidgets.QHBoxLayout()
-    toolbar.setSpacing(6)
+    table_header = QtWidgets.QHBoxLayout()
+    table_header.setSpacing(4)
     panel.view_summary_label = ElidedLabel("Candidates")
     panel.view_summary_label.setProperty("role", "muted")
     panel.filter_button = QtWidgets.QToolButton()
@@ -450,18 +459,22 @@ def _review_page(panel):
     panel.view_scope_label.setProperty("role", "muted")
     panel.view_scope_label.hide()
     table_status.layout().addWidget(panel.view_scope_label, 1)
-    toolbar.addWidget(table_status, 1)
+    table_header.addWidget(table_status, 1)
     panel.column_picker = ColumnPicker()
     panel.column_picker.setProperty("role", "compact")
     panel.column_picker.selectionChanged.connect(panel._columns_selected)
     panel.column_picker.setEnabled(False)
-    toolbar.addWidget(panel.column_picker)
+    table_header.addWidget(panel.column_picker)
     panel.table_options_button = QtWidgets.QToolButton()
     panel.table_options_button.setText("Table options")
     panel.table_options_button.setProperty("role", "compact")
     panel.table_options_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
     panel.table_options_button.setMenu(QtWidgets.QMenu(panel.table_options_button))
-    toolbar.addWidget(panel.table_options_button)
+    table_header.addWidget(panel.table_options_button)
+    candidates_layout.addLayout(table_header)
+    toolbar = QtWidgets.QHBoxLayout()
+    toolbar.setSpacing(4)
+    toolbar.addStretch()
     panel.overview_button = _button("Statistics…", panel._show_overview, "compact")
     panel.overview_button.setToolTip("Candidate statistics and representative sampling")
     toolbar.addWidget(panel.overview_button)
@@ -518,7 +531,7 @@ def _review_page(panel):
     panel.review_splitter.setStretchFactor(0, 1)
     panel.review_splitter.setStretchFactor(1, 0)
     panel.review_splitter.setChildrenCollapsible(False)
-    panel.review_splitter.setSizes([420, 135])
+    panel.review_splitter.setSizes([350, 205])
     layout.addWidget(panel.review_splitter, 1)
     return page
 
@@ -568,6 +581,7 @@ def _filter_dialog(panel):
     panel.filter_error_label = QtWidgets.QLabel()
     panel.filter_error_label.setProperty("role", "error")
     panel.filter_error_label.setWordWrap(True)
+    panel.filter_error_label.setAccessibleName("Filter error")
     panel.filter_error_label.hide()
     form.addRow(panel.filter_error_label)
     form.addRow(_row(panel.clear_view_btn, panel.apply_view_btn))
@@ -582,11 +596,14 @@ def _candidate_card(panel):
     panel.current_title_label = ElidedLabel()
     panel.current_title_label.setObjectName("currentTitle")
     title_row.addWidget(panel.current_title_label, 1)
-    panel.position_label = QtWidgets.QLabel()
+    panel.position_label = _button("", panel._choose_position, "position")
     panel.position_label.setObjectName("position")
+    panel.position_label.setToolTip("Go to candidate…")
     title_row.addWidget(panel.position_label)
     panel.review_status_label = QtWidgets.QLabel()
-    panel.review_status_label.setStyleSheet("background: #fff0ce; color: #71520b; padding: 3px 8px; border-radius: 4px;")
+    panel.review_status_label.setAccessibleName("Review state")
+    panel.review_status_label.setProperty("role", "reviewBadge")
+    panel.review_status_label.setProperty("tone", "middle")
     panel.review_status_label.setToolTip("Marked for later; skipped by Next unreviewed.")
     panel.review_status_label.hide()
     title_row.addWidget(panel.review_status_label)
@@ -594,8 +611,11 @@ def _candidate_card(panel):
     panel.selection_label.setObjectName("selectionCount")
     panel.selection_label.hide()
     title_row.addWidget(panel.selection_label)
-    _navigation(panel, title_row)
     current_layout.addLayout(title_row)
+    navigation = QtWidgets.QHBoxLayout()
+    navigation.setSpacing(4)
+    _navigation(panel, navigation)
+    current_layout.addLayout(navigation)
     panel.score_dialog = QtWidgets.QDialog(panel)
     panel.score_dialog.setWindowTitle("Candidate scores")
     panel.score_dialog.resize(600, 300)
@@ -642,11 +662,7 @@ def _annotation_options(panel):
     layout = QtWidgets.QVBoxLayout(content)
     layout.setContentsMargins(8, 4, 8, 4)
     layout.setSpacing(3)
-    for name, title in (
-        ("save_on_label_click", "Save on label click"),
-        ("auto_advance", "Go to the next structure after saving"),
-        ("skip_annotated", "Skip annotated structures when opening a folder"),
-    ):
+    for name, title in _REVIEW_OPTIONS:
         checkbox = QtWidgets.QCheckBox(title, content)
         checkbox.toggled.connect(panel._schedule_state_save)
         setattr(panel, name + "_cb", checkbox)
@@ -661,6 +677,13 @@ def _annotation_options(panel):
     menu.addSeparator()
     menu.addAction("Annotation fields…", lambda: panel.review.configure_fields())
     return menu
+
+
+_REVIEW_OPTIONS = (
+    ("save_on_label_click", "Save on label click"),
+    ("auto_advance", "Go to the next structure after saving"),
+    ("skip_annotated", "Skip annotated structures when opening a folder"),
+)
 
 
 def _antibody_settings(panel, layout):
@@ -681,9 +704,13 @@ def _antibody_settings(panel, layout):
 
 def _settings_page(panel):
     page = QtWidgets.QWidget()
-    layout = QtWidgets.QVBoxLayout(page)
-    layout.setContentsMargins(24, 8, 24, 20)
-    layout.setSpacing(20)
+    outer = QtWidgets.QVBoxLayout(page)
+    outer.setContentsMargins(0, 0, 0, 0)
+    content = QtWidgets.QWidget()
+    layout = QtWidgets.QVBoxLayout(content)
+    layout.setContentsMargins(10, 6, 10, 6)
+    layout.setSpacing(12)
+    outer.addWidget(_scroll(content), 1)
 
     panel.label_edit = QtWidgets.QLineEdit()
     panel.label_edit.editingFinished.connect(panel._on_label_changed)
@@ -691,16 +718,42 @@ def _settings_page(panel):
     panel.values_edit.editingFinished.connect(panel._rebuild_value_controls)
     panel.label_edit.hide()
     panel.values_edit.hide()
-    _antibody_settings(panel, layout)
+    behavior = QtWidgets.QGroupBox("Review behavior and fields")
+    behavior_layout = QtWidgets.QVBoxLayout(behavior)
+    behavior_layout.addWidget(_settings_actions(
+        _button("Annotation fields…", lambda: panel.review.configure_fields(), "compact"),
+        _button("Score rules…", lambda: panel.review.scores.configure(), "compact"),
+        _button("Review steps…", panel._edit_review_steps, "compact"),
+    ))
+    for name, title in _REVIEW_OPTIONS:
+        original = getattr(panel, name + "_cb")
+        checkbox = QtWidgets.QCheckBox(title)
+        checkbox.setToolTip(original.toolTip())
+        checkbox.setChecked(original.isChecked())
+        checkbox.toggled.connect(original.setChecked)
+        original.toggled.connect(checkbox.setChecked)
+        behavior_layout.addWidget(checkbox)
+    _antibody_settings(panel, behavior_layout)
+    layout.addWidget(behavior)
+
     _command_settings(panel)
-    panel.saved_commands_button = _button("Saved commands…", lambda: _show_command_settings(panel, 0))
-    layout.addWidget(panel.saved_commands_button, 0, QtCore.Qt.AlignLeft)
+    commands = QtWidgets.QGroupBox("Commands")
+    commands_layout = QtWidgets.QVBoxLayout(commands)
+    panel.saved_commands_button = _button("Saved commands…", lambda: _show_command_settings(panel, 0), "compact")
+    panel.run_command_button = _button("Run command once…", lambda: _show_command_settings(panel, 1), "compact")
+    commands_layout.addWidget(_settings_actions(panel.saved_commands_button, panel.run_command_button))
+    layout.addWidget(commands)
     _loading_settings(panel, layout)
-    panel.settings_save_btn = _button("Save settings", panel._save_ui_state)
-    panel.settings_save_btn.setParent(panel)
-    panel.settings_save_btn.hide()
     layout.addStretch()
+    panel.settings_save_btn = _button("Save configuration", panel._save_configuration, "primary")
+    outer.addWidget(panel.settings_save_btn, 0, QtCore.Qt.AlignRight)
     return page
+
+
+def _settings_actions(*buttons):
+    row = _row(*buttons)
+    row.layout().addStretch()
+    return row
 
 
 def _show_command_settings(panel, index):
@@ -739,6 +792,7 @@ def _command_settings(panel):
     panel.values_layout = QtWidgets.QVBoxLayout(panel.values_box)
     command_layout.addWidget(panel.values_box)
     panel.command_draft_label = StatusLabel()
+    panel.command_draft_label.setAccessibleName("Command draft status")
     panel.command_draft_label.setProperty("role", "muted")
     panel.command_draft_label.setWordWrap(True)
     panel.commands_apply_btn = _button("Save commands", panel._apply_commands, "primary")
@@ -759,6 +813,7 @@ def _command_settings(panel):
     panel.live_step_cmd_edit.textChanged.connect(panel._live_commands_edited)
     live_layout.addWidget(panel.live_step_cmd_edit)
     panel.live_command_status_label = StatusLabel()
+    panel.live_command_status_label.setAccessibleName("Live command status")
     panel.live_command_status_label.setProperty("role", "muted")
     panel.live_command_status_label.setWordWrap(True)
     live_layout.addWidget(panel.live_command_status_label)
@@ -807,16 +862,13 @@ def _navigation(panel, layout):
     panel.next_btn.clicked.connect(panel._next)
     panel.prev_btn.setAccessibleName("Previous structure")
     panel.next_btn.setAccessibleName("Next structure")
-    panel.next_unann_btn = _button("Next unannotated", panel._next_unannotated)
-    panel.undo_btn = _button("Undo", panel._undo)
     panel.reload_btn = _button("Reload", panel._reload)
     panel.prev_btn.setToolTip("Previous structure (Left or Alt+Left)")
     panel.next_btn.setToolTip("Next structure (Right or Alt+Right)")
-    panel.undo_btn.setToolTip("Alt+Z")
     panel.goto_spin = QtWidgets.QSpinBox()
     panel.goto_spin.setRange(1, 1)
     panel.goto_btn = _button("Go", panel._goto)
-    for widget in (panel.next_unann_btn, panel.undo_btn, panel.reload_btn, panel.goto_spin, panel.goto_btn):
+    for widget in (panel.reload_btn, panel.goto_spin, panel.goto_btn):
         widget.setParent(panel)
         widget.hide()
     menu = panel.more_button.menu()
@@ -849,6 +901,15 @@ def _navigation(panel, layout):
         action.toggled.connect(panel._display_source_columns)
         action.toggled.connect(panel._schedule_state_save)
         setattr(panel, name + "_action", action)
+    panel.undo_btn = _button("Undo", panel.undo_action.trigger, "compact")
+    panel.next_unann_btn = _button("Next unreviewed", panel.next_unann_action.trigger, "compact")
+    panel.next_unann_btn.setToolTip("Go to the next unreviewed candidate, skipping those marked for later.")
+    panel.mark_later_btn = _button("Mark for later", panel._toggle_current_review_status, "compact")
+    panel.mark_later_btn.setCheckable(True)
+    panel.mark_later_btn.setProperty("role", "laterToggle")
+    for widget in (panel.next_unann_btn, panel.mark_later_btn, panel.undo_btn):
+        layout.addWidget(widget)
+    layout.addStretch()
     for widget in (panel.prev_btn, panel.next_btn):
         widget.setProperty("role", "icon")
         widget.setFixedSize(34, 34)

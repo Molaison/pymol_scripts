@@ -3,13 +3,16 @@
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from pymolplugins.annotation.annotation_store import (
     ANNOTATION_VERSION_SCHEMA, AnnotationStoreError, RowAnnotationStore,
 )
 from pymolplugins.annotation.review_actions import save_annotations
+from pymolplugins.annotation import plugin
 
 
 class AnnotationVersionTests(unittest.TestCase):
@@ -61,6 +64,49 @@ class AnnotationVersionTests(unittest.TestCase):
         replay.bind_source("row", "old")
         self.assertEqual(replay.get("row", "quality"), "Keep")
         self.assertTrue(any(event.get("source_version") == "new" for event in replay.history()))
+
+    def test_reopen_rebinds_local_annotated_rows_for_the_progress_count(self):
+        self.store.bind_source("row", "old")
+        self.store.set("row", "quality", "Keep")
+        reopened = RowAnnotationStore(str(self.path), versioned=True)
+        self.assertEqual(reopened.snapshot_for_label("quality"), {})
+        self.assertEqual(reopened.stored_entry_ids(), frozenset({"row"}))
+
+        entry = SimpleNamespace(
+            id="row", path_resolution={"provider": "direct"},
+            source_path="x.pdb", source_kind="csv",
+        )
+        dataset = SimpleNamespace(entries=[entry])
+        panel = SimpleNamespace(
+            _closed=False,
+            _queue_preload_maintenance=lambda: None,
+            _maintenance_timer=SimpleNamespace(start=lambda *_args: None),
+            _refresh_status=lambda: None,
+            review=SimpleNamespace(refresh=lambda: None),
+        )
+        previous_state, previous_panel = plugin.STATE, plugin._panel
+        plugin.STATE = plugin.AnnotatorState(
+            source_mode="csv", files=["x.pdb"], entries=[entry],
+            dataset_generation=3, annotation_generation=0,
+        )
+        plugin.STATE.row_annotation_store = reopened
+        plugin._panel = panel
+        try:
+            with patch.object(plugin, "_observe_annotation_versions",
+                              return_value={"row": "old"}), \
+                    patch.object(plugin, "_batch_owns_scene", return_value=False), \
+                    patch.object(plugin, "_materialization_context", return_value=None), \
+                    patch.object(plugin, "_rescan_annotated_indices") as rescan:
+                plugin._schedule_annotation_version_check(dataset, reopened)
+                deadline = time.time() + 3
+                while time.time() < deadline and not reopened.snapshot_for_label("quality"):
+                    plugin._finish_annotation_version_check()
+                    time.sleep(0.01)
+            self.assertEqual(reopened.snapshot_for_label("quality"), {"row": "Keep"})
+            self.assertTrue(rescan.called)
+        finally:
+            plugin.STATE, plugin._panel = previous_state, previous_panel
+            plugin._annotation_version_job = None
 
     def test_compaction_preserves_all_versions_and_legacy_baseline_tombstones(self):
         legacy = RowAnnotationStore(str(self.path), baseline={"row": {"quality": "Legacy", "removed": "x"}})

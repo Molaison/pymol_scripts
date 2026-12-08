@@ -1,11 +1,24 @@
 import unittest
 import json
+import inspect
 
 from pymolplugins.annotation.command_templates import format_commands, validate_commands
-from pymolplugins.annotation.ai_commands import SCHEMA, parse_draft, output_schema
+from pymolplugins.annotation.ai_commands import SCHEMA, build_prompt, parse_draft, output_schema
+from pymolplugins.annotation.review_view_presets import VIEW_DEFAULT_OPTIONS, show_preset_command
+from pymolplugins.styles.presets import REPRESENTATION_NAMES
 
 
 class CommandTemplateTests(unittest.TestCase):
+    def test_ai_prompt_and_validation_share_the_style_representation_list(self):
+        prompt = build_prompt({}, [], {})
+        for representation in REPRESENTATION_NAMES:
+            self.assertIn(representation, prompt)
+
+    def test_view_command_defaults_come_from_one_mapping(self):
+        parameters = inspect.signature(show_preset_command).parameters
+        for key, value in VIEW_DEFAULT_OPTIONS.items():
+            self.assertEqual(parameters[key].default, value, key)
+
     def test_complete_template_binds_object_and_selection_to_same_structure(self):
         commands = format_commands("# Header\nzoom {object}\ncolor cyan, {selection}", {"object": "sa_current"})
         self.assertEqual(commands, [(2, "zoom sa_current"), (3, "color cyan, sa_current")])

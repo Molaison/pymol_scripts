@@ -9,7 +9,9 @@
 3. 如提示 **Structure column**，选择指向 `.pdb`、`.cif` 或其 `.gz` 文件的列。相对路径默认相对于表格所在目录；需要时在 **Import options → File locations** 指定基准目录或映射。
 4. 在 **Review** 查看当前结构及选定的评分列。选择标签，再点击 **Save and next**；保存成功后进入下一条。
 
-直接打开文件夹时，**Detect from path** 优先使用同级的 `sum_scores.csv`。如果没有该文件，插件会查找带结构路径列的 CSV/TSV。只找到一张时直接打开，找不到时按目录导入结构。多张表都符合时，可直接输入所需表格的路径；需要跳过评分表时，可在 **Import options → Input type** 选择 **Folder**。
+直接打开文件夹时，**Detect from path** 优先使用同级的 `sum_scores.csv`。如果没有该文件，插件会查找带结构路径列的 CSV/TSV。只找到一张时直接打开，找不到时按目录导入结构。多张表都符合时，可直接输入所需表格的路径；需要跳过评分表时，可在 **Input type** 选择 **Folder**。
+
+**Input type** 现在直接显示在路径下方，不需要先展开 Import options。自动识别失败时，错误信息会说明它把路径识别成了 Folder 还是 Table，并给出 **Open data** 返回入口。
 
 SSH 导入会在本机保留最近 5 个远程来源的表格、表头、目录清单和审阅配置。单项缓存上限 64 MiB，总计 256 MiB。打开时用 SSH 检查文件版本，命中后从本机读取。用 **Data → Remote data → Check for updates and reload** 检查并刷新当前远程来源。用 **Clear remote import cache** 清理这些本机副本。结构文件仍使用原有的结构缓存。
 
@@ -85,7 +87,7 @@ Windows 选择 **Windows (native)** 可直接运行 MMseqs2 序列聚类。要�
 
 打开 **Compare → Sequence differences…**，在 **Compare with** 选择 **CSV row** 或 **Reference**，再选择目标和两侧蛋白链。在表格里额外选中一行也可带入对照目标。差异表列出当前行相对于目标的替换、插入和缺失，并按结构中的残基号在 3D viewer 高亮。对话框跟随当前行，CSV 对照行的临时结构在关闭窗口后移除。 从 PyMOL 会话导入场景组时，选择 **Scene object**。同一组内的蛋白也能直接比较，左侧链列表会显示各自的对象名。
 
-在 **Review** 的表格里按 **Ctrl** 点选候选，把该结构作为彩色副本叠加到当前结构。再点一次移除。普通点选继续切换当前候选。用 **Pin current** 保留当前结构以便之后切换，用 **Frame all** 将视角缩放到所有可见的比较对象。
+在 **Review** 的表格里按 **Ctrl** 点选候选，把该结构作为彩色副本叠加到当前结构。再点一次移除。普通点选继续切换当前候选；表格获得焦点时，Up/Down、PageUp/PageDown、Home/End 也会切换当前候选并加载对应结构，Shift/Ctrl 仍保留多选语义。用 **Pin current** 保留当前结构以便之后切换，用 **Frame all** 将视角缩放到所有可见的比较对象。
 
 点 **Align…** 选择一个或全部比较副本、参考对象、对齐方式和两侧的原子选择。默认比较蛋白 Cα，也可以限定链、残基或配体。按原子顺序配对时，两侧原子数须相同且顺序对应。对齐只移动比较副本，结果里的 RMSD 保持 PyMOL 所选方法的定义。
 

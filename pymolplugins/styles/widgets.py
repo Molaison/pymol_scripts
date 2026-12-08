@@ -11,10 +11,12 @@ from .presets import COLOR_CHOICES, LIGHTING_CHOICES, MACARON_VARIANTS
 
 
 class AppearancePage(QtWidgets.QWidget):
-    def __init__(self, kind, source, parent=None):
+    def __init__(self, kind, source, parent=None, selection=None, targets=None):
         super().__init__(parent)
         self.kind = kind
         self.source = source
+        self.selection = selection or (lambda: "%" + self.source())
+        self.targets = targets or (lambda: [self.source()] if self.source() else [])
         self._owned_snapshots = []
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(6, 10, 6, 6)
@@ -34,6 +36,7 @@ class AppearancePage(QtWidgets.QWidget):
         if self.residues:
             layout.addWidget(self.residues)
         self.status = QtWidgets.QLabel()
+        self.status.setAccessibleName("Style status")
         self.status.setTextFormat(QtCore.Qt.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -72,25 +75,36 @@ class AppearancePage(QtWidgets.QWidget):
                 self.residues.set_mode(mode)
             else:
                 self.residues.stop_preview()
+        if hasattr(self, "apply_button"):
+            self.refresh()
 
     def refresh(self):
         ready = bool(self.source())
-        self.copy.setEnabled(ready)
-        self.apply_button.setEnabled(ready)
+        residue_ready = self._residue_target_ready()
+        self.copy.setEnabled(ready and residue_ready)
+        self.apply_button.setEnabled(ready and residue_ready)
         if self.residues:
             self.residues.refresh()
 
     def _uses_residues(self):
         return self.kind == "color" and self.preset.currentData().startswith("residue_")
 
+    def _residue_target_ready(self):
+        if not self._uses_residues():
+            return True
+        return len(self.targets()) == 1
+
     def _arguments(self):
         preset = self.preset.currentData()
-        selection = "all" if self.kind == "lighting" else "%" + self.source()
+        selection = "all" if self.kind == "lighting" else self.selection()
         variant = self.variant.currentData() if preset == "macaron_palette" else ""
         return preset, selection, variant
 
     def _copy(self):
         if self._uses_residues():
+            if not self._residue_target_ready():
+                self.status.setText("Residue palettes apply to one selected object. Select one object first.")
+                return
             QtWidgets.QApplication.clipboard().setText(self.residues.command())
             self.status.setText("Command copied.")
             return
@@ -104,6 +118,9 @@ class AppearancePage(QtWidgets.QWidget):
     def _apply(self):
         try:
             if self._uses_residues():
+                if not self._residue_target_ready():
+                    self.status.setText("Residue palettes apply to one selected object. Select one object first.")
+                    return
                 snapshot = self.residues.apply()
                 if snapshot is None:
                     self.status.setText(self.residues.status.text())
@@ -120,7 +137,11 @@ class AppearancePage(QtWidgets.QWidget):
             self.status.setText(str(error))
             traceback.print_exc()
             return
-        target = "the whole scene" if self.kind == "lighting" else self.source()
+        if self.kind == "lighting":
+            target = "the whole scene"
+        else:
+            names = self.targets()
+            target = self.source() if len(names) == 1 else f"{len(names)} objects"
         self.status.setText(f"{self.preset.currentText()} applied to {target}.")
 
     def _undo(self):

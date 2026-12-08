@@ -2106,7 +2106,7 @@ class StructureAnnotatorCoreTests(unittest.TestCase):
             entry_id = self.module.STATE.current_entry_id()
 
             with mock.patch.object(
-                store, "undo", side_effect=OSError("synthetic undo failure")
+                store, "undo_event", side_effect=OSError("synthetic undo failure")
             ):
                 self.module.sa_undo()
 

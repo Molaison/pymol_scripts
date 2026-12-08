@@ -25,7 +25,7 @@ import traceback
 import sys
 from pymolplugins.annotation.filtering import compile_filter, compile_view
 from pymolplugins.annotation.header_filters import normalize_filter_query, read_header_filters, with_group_ranking
-from pymolplugins.annotation.persistence import pending_errors, submit_write
+from pymolplugins.annotation.persistence import flush_writes, pending_errors, submit_write
 from pymolplugins.annotation.sources.csv_source import CsvReadCancelled, CsvSourceError, read_csv_header
 from pymolplugins.annotation.review_config import default_fields, decode_value, field_key, missing_required, validate_fields, validate_score_config
 from pymolplugins.annotation.reference_track import (
@@ -1605,20 +1605,42 @@ def _object_name_for_index(path: str, index: int) -> str:
     # object names instead include the concrete source path so two simultaneously
     # visited datasets with the same relative filename can never reuse a stale
     # loaded object.
-    entry_id = (
-        STATE.entries[index].id
-        if 0 <= index < len(STATE.entries)
-        else ""
-    )
-    identity = entry_id + "\0source:" + os.path.abspath(path)
-    digest = hashlib.sha1(
-        identity.encode("utf-8", errors="surrogatepass")
-    ).hexdigest()[:8]
+    digest = _candidate_digest(path, index)
     prefix = f"{OBJECT_PREFIX}_{index + 1:05d}_{base_token}_{digest}_load"
     for name in STATE.managed_objects:
         if name.startswith(prefix):
             return name
+    for name in STATE.managed_objects:
+        parts = _candidate_name_parts(name)
+        if parts and parts[1] == base_token and parts[2] == digest:
+            return name
     return prefix + str(_candidate_load_serial + 1)
+
+
+def _candidate_digest(path: str, index: int) -> str:
+    entry_id = STATE.entries[index].id if 0 <= index < len(STATE.entries) else ""
+    identity = entry_id + "\0source:" + os.path.abspath(path)
+    return hashlib.sha1(identity.encode("utf-8", errors="surrogatepass")).hexdigest()[:8]
+
+
+def _candidate_name_parts(name: str):
+    """Split ``sa_00001_file_1a2b3c4d_load2`` into (index, token, digest).
+
+    The optional ``_loadN`` suffix keeps object names emitted by shipped 0.22.x
+    builds readable as well.
+    """
+    match = re.match(
+        rf"^{re.escape(OBJECT_PREFIX)}_(\d+)_(.*)_([0-9a-f]{{8}})(?:_load\d+)?$",
+        name,
+    )
+    if not match:
+        return None
+    return int(match.group(1)) - 1, match.group(2), match.group(3)
+
+
+def _candidate_digest_from_name(name: str) -> str:
+    parts = _candidate_name_parts(name)
+    return parts[2] if parts else ""
 
 
 def _object_exists(object_name: str) -> bool:
@@ -1676,13 +1698,22 @@ def _current_candidate_is_displayed() -> bool:
 
 def _get_index_for_object(obj_name: str) -> Optional[int]:
     """Extract the index from an object name like 'sa_00001_filename'."""
-    m = re.match(rf"^{re.escape(OBJECT_PREFIX)}_(\d+)_", obj_name)
-    if m:
-        return int(m.group(1)) - 1
+    if not obj_name:
+        return None
+    # Object names keep the index that was current when they were loaded, so a
+    # CSV reorder leaves a stale prefix behind. Resolve the live object back to
+    # its actual row before falling back to the embedded number.
+    for index in range(len(STATE.files)):
+        if _object_name_for_index(STATE.files[index], index) == obj_name:
+            return index
+    parts = _candidate_name_parts(obj_name)
+    if parts and 0 <= parts[0] < len(STATE.files):
+        return parts[0]
     return None
 
 
 _bg_executor = globals().get("_bg_executor", None)
+_annotation_version_job = globals().get("_annotation_version_job", None)
 _bg_cache_dir = globals().get("_bg_cache_dir", None)
 _bg_decompress_futures = globals().get("_bg_decompress_futures", {})
 _bg_decompressed_paths = globals().get("_bg_decompressed_paths", {})
@@ -1725,6 +1756,57 @@ def _get_bg_executor() -> ThreadPoolExecutor:
             max_workers=workers, thread_name_prefix="pymol_sa_bg"
         )
     return _bg_executor
+
+
+def _schedule_annotation_version_check(dataset, store) -> None:
+    """Re-observe local rows that already have labels after reopening a CSV."""
+    global _annotation_version_job
+    if store is None or not store.versioned or _batch_owns_scene():
+        return
+    entries = {entry.id: entry for entry in dataset.entries}
+    candidates = [
+        entry_id for entry_id in store.unbound_entries(store.stored_entry_ids())
+        if entry_id in entries and _entry_provider(entries[entry_id]) == "direct"
+    ]
+    if not candidates or len(candidates) > 200:
+        return
+    future = _get_bg_executor().submit(
+        _observe_annotation_versions, entries, _materialization_context(), candidates
+    )
+    _annotation_version_job = (STATE.dataset_generation, store, future)
+    if _panel is not None:
+        _panel._queue_preload_maintenance()
+
+
+def _finish_annotation_version_check() -> None:
+    global _annotation_version_job
+    if _panel is not None and _panel._closed:
+        _annotation_version_job = None
+        return
+    job = _annotation_version_job
+    if job is None:
+        return
+    generation, store, future = job
+    if not future.done():
+        if _panel is not None and not _panel._closed:
+            _panel._maintenance_timer.start(150)
+        return
+    _annotation_version_job = None
+    if generation != STATE.dataset_generation or store is not STATE.row_annotation_store:
+        return
+    try:
+        tokens = future.result()
+    except Exception:
+        return
+    changed = False
+    for entry_id, token in tokens.items():
+        changed = store.bind_source(entry_id, token) or changed
+    if changed:
+        STATE.annotation_generation = int(STATE.annotation_generation) + 1
+        _rescan_annotated_indices(refresh=False)
+        if _panel is not None:
+            _panel._refresh_status()
+            _panel.review.refresh()
 
 
 def _get_structure_cache() -> PersistentStructureCache:
@@ -2486,24 +2568,27 @@ def _evict_unneeded_objects() -> None:
         keep_objects.append(obj)
     STATE.managed_objects = keep_objects
 
-    loaded_by_index = {}
-    for obj in STATE.managed_objects:
-        m = re.match(rf"^{re.escape(OBJECT_PREFIX)}_(\d+)_", obj)
-        if not m:
-            continue
-        idx = int(m.group(1)) - 1
-        loaded_by_index[idx] = obj
+    desired_names = {
+        _object_name_for_index(STATE.files[index], index)
+        for index in desired if 0 <= index < len(STATE.files)
+    }
+    stale = [
+        obj
+        for obj in STATE.managed_objects
+        if _candidate_name_parts(obj) and obj not in desired_names
+    ]
 
-    for idx, obj in list(loaded_by_index.items()):
-        if idx not in desired:
-            _candidate_bundles.remove(cmd, [obj])
-            try:
-                cmd.delete(obj)
-                forget_loaded_source(STATE.loaded_source_versions, obj, STATE.materialized_paths)
-            except Exception:
-                pass
-            if obj in STATE.managed_objects:
-                STATE.managed_objects.remove(obj)
+    for obj in stale:
+        if obj not in STATE.managed_objects:
+            continue
+        _candidate_bundles.remove(cmd, [obj])
+        try:
+            cmd.delete(obj)
+            forget_loaded_source(STATE.loaded_source_versions, obj, STATE.materialized_paths)
+        except Exception:
+            pass
+        if obj in STATE.managed_objects:
+            STATE.managed_objects.remove(obj)
 
     _evict_decompressed_except(desired)
     _update_cache_navigation_pins()
@@ -3003,9 +3088,10 @@ def _review_status_for_entry(entry_id: str, *, refresh: bool = True) -> str:
     )
 
 
-def _review_status_ids(status: str = REVIEW_STATUS_LATER) -> frozenset:
+def _review_status_ids(status: str = REVIEW_STATUS_LATER, *, refresh=True) -> frozenset:
     store = STATE.row_annotation_store
-    return store.unversioned_entries_with_value(REVIEW_STATUS_LABEL, status) if store is not None else frozenset()
+    return (store.unversioned_entries_with_value(REVIEW_STATUS_LABEL, status, refresh=refresh)
+            if store is not None else frozenset())
 
 
 def _set_review_status(entry_ids: Sequence[str], status: str = "") -> None:
@@ -3112,6 +3198,40 @@ def _mapping_rules(
 ) -> Sequence[Mapping[str, object]]:
     profile = _mapping_profile(profile_name, read_only=read_only)
     return profile["rules"]
+
+
+def _map_import_source(path, preferred_profile):
+    from pymolplugins.annotation.mapping_store import read_mapping_store_readonly
+
+    profiles = read_mapping_store_readonly()["profiles"]
+    matches = {}
+    for profile in profiles:
+        result = PathResolver(profile["rules"]).resolve(path, require_exists=False)
+        candidates = {ntpath.normcase(item.path): item.path for item in result.candidates}
+        if profile["name"].casefold() == preferred_profile.casefold() and candidates:
+            matches = candidates
+            break
+        matches.update(candidates)
+    if len(matches) > 1:
+        raise ValueError("This path matches several Windows locations. Choose a profile in "
+                         "Import options → File locations for this source.")
+    return next(iter(matches.values()), path)
+
+
+def _import_failure_prefix(kind):
+    if kind == "directory":
+        return "Directory import"
+    if kind in {"csv", "tsv", "tab", "txt"}:
+        return f"Table {kind}"
+    return f"Task {kind}"
+
+
+def _auto_source_hint(kind):
+    if kind == "directory":
+        return "Auto-detect read this as a folder. Choose Input type Folder or CSV / TSV table to override."
+    if kind in {"csv", "tsv", "tab", "txt"}:
+        return "Auto-detect read this as a table. Choose Input type Folder or CSV / TSV table to override."
+    return ""
 
 
 def _mapping_profile(profile_name, *, read_only=True):
@@ -4031,6 +4151,10 @@ def _prepare_csv_load(
     has_hidden_candidates = bool(hidden and not active_entries and _view_entries(
         dataset.entries, filter_text="", sort_column="", hidden_rows=()))
     if not active_entries and not has_hidden_candidates:
+        if not getattr(dataset, "count", 0):
+            raise RuntimeError(
+                "This CSV has no data rows. Add at least one structure row, then open it again."
+            )
         raise RuntimeError("CSV contains no resolvable, valid structure rows")
     selected_entry = active_entries[
         _resume_entry_index(active_entries, requested_entry, requested_index)
@@ -4246,6 +4370,7 @@ def _commit_prepared_csv_load(plan: _PreparedCsvLoad) -> Dict[str, object]:
             _load_current_structure(trust_materialized=True)
         elif _panel is not None and not _panel._closed:
             _panel._start_candidate_views()
+        _schedule_annotation_version_check(dataset, plan.row_annotation_store)
         _discard_parked_objects(parked)
         parked = []
         scene_swap_started = False
@@ -4722,6 +4847,7 @@ def sa_annotate(value: str) -> None:
         STATE.undo_history.append({
             "index": STATE.index,
             "entry_id": entry_id,
+            "seq": change.get("seq"),
             "path": change.get("path", path),
             "mode": STATE.source_mode,
             "label_key": label_key,
@@ -4790,10 +4916,12 @@ def sa_undo() -> None:
         prev_value = entry["prev_value"]
         index = entry["index"]
 
-        if entry.get("mode") in {"csv", "directory"}:
+        if entry.get("mode") in {"csv", "directory", "groups"}:
             if STATE.row_annotation_store is None:
                 raise RuntimeError("annotation sidecar store is unavailable")
-            change = STATE.row_annotation_store.undo(entry_id=entry_id, label=label_key)
+            sequence = entry.get("seq")
+            change = (STATE.row_annotation_store.undo_event(sequence) if sequence
+                      else STATE.row_annotation_store.undo(entry_id=entry_id, label=label_key))
             if change is None:
                 raise RuntimeError(
                     "annotation sidecar history no longer contains this change"
@@ -6204,6 +6332,8 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
 
 
 class StructureAnnotatorPanel(QtWidgets.QWidget):
+    minimum_dock_width = 560
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Structure Annotator")
@@ -6227,6 +6357,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._closed = False
         self._batch_page = None
         self._batch_close_pending = False
+        self._discard_drafts_on_close = False
+        self._discard_consent_signature = None
         self._last_csv_completion_on_main_thread = None
         self._last_ssh_progress_message = ""
         self._last_ssh_progress_on_main_thread = None
@@ -6299,6 +6431,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._batch_close_pending = True
             event.ignore()
             return
+        if self._block_dirty_close(event):
+            return
         self._closed = True
         if getattr(self, "_cluster_dialog", None) is not None:
             self._cluster_dialog.dispose()
@@ -6317,12 +6451,18 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         try:
             self._state_save_timer.stop()
             self._maintenance_timer.stop()
-            self._error_poll_timer.stop()
             self._sync_to_state(persist=False)
             self._flush_state_save()
             _record_current_config_history(background=True)
+            flush_writes()
+            errors = pending_errors()
+            if errors:
+                print("Structure Annotator: settings save failed while closing: "
+                      + "; ".join(errors[-3:]))
         except Exception:
             traceback.print_exc()
+        finally:
+            self._error_poll_timer.stop()
         sa_unbind_keys()
         if self._qt_shortcuts is not None:
             self._qt_shortcuts.set_enabled(False)
@@ -6331,6 +6471,61 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         super().closeEvent(event)
         from pymolplugins.host.workspace import workspace_closed
         workspace_closed(self)
+
+    def _block_dirty_close(self, event) -> bool:
+        """Ask once before throwing away unsaved annotation drafts."""
+        review = getattr(self, "review", None)
+        form = getattr(review, "form", None)
+        has_unsaved_draft = form is not None and (
+            bool(form.dirty) or bool(getattr(review, "drafts", None))
+        )
+        if hasattr(self, "step_cmd_edit"):
+            bucket_inputs = getattr(self, "_bucket_inputs", {})
+            has_unsaved_draft = has_unsaved_draft or (
+                self.step_cmd_edit.toPlainText().strip() != STATE.step_cmd
+                or any(edit.toPlainText() != STATE.bucket_cmds.get(value, "")
+                       for value, edit in bucket_inputs.items())
+            )
+        if hasattr(self, "live_step_cmd_edit"):
+            has_unsaved_draft = has_unsaved_draft or (
+                self.live_step_cmd_edit.toPlainText() != (STATE.step_cmd or "")
+            )
+        if not has_unsaved_draft or self._discard_drafts_on_close:
+            if not has_unsaved_draft:
+                return False
+        signature = self._dirty_signature(form, review)
+        if self._discard_drafts_on_close and signature == self._discard_consent_signature:
+            return False
+        self._discard_drafts_on_close = True
+        self._discard_consent_signature = signature
+        message = ("Unsaved edits in this window. Save or apply them, "
+                   "or close the window again to discard.")
+        self.status_label.setText(message)
+        form.hint_label.setText(message)
+        event.ignore()
+        return True
+
+    def _dirty_signature(self, form, review) -> tuple:
+        parts = []
+        if form is not None:
+            parts.append(frozenset(form.dirty))
+            try:
+                parts.append(repr(form.updates()))
+            except Exception:
+                parts.append(id(form))
+        drafts = getattr(review, "drafts", None) or {}
+        parts.append(tuple(sorted(
+            (tuple(sorted(key)), repr(value)) for key, value in drafts.items()
+        )))
+        if hasattr(self, "step_cmd_edit"):
+            parts.append(self.step_cmd_edit.toPlainText())
+        bucket_inputs = getattr(self, "_bucket_inputs", {})
+        parts.append(tuple(sorted(
+            (value, edit.toPlainText()) for value, edit in bucket_inputs.items()
+        )))
+        if hasattr(self, "live_step_cmd_edit"):
+            parts.append(self.live_step_cmd_edit.toPlainText())
+        return tuple(parts)
 
     def _build_ui(self) -> None:
         from .panel_layout import build_panel
@@ -6468,8 +6663,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.view_open_button.setVisible(index == 0)
         show_tools = index == 0 or (index == 1 and not STATE.files)
         self.compare_toggle.setVisible(show_tools)
-        self.reference_track_button.setVisible(index == 0)
+        self.reference_track_button.setVisible(index == 0 and STATE.source_mode == "csv")
         self.more_button.setVisible(show_tools)
+        self.header_tools.setVisible(show_tools)
         if index != 0:
             self.review_view_dialog.close()
             self.score_dialog.close()
@@ -6846,6 +7042,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             if is_file_url(path):
                 path = self.source_location.set_source(path)
                 self._source_location_changed()
+            if os.name == "nt" and not self.source_location.remote and path.startswith("/") and not path.startswith("//"):
+                path = _map_import_source(path, self.mapping_profile_combo.currentText())
         except ValueError as exc:
             self._show_error(str(exc))
             return False
@@ -6869,7 +7067,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             path = self.source_path_edit.text().strip() if path is None else path
             effective = self.source_location.source(path or "~")
             if os.name == "nt" and effective.startswith("/") and not effective.startswith("//"):
-                raise ValueError("This is a Linux path. Choose its SSH server in Open from, or enter a Windows drive path.")
+                raise ValueError("This Linux path has no Windows mapping. Add one in "
+                                 "Import options → File locations, or choose its SSH server in Open from.")
         except ValueError as exc:
             self._show_error(str(exc))
             return False
@@ -7168,7 +7367,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if "Permission denied" in text and "SSH" in text:
             summary = "SSH login failed. Check the login program in Connections."
             actions = ' <a href="connections">Open Connections…</a>'
-        elif any(token in text.casefold() for token in ("no such file", "not found", "path")):
+        elif any(token in text.casefold() for token in (
+                "no such file", "not found", "path", "import failed",
+                "table csv failed", "table tsv failed", "table tab failed", "table txt failed",
+                "no structure", "no score table", "matches several", "no windows mapping",
+                "auto-detect", "no data rows")):
             actions = ' <a href="source">Open data</a>'
         elif len(text) > 350:
             summary = next((line for line in reversed(text.splitlines()) if line.strip()), text)
@@ -7318,7 +7521,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         page.offer_annotator_inputs(current, len(STATE.all_entries))
         use_selected = bool(selected) and (len(selected) > 1 or selected[0].id != STATE.current_entry_id())
         if initial is None:
-            page.offer_review(current, scopes, "Selected rows" if use_selected else "Current review")
+            page.offer_review(current, scopes, "Selected rows" if use_selected else "Current review",
+                              activate=use_selected)
         self._refresh_batch_navigation()
         return page
 
@@ -7348,6 +7552,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._maintenance_timer.start(0)
 
     def _preload_maintenance(self):
+        _finish_annotation_version_check()
         if self._closed or _batch_owns_scene():
             return
         _evict_unneeded_objects()
@@ -7413,6 +7618,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             if self._pending_navigation is not None or self._csv_task_id:
                 self._cancel_pending_task()
             return
+        self.status_label.clear()
         self._cancel_pending_task(announce=False)
         self.comparison.close_pocket(keep_reference=True)
         self.error_label.hide()
@@ -7626,8 +7832,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         annotation_busy = self._csv_task_kind in {"annotations", "annotation_undo"} or self._batch_is_busy()
         self.dataset_table.setEnabled(not annotation_busy)
         self.more_button.setEnabled(not annotation_busy)
+        self._refresh_candidate_controls(_review_status_ids(refresh=False))
         if annotation_busy:
-            for widget in (self.next_btn, self.prev_btn, self.next_unann_btn, self.goto_btn, self.undo_btn):
+            for widget in (self.next_btn, self.prev_btn, self.goto_btn):
                 widget.setEnabled(False)
         self.directory_group.setVisible(not csv_mode)
         self.csv_group.setVisible(csv_mode)
@@ -7846,8 +8053,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 self.status_label.setText("CSV preparation cancelled.")
                 return
             self.status_label.setText("")
-            prefix = "Directory import" if kind == "directory" else f"Table {kind}"
-            self._show_error(f"{prefix} failed: {error}")
+            prefix = _import_failure_prefix(kind)
+            auto_hint = _auto_source_hint(kind)
+            hint = (f" {auto_hint}"
+                    if auto_hint and self.source_type_combo.currentData() == "auto" else "")
+            self._show_error(f"{prefix} failed:{hint} {error}")
             traceback.print_exception(
                 type(error), error, getattr(error, "__traceback__", None)
             )
@@ -8189,6 +8399,15 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         _save_current_dataset_state(background=True)
         _record_current_config_history(background=True)
 
+    def _save_configuration(self, *args) -> None:
+        self._save_ui_state()
+        flush_writes()
+        errors = pending_errors()
+        if errors:
+            self._show_error("Could not save the review configuration: " + errors[-1])
+        else:
+            self.status_label.set_transient("Saved review configuration.")
+
     def _commands_edited(self, *args):
         if not hasattr(self, "command_draft_label"):
             return
@@ -8256,7 +8475,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _view_identity(self):
         from .reference_track import molecule_identity
-
         owner = STATE.current_object
         names = cmd.get_object_list(f"%{owner}") if owner else ()
         molecules = tuple((name, molecule_identity(cmd, name)) for name in sorted(names))
@@ -9033,16 +9251,16 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._annotate(value)
 
     def _next_unannotated(self) -> None:
+        later = _review_status_ids()
         if STATE.entries:
-            later = _review_status_ids()
             for offset in range(1, len(STATE.entries) + 1):
                 candidate = (STATE.index + offset) % len(STATE.entries)
                 if (candidate not in STATE.annotated_indices
                         and STATE.entries[candidate].id not in later):
                     self._request_navigation(candidate)
                     return
-        later_count = len(_review_status_ids())
-        self.status_label.setText(
+        later_count = len(later)
+        self.status_label.set_transient(
             "No unreviewed candidates remain in this view"
             + (f"; {later_count:,} marked for later." if later_count else ".")
         )
@@ -9055,7 +9273,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 if STATE.entries[candidate].id in later:
                     self._request_navigation(candidate)
                     return
-        self.status_label.setText("No candidates are marked for later in this view.")
+        self.status_label.set_transient("No candidates are marked for later in this view.")
+
+    def _toggle_current_review_status(self):
+        action = self.mark_later_action if self.mark_later_btn.isChecked() else self.clear_later_action
+        action.trigger()
+        self._refresh_candidate_controls(_review_status_ids(refresh=False))
 
     def _mark_current_for_later(self) -> None:
         entry = STATE.current_entry()
@@ -9063,6 +9286,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         try:
             _set_review_status((entry.id,), REVIEW_STATUS_LATER)
+            self.status_label.clear()
             self._refresh_status()
         except Exception as exc:
             traceback.print_exc()
@@ -9075,16 +9299,25 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         try:
             _set_review_status((entry.id,), "")
             self._refresh_status()
+            self.status_label.set_transient("Cleared the later mark.")
         except Exception as exc:
             traceback.print_exc()
             self._show_error(f"Could not clear the later mark: {exc}")
 
     def _undo(self) -> None:
+        if self._csv_task_id or self._pending_navigation is not None:
+            self.status_label.setText(
+                "Wait for the current save or load to finish before undoing."
+            )
+            return
         if self.review.undo():
             return
         self._sync_to_state()
+        history_size = len(STATE.undo_history)
         sa_undo()
         self._refresh_status()
+        if len(STATE.undo_history) < history_size:
+            self.status_label.set_transient("Undid the last annotation.")
 
     def _goto(self) -> None:
         self._request_navigation(int(self.goto_spin.value()) - 1)
@@ -9108,7 +9341,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         written = sa_export_csv(out_path)
         if written:
-            self.status_label.setText(f"Exported annotations to {written}")
+            self.status_label.set_transient(f"Exported annotations to {written}")
+        else:
+            self._show_error(
+                "Could not export annotations; check the destination folder and permissions."
+            )
 
     def _export_review_handoff(self) -> None:
         """Export a compact, source-aware handoff without copying structures."""
@@ -9163,7 +9400,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 os.fsync(handle.fileno())
             os.replace(temporary, destination)
             temporary = ""
-            self.status_label.setText(f"Exported review handoff to {destination}")
+            self.status_label.set_transient(f"Exported review handoff to {destination}")
         finally:
             if temporary:
                 try:
@@ -9361,6 +9598,32 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             cached = self._later_count_cache = (later_ids, STATE.entries, count)
         return cached[2]
 
+    def _refresh_candidate_controls(self, later_ids):
+        busy = bool(self._csv_task_id or self._pending_navigation is not None or self._batch_is_busy())
+        ready = bool(STATE.files) and not self._filter_empty and self._table_mode != "preview"
+        can_undo = bool(STATE.undo_history) and STATE.row_annotation_store is not None and not busy
+        entry = STATE.current_entry() if ready else None
+        later = entry is not None and entry.id in later_ids
+        self.position_label.setVisible(bool(STATE.files))
+        self.position_label.setEnabled(ready and not busy)
+        self.next_unann_action.setEnabled(ready and not busy)
+        self.next_unann_btn.setEnabled(self.next_unann_action.isEnabled())
+        self.undo_action.setEnabled(can_undo)
+        self.undo_btn.setEnabled(self.undo_action.isEnabled())
+        self.undo_btn.setToolTip(
+            "Wait for the current save or load to finish before undoing." if busy
+            else "Undo last annotation save (Alt+Z)" if can_undo else "No annotation saves to undo."
+        )
+        self.mark_later_action.setEnabled(entry is not None and not later and not busy)
+        self.clear_later_action.setEnabled(later and not busy)
+        self.next_later_action.setEnabled(ready and bool(later_ids) and not busy)
+        self.mark_later_btn.setEnabled(self.mark_later_action.isEnabled() or self.clear_later_action.isEnabled())
+        self.mark_later_btn.setChecked(later)
+        self.mark_later_btn.setToolTip(
+            "Clear the later mark" if later else "Mark this candidate for later and skip it with Next unreviewed."
+        )
+        self.review_status_label.setVisible(later)
+
     def _refresh_status(self) -> None:
         self._page_changed()
         busy = self._csv_task_kind in {"annotations", "annotation_undo"} or self._batch_is_busy()
@@ -9387,15 +9650,13 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.pocket_reference_action.setEnabled(view_available and STATE.source_mode == "csv" and bool(STATE.reference_track))
         self.compare_bar.setEnabled(ready and bool(STATE.current_object))
         self._refresh_live_actions()
-        for widget in (self.next_btn, self.prev_btn, self.next_unann_btn, self.goto_btn, self.apply_btn, *self._value_buttons):
+        for widget in (self.next_btn, self.prev_btn, self.goto_btn, self.apply_btn, *self._value_buttons):
             widget.setEnabled(ready)
-        self.next_unann_action.setEnabled(ready)
-        can_undo = bool(STATE.undo_history) and STATE.row_annotation_store is not None and not busy
-        self.undo_btn.setEnabled(can_undo)
-        self.undo_action.setEnabled(can_undo)
+        later_ids = _review_status_ids() if STATE.files else frozenset()
+        self._refresh_candidate_controls(later_ids)
         self.more_button.setEnabled(not busy)
         self.empty_view.setVisible(bool(STATE.all_entries) and not STATE.files)
-        self.status_label.setText("")
+        self.status_label.clear_regular()
         if not STATE.files:
             self._later_count_cache = None
             self.position_label.setText("")
@@ -9440,7 +9701,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         basename = entry.display_name if entry is not None else os.path.basename(path)
         annotated = len(STATE.annotated_indices)
         total = len(STATE.files)
-        later_ids = _review_status_ids()
         later_count = self._visible_later_count(later_ids)
         self.position_label.setText(
             f"{STATE.index + 1:,} / {total:,} · {annotated:,} reviewed"
@@ -9449,12 +9709,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.current_title_label.setText(basename)
         self.candidate_view_scope.setText(f"Candidate view · {basename} · follows candidate changes")
         self.current_title_label.setToolTip(basename + "\n" + path)
-        later = bool(entry is not None and entry.id in later_ids)
-        self.review_status_label.setVisible(later)
         self.review_status_label.setText("Later")
-        self.mark_later_action.setEnabled(not later)
-        self.clear_later_action.setEnabled(later)
-        self.next_later_action.setEnabled(bool(later_ids))
 
         # Check for mismatch between widget state and PyMOL state
         if STATE.current_object and not self.comparison.pocket.created:

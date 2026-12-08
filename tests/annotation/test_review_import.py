@@ -120,6 +120,23 @@ class ReviewImportTests(unittest.TestCase):
         self.assertEqual(file_url_path("file://K:/scores.csv"), "K:/scores.csv")
         self.assertEqual(file_url_path("/data/%23.csv"), "/data/%23.csv")
 
+    def test_open_data_maps_posix_roots_and_honors_the_selected_profile(self):
+        source = "/shared/project/review/"
+        profiles = [
+            {"name": "mirror", "rules": [{"source_prefix": "/shared", "target_prefix": "M:/data"}]},
+            {"name": "primary", "rules": [{"source_prefix": "/shared", "target_prefix": "K:/data"}]},
+        ]
+        reader = "pymolplugins.annotation.mapping_store.read_mapping_store_readonly"
+        with patch(reader, return_value={"profiles": profiles[1:]}):
+            self.assertEqual(self.module._map_import_source(source, "custom"),
+                             "K:\\data\\project\\review")
+            self.assertEqual(self.module._map_import_source("/other/review", "custom"), "/other/review")
+        with patch(reader, return_value={"profiles": profiles}):
+            self.assertEqual(self.module._map_import_source(source, "primary"),
+                             "K:\\data\\project\\review")
+            with self.assertRaisesRegex(ValueError, "several Windows locations"):
+                self.module._map_import_source(source, "custom")
+
     def test_user_edits_save_separate_override_and_reopen(self):
         with tempfile.TemporaryDirectory() as root:
             table, config = self.fixture(root)
@@ -240,6 +257,18 @@ class ReviewImportTests(unittest.TestCase):
         self.assertEqual(result.resolved_path, "K:\\010_rna\\summary.tsv")
         with self.assertRaises(ValueError):
             PathMappingRule("/", "K:relative")
+
+    def test_auto_detect_and_failure_hints_name_the_source_choice(self):
+        panel = self.module.StructureAnnotatorPanel
+        self.assertEqual(panel._detected_source_mode("scores.csv"), "csv")
+        self.assertEqual(panel._detected_source_mode("scores.tsv"), "csv")
+        self.assertEqual(panel._detected_source_mode("structures/"), "directory")
+        self.assertEqual(self.module._import_failure_prefix("directory"), "Directory import")
+        self.assertEqual(self.module._import_failure_prefix("csv"), "Table csv")
+        self.assertEqual(self.module._import_failure_prefix("view"), "Task view")
+        self.assertIn("Input type", self.module._auto_source_hint("directory"))
+        self.assertIn("table", self.module._auto_source_hint("csv"))
+        self.assertEqual(self.module._auto_source_hint("view"), "")
 
 
 if __name__ == "__main__":

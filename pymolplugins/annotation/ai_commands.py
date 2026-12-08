@@ -10,6 +10,7 @@ import math
 
 from .command_templates import BUCKET_FIELDS, STEP_FIELDS, format_commands, validate_commands
 from ..remote.client import _strict_json_loads
+from ..styles.presets import REPRESENTATION_NAMES
 
 
 SCHEMA = "pymolplugins.ai-commands/1"
@@ -78,7 +79,7 @@ Only commands below are supported for AI generation; require explicit selections
 Use only displayed live object names for other objects; do not invent or load objects.
 For align/super the mobile object MOVES. Only align when requested; keep fixed
 Review steps references stationary and move the candidate instead.
-show/hide representations: cartoon, sticks, spheres, lines, ribbon, surface, mesh, dots, everything.
+show/hide representations: """ + ", ".join(REPRESENTATION_NAMES) + """.
 Do not claim to satisfy unsupported operations by substituting unrelated commands.
 Use inline selection expressions (chain, resn, organic, polymer, byres, within) instead of creating named selections.
 Empty solvent/optional atom subsets are allowed for display commands; camera/alignment targets must contain atoms.
@@ -137,8 +138,7 @@ def validate_native(line, api, *, local_presets=False):
         atoms = api.count_atoms(value)
         if atoms < 1 and name in {"zoom", "orient", "center", "align", "super"}:
             raise ValueError("%s requires a nonempty live selection: %s" % (name, selection))
-    if name in {"show", "hide"} and bound.arguments.get("representation") not in {
-            "cartoon", "sticks", "spheres", "lines", "ribbon", "surface", "mesh", "dots", "everything"}:
+    if name in {"show", "hide"} and bound.arguments.get("representation") not in REPRESENTATION_NAMES:
         raise ValueError("Unsupported representation")
     if name == "color" and api.get_color_index(bound.arguments["color"]) < 0:
         raise ValueError("Unknown PyMOL color")

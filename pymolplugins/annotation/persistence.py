@@ -1,6 +1,7 @@
 """Serialize captured settings writes without blocking Qt or losing errors."""
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from queue import Empty, Queue
 import threading
 import traceback
@@ -12,7 +13,10 @@ _lock = threading.Lock()
 _errors = Queue()
 
 
-def _finished(future):
+def _finished(key, future):
+    with _lock:
+        if _pending.get(key) is future:
+            _pending.pop(key, None)
     if future.cancelled():
         return
     error = future.exception()
@@ -25,11 +29,12 @@ def submit_write(key, function, *args, **kwargs):
     """Keep the newest queued write per destination; never cancel a running write."""
     with _lock:
         previous = _pending.get(key)
-        if previous is not None:
-            previous.cancel()
+    if previous is not None:
+        previous.cancel()
+    with _lock:
         future = _executor.submit(function, *args, **kwargs)
         _pending[key] = future
-        future.add_done_callback(_finished)
+    future.add_done_callback(partial(_finished, key))
     return future
 
 
@@ -45,7 +50,15 @@ def pending_errors():
 def flush_writes(timeout=30):
     """Wait at test/process handoff, never from a navigation click handler."""
     with _lock:
-        futures = list(_pending.values())
-    for future in futures:
+        futures = list(_pending.items())
+    for _key, future in futures:
         if not future.cancelled():
-            future.result(timeout=timeout)
+            try:
+                future.result(timeout=timeout)
+            except Exception:
+                if not future.done():
+                    raise
+    with _lock:
+        for key, future in futures:
+            if _pending.get(key) is future:
+                _pending.pop(key, None)

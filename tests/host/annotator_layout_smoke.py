@@ -22,7 +22,10 @@ from workspace_helpers import isolate_workspace_settings, resize_workspace
 def visible(widget):
     from pymol.Qt import QtCore
     assert widget.isVisible(), f"Hidden control: {widget.objectName() or widget.accessibleName()}"
-    assert widget.visibleRegion().boundingRect().contains(widget.rect()), "Control is clipped by an ancestor"
+    assert widget.visibleRegion().boundingRect().contains(widget.rect()), (
+        widget.objectName() or widget.accessibleName() or getattr(widget, "text", lambda: type(widget).__name__)(),
+        widget.rect().getRect(), widget.visibleRegion().boundingRect().getRect(),
+    )
     bounds = QtCore.QRect(widget.mapTo(widget.window(), QtCore.QPoint()), widget.size())
     assert widget.window().rect().contains(bounds), f"Control outside window: {bounds}"
     return [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
@@ -120,7 +123,8 @@ def check_drafts(panel, annotation, app):
     from PyQt5.QtTest import QTest
     form, store = panel.review.form, annotation.STATE.row_annotation_store
     first_id = annotation.STATE.current_entry_id()
-    form.scroll.ensureWidgetVisible(panel._value_buttons[0])
+    form.scroll.verticalScrollBar().setValue(0)
+    app.processEvents()
     click(panel._value_buttons[0])
     assert store.snapshot() == {} and annotation.STATE.index == 0
     assert form.dirty == {"quality"} and not form.save_button.isEnabled()
@@ -350,7 +354,7 @@ def configure_primary_choices(panel, app, kind="single"):
         dialog = app.activeModalWidget()
         try:
             assert isinstance(dialog, AnnotationFieldsDialog)
-            dialog.table.item(0, 3).setText("Good;Bad;Maybe;Review;Skip")
+            dialog.table.item(0, 3).setText("Good;Bad;Maybe;Review;Fold;Interface;Skip")
             field_type = dialog.table.cellWidget(0, 1)
             field_type.setCurrentIndex(field_type.findData(kind))
             buttons = dialog.findChild(QtWidgets.QDialogButtonBox)
@@ -422,29 +426,29 @@ def check_source_columns_and_details(panel, annotation, app, output):
     from pymol.Qt import QtWidgets
     current = annotation.STATE.current_entry_id()
     ids = tuple(entry.id for entry in annotation.STATE.entries)
+    gutter = panel.dataset_table.verticalHeader()
     wait_for(app, lambda: not annotation._preload_queue and not annotation._materialization_futures)
     with patch.object(cmd, "load", side_effect=AssertionError("Column toggle loaded a structure")), \
             patch.object(annotation, "_table_view_entries", side_effect=AssertionError("Column toggle rebuilt the view")):
         for action in (panel.show_source_row_action, panel.show_file_status_action):
-            assert not action.isChecked()
-            menu_action(panel.more_button, action, panel.list_columns_menu)
-        assert not panel.dataset_table.isColumnHidden(0) and not panel.dataset_table.isColumnHidden(1)
+            action.setChecked(False)
+            menu_action(panel.table_options_button, action)
+        assert gutter.isVisible() and not panel.dataset_table.isColumnHidden(1)
         for action in (panel.show_source_row_action, panel.show_file_status_action):
-            menu_action(panel.more_button, action, panel.list_columns_menu)
-        assert panel.dataset_table.isColumnHidden(0) and panel.dataset_table.isColumnHidden(1)
+            menu_action(panel.table_options_button, action)
+        assert not gutter.isVisible() and panel.dataset_table.isColumnHidden(1)
         for action in (panel.show_source_row_action, panel.show_file_status_action):
-            menu_action(panel.more_button, action, panel.list_columns_menu)
+            menu_action(panel.table_options_button, action)
     assert tuple(entry.id for entry in annotation.STATE.entries) == ids
     assert annotation.STATE.current_entry_id() == current
     panel.dataset_table.horizontalScrollBar().setValue(0)
-    header = panel.dataset_table.horizontalHeader()
-    assert panel.dataset_table.columnWidth(0) >= header.fontMetrics().horizontalAdvance("Source row") + 24
+    assert gutter.width() >= gutter.fontMetrics().horizontalAdvance(str(len(ids) + 1)) + 8
     assert panel.grab().save(str(output.with_name(output.stem + "-source-columns.png")))
     store = annotation.STATE.row_annotation_store
     store.set(current, "legacy_review", "Kept from an earlier label configuration")
-    action = next(action for action in panel.more_button.menu().actions() if action.text().startswith("Structure details"))
+    action = next(action for action in panel.list_columns_menu.actions() if action.text() == "Row details…")
     for _ in range(2):
-        menu_action(panel.more_button, action)
+        menu_action(panel.table_options_button, action)
         assert panel.details_dialog.isVisible()
         table = panel.metadata_table
         values = {table.item(row, 0).text(): table.item(row, 1).text() for row in range(table.rowCount())}
@@ -588,9 +592,8 @@ def check_config_dialogs(panel, app, output):
 def exercise(panel, annotation, app, window, path, long_name, output):
     from PyQt5.QtTest import QTest
     assert panel.main_tabs.currentIndex() == 1 and not panel.load_btn.isEnabled()
-    assert panel.directory_mode_button.isChecked() and not panel.csv_group.isVisible()
+    assert panel.source_type_combo.currentData() == "auto" and not panel.csv_group.isVisible()
     assert panel.grab().save(str(output.with_name(output.stem + "-open.png")))
-    click(panel.csv_mode_button)
     panel.csv_edit.setFocus()
     QTest.keyClicks(panel.csv_edit, str(path))
     click(panel.csv_load_btn)
@@ -609,6 +612,8 @@ def exercise(panel, annotation, app, window, path, long_name, output):
     check_click_save_dropdown(panel, annotation, app)
     check_multiple_label_shortcuts(panel, annotation, app)
     click(panel.import_button)
+    panel.source_options_section.toggle.setChecked(True)
+    app.processEvents()
     click(panel.mapping_section.toggle)
     panel.main_tabs.currentWidget().ensureWidgetVisible(panel.mapping_edit_btn)
     visible(panel.mapping_edit_btn)
@@ -653,6 +658,7 @@ def run(output):
         from pymolplugins.annotation.persistence import flush_writes
         annotation.STATE = annotation.AnnotatorState()
         annotation.STATE.auto_advance = True
+        annotation.STATE.save_on_label_click = False
         annotation.STATE.annotation_fields = [
             {"name": "quality", "type": "single", "required": True, "values": ["Good", "Bad"]},
             {"name": "reason", "type": "single", "required": True, "values": ["Interface", "Fold"]},
@@ -677,7 +683,7 @@ def run(output):
             app.processEvents()
             assert panel.save_on_label_click_cb.isChecked()
             assert panel.auto_advance_cb.isChecked() and panel.skip_annotated_cb.isChecked()
-            assert panel.show_source_row_action.isChecked() and not panel.dataset_table.isColumnHidden(0)
+            assert panel.show_source_row_action.isChecked() and panel.dataset_table.verticalHeader().isVisible()
             assert panel.show_file_status_action.isChecked() and not panel.dataset_table.isColumnHidden(1)
             assert annotation.STATE.row_annotation_store.snapshot() == before and annotation.STATE.index == index
             result["click_save_preferences_history_dataset_reopen"] = "passed"

@@ -58,7 +58,7 @@ def _reserve_viewport(main_window):
         del main_window._pymolplugins_viewport_minimum
 
 
-def _default_mode(main_window, area):
+def _default_mode(main_window, area, minimum_dock_width=_MINIMUM_DOCK_WIDTH):
     if sys.platform != "darwin":
         return "docked"
     # A workspace can share an existing dock's tab without using more viewport width.
@@ -68,7 +68,7 @@ def _default_mode(main_window, area):
             return "docked"
     viewport = main_window.centralWidget()
     if viewport is not None:
-        width = _MINIMUM_DOCK_WIDTH + max(_MINIMUM_VIEWPORT_WIDTH, viewport.minimumWidth())
+        width = minimum_dock_width + max(_MINIMUM_VIEWPORT_WIDTH, viewport.minimumWidth())
         if viewport.width() < width:
             return "floating"
     return "docked"
@@ -135,9 +135,10 @@ class PanelWindow(QtWidgets.QDockWidget):
         if area not in (int(QtCore.Qt.LeftDockWidgetArea), int(QtCore.Qt.RightDockWidgetArea)):
             raise ValueError("Invalid workspace dock area: %r" % area)
         self._dock_area = QtCore.Qt.DockWidgetArea(area)
+        self._minimum_dock_width = getattr(content, "minimum_dock_width", _MINIMUM_DOCK_WIDTH)
         selected_mode = mode if mode is not None else self.settings.value("mode")
         if selected_mode is None:
-            selected_mode = _default_mode(main_window, self._dock_area)
+            selected_mode = _default_mode(main_window, self._dock_area, self._minimum_dock_width)
         if selected_mode not in _MODES:
             raise ValueError("Invalid workspace mode: %r" % selected_mode)
         self._dock_width = int(self.settings.value("dock_width", content.minimumWidth()))
@@ -180,7 +181,7 @@ class PanelWindow(QtWidgets.QDockWidget):
             size = self._floating_minimum
         else:
             dock_limit = max(1, self.main_window.width() - _MINIMUM_VIEWPORT_WIDTH)
-            size = QtCore.QSize(min(_MINIMUM_DOCK_WIDTH, dock_limit), 440)
+            size = QtCore.QSize(min(self._minimum_dock_width, dock_limit), 440)
         self.content.setMinimumSize(size)
         _reserve_viewport(self.main_window)
 
@@ -218,7 +219,7 @@ class PanelWindow(QtWidgets.QDockWidget):
 
     def _fit_dock(self, force=False):
         limit = self._dock_width_limit()
-        minimum = min(_MINIMUM_DOCK_WIDTH, limit)
+        minimum = min(self._minimum_dock_width, limit)
         preferred = min(max(self._floating_minimum.width(), _DEFAULT_DOCK_WIDTH), limit)
         current = self.width() if self.isVisible() and self.width() > 0 else self._dock_width
         if not force and minimum <= current <= limit:

@@ -6,13 +6,12 @@ import sys
 from pymol.Qt import QtCore, QtWidgets
 
 from .qt_widgets import ColumnPicker, qt_enum
-from .panel_style import ElidedLabel
+from .panel_style import ElidedLabel, shortcut_keycap
 from .review_config import decode_value, encode_value, validate_fields, validate_score_config
 
 
 _SAVE_CLICK = "Command+click" if sys.platform == "darwin" else "Ctrl+click"
 _SHORTCUT_MODIFIER = "Option" if sys.platform == "darwin" else "Alt"
-_RELATIVE_SCORE_STYLE = "" if sys.platform == "darwin" else "color: #46515c;"
 
 
 class ChoicePicker(ColumnPicker):
@@ -71,9 +70,18 @@ class ChoicePicker(ColumnPicker):
 class _AnnotationScrollArea(QtWidgets.QScrollArea):
     """Grow with the fields, leaving surplus space below the save controls."""
 
+    def __init__(self, primary_editor):
+        super().__init__()
+        self.primary_editor = primary_editor
+
     def sizeHint(self):
         hint = super().sizeHint()
         hint.setHeight(self.widget().sizeHint().height() + 2 * self.frameWidth())
+        return hint
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setHeight(max(42, self.primary_editor.minimumSizeHint().height() + 2 * self.frameWidth()))
         return hint
 
     def eventFilter(self, watched, event):
@@ -136,17 +144,17 @@ class AnnotationForm(QtWidgets.QWidget):
         self.optional_content.hide()
         form.addWidget(self.optional_content)
         form.addStretch()
-        scroll = self.scroll = _AnnotationScrollArea()
+        scroll = self.scroll = _AnnotationScrollArea(self.editors[self.fields[0]["name"]])
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setWidget(content)
-        scroll.setMinimumHeight(42)
         scroll.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Maximum)
         layout.addWidget(scroll)
         row = QtWidgets.QHBoxLayout()
+        row.setSpacing(4)
         self.save_button = QtWidgets.QPushButton("Save and next")
         self.save_button.setProperty("role", "primary")
-        self.save_button.setMinimumWidth(170)
+        self.save_button.setMinimumWidth(132)
         self.save_button.setAutoDefault(False)
         self.save_button.clicked.connect(self.saveRequested)
         self.options_button = QtWidgets.QToolButton(self)
@@ -157,6 +165,8 @@ class AnnotationForm(QtWidgets.QWidget):
         self.options_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         self.hint_label = ElidedLabel()
         self.hint_label.setProperty("role", "muted")
+        self.hint_label.ensurePolished()
+        self.hint_label.setMinimumWidth(self.hint_label.fontMetrics().horizontalAdvance("Not saved"))
         self.score_button = QtWidgets.QPushButton("Scores…")
         self.score_button.setAutoDefault(False)
         self.score_button.setProperty("role", "compact")
@@ -188,18 +198,22 @@ class AnnotationForm(QtWidgets.QWidget):
             editor.set_columns(field["values"])
             editor.selectionChanged.connect(lambda value, key=name: self._change(key, value))
             editor.advanceRequested.connect(self.advanceRequested)
-        elif primary and len(field["values"]) <= 4 and max(map(len, field["values"])) <= 24:
+        elif primary and len(field["values"]) <= 6 and max(map(len, field["values"])) <= 24:
             editor = QtWidgets.QWidget()
             row = QtWidgets.QGridLayout(editor)
             row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            columns = 3 if len(field["values"]) > 4 and max(map(len, field["values"])) <= 12 else 2
             for index, value in enumerate(field["values"], 1):
                 button = QtWidgets.QPushButton(value)
                 button.setProperty("role", "choice")
                 button.setToolTip(f"{_SHORTCUT_MODIFIER}+{index}: save {value}. {_SAVE_CLICK}: save and next.")
+                button.setIcon(shortcut_keycap(index))
+                button.setIconSize(QtCore.QSize(16, 16))
                 button.setAutoDefault(False)
                 button.setCheckable(True)
                 button.clicked.connect(lambda checked=False, value=value: self.primaryChosen.emit(value))
-                row.addWidget(button, (index - 1) // 2, (index - 1) % 2)
+                row.addWidget(button, (index - 1) // columns, (index - 1) % columns)
                 self.primary_buttons.append(button)
         else:
             editor = QtWidgets.QComboBox()
@@ -299,7 +313,7 @@ class AnnotationFieldsDialog(QtWidgets.QDialog):
         self.table.horizontalHeaderItem(3).setToolTip("Separate choices with semicolons.")
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setDefaultSectionSize(36)
-        for column, width in enumerate((170, 175, 100, 180)):
+        for column, width in enumerate((170, 202, 100, 180)):
             self.table.setColumnWidth(column, width)
         layout.addWidget(self.table)
         for field in fields:
@@ -367,7 +381,7 @@ class ScoreGuidanceDialog(QtWidgets.QDialog):
         self.table.setHorizontalHeaderLabels(["Show", "Column", "Better direction", "Good threshold", "Bad threshold", "CSV pass column"])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setDefaultSectionSize(36)
-        for column, width in enumerate((60, 160, 190, 140, 140, 160)):
+        for column, width in enumerate((60, 160, 222, 140, 140, 160)):
             self.table.setColumnWidth(column, width)
         for row, name in enumerate(columns):
             rule = config["rules"].get(name, {})
@@ -416,8 +430,6 @@ class ScoreGuidanceDialog(QtWidgets.QDialog):
 
 class ScoreFooter(QtWidgets.QWidget):
     configureRequested = QtCore.Signal()
-    COLORS = {"good": ("#dcefdc", "#195724"), "bad": ("#fbe1de", "#8d2424"),
-              "middle": ("#fff0ce", "#71520b"), "neutral": ("#eceff2", "#46515c")}
 
     def __init__(self, parent=None, column_picker=None):
         super().__init__(parent)
@@ -494,8 +506,10 @@ class ScoreFooter(QtWidgets.QWidget):
                 box.setContentsMargins(2, 3, 12, 3)
                 labels = [ElidedLabel() for _ in range(4)]
                 labels[0].setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
-                labels[1].setStyleSheet("font-size: 13pt; font-weight: 600;")
                 labels[0].setProperty("role", "muted")
+                labels[1].setProperty("role", "scoreValue")
+                labels[2].setProperty("role", "scoreBadge")
+                labels[3].setProperty("role", "scoreRelative")
                 for label in labels:
                     label.setTextFormat(qt_enum("TextFormat", "PlainText"))
                     box.addWidget(label)
@@ -515,12 +529,13 @@ class ScoreFooter(QtWidgets.QWidget):
             for label, text in zip(labels, (card["column"], card["value"], card["absolute"], card["relative"].split(" · ")[0])):
                 if label.text() != text:
                     label.setText(text)
-            for label, key in ((labels[2], "absolute_tone"), (labels[3], "relative_tone")):
-                background, foreground = self.COLORS[card[key]]
-                style = (f"color: {foreground}; background: {background}; padding: 2px 4px; border-radius: 3px;"
-                         if label is labels[2] else _RELATIVE_SCORE_STYLE)
-                if label.styleSheet() != style:
-                    label.setStyleSheet(style)
+            badge = labels[2]
+            tone = card["absolute_tone"]
+            if badge.property("tone") != tone:
+                badge.setProperty("tone", tone)
+                badge.style().unpolish(badge)
+                badge.style().polish(badge)
+                badge.update()
             labels[2].setVisible(card["absolute"] != "No absolute rule")
             direction = card["direction"]
             frame.setToolTip("<qt>" + html.escape(f"{card['column']} = {card['raw']}\n{card['absolute']}\n{card['relative']}\nDirection: {direction}").replace("\n", "<br>") + "</qt>")
