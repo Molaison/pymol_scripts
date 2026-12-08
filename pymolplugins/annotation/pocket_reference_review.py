@@ -16,7 +16,7 @@ from .pocket_candidate_overlay import draw_pocket_interactions, load_fragment
 from .pocket_details import _contact_tip, _endpoint, _table
 from .pocket_variants import LIGAND, PROTEIN, aligned_fragment, bonds_by_site, residues
 from .provenance import source_version_token
-from .reference_track import ligand_anchor_pairs, ligand_atom_coordinates, molecule_identity
+from .reference_track import ligand_anchor_pairs, ligand_atom_coordinates, molecule_identity, reference_track_configs
 
 
 @dataclass(frozen=True)
@@ -150,9 +150,10 @@ class PocketReferenceReview:
         return self.state.csv_path, id(self.state.row_annotation_store)
 
     def start(self):
-        config = dict(self.state.reference_track)
-        if not self.state.current_object or not config:
-            raise ValueError("Configure Reference… and open a ligand-bearing CSV row.")
+        configs = reference_track_configs(self.state.reference_track)
+        if not self.state.current_object or not configs:
+            raise ValueError("Configure References… and open a ligand-bearing CSV row.")
+        config = dict(configs[0])
         self.label, resolve = self.panel._reference_source(config)
         self.config = config
         self.resolve = resolve
@@ -160,8 +161,8 @@ class PocketReferenceReview:
         self.dataset = self.dataset_key()
         self.panel._view_jobs.cancel()
         self.panel.quick_view_status.setText("")
-        self.panel.reference_track_status.setText("")
-        self.panel._reference_track.suspend(cmd)
+        self.panel._suspend_reference_tracks()
+        self.panel._restore_fixed_reference_views()
         self.job = self.pocket.owner._get_bg_executor().submit(resolve)
         self.bar.pocket_counts.setText("Interactions…")
         self.bar.pocket_counts.setToolTip("Inspect contact changes for the current row")
@@ -339,7 +340,7 @@ class PocketReferenceReview:
         owned = {self.reference, *self.objects, *self.focus, *self.focus_detail}
         visible = set(cmd.get_names("objects", enabled_only=1)) - owned
         self.managed.update(self.state.managed_objects)
-        self.managed.add(self.panel._reference_track.name)
+        self.managed.update(track.name for track in self.panel._reference_tracks.values() if track.name)
         for owner in self.state.managed_objects:
             self.managed.update(self.panel._reference_products(owner))
         self.hidden.update(visible)

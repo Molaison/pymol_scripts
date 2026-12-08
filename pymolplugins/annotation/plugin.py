@@ -20,7 +20,7 @@ import weakref
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
-from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 import traceback
 import sys
 from pymolplugins.annotation.filtering import compile_filter, compile_view
@@ -28,6 +28,10 @@ from pymolplugins.annotation.header_filters import normalize_filter_query, read_
 from pymolplugins.annotation.persistence import pending_errors, submit_write
 from pymolplugins.annotation.sources.csv_source import CsvReadCancelled, CsvSourceError, read_csv_header
 from pymolplugins.annotation.review_config import default_fields, decode_value, field_key, missing_required, validate_fields, validate_score_config
+from pymolplugins.annotation.reference_track import (
+    FixedReferenceAppearance, ReferenceTrack, ReferenceView,
+    reference_color, reference_track_configs, style_reference_overlay, validate_reference_tracks,
+)
 from pymolplugins.annotation.review_steps import ReviewObjects, effective_steps, validate_steps
 from pymolplugins.annotation.scene_groups import CandidateBundles, ancestors, candidates as scene_candidates, delete_owned, group_parents, write_manifest
 from pymolplugins.annotation.review_actions import save_annotations, undo_annotations
@@ -482,7 +486,7 @@ class AnnotatorState:
     id_column: str = ""
     label_column: str = ""
     reference_column: str = ""
-    reference_track: Dict[str, str] = field(default_factory=dict)
+    reference_track: Union[Dict[str, str], List[Dict[str, str]]] = field(default_factory=dict)
     steps: list = field(default_factory=list)
     step_assets: dict = field(default_factory=dict)
     step_materialized: dict = field(default_factory=dict)
@@ -630,7 +634,7 @@ _REVIEW_SPIN_PREFERENCES = {
 }
 _REVIEW_PREFERENCES_PREFIX = "structure_annotator/preferences/"
 _REVIEW_VIEW_PREFERENCE_DEFAULTS = {
-    "score_distributions": True, "antibody_cdrs": False, "reference_follows_view": False,
+    "score_distributions": True, "antibody_cdrs": False, "reference_follows_view": True,
 }
 _PERSISTED_SOURCE_STRING_FIELDS = (
     "source_mode",
@@ -984,7 +988,7 @@ def _persisted_config() -> Dict[str, object]:
     config["score_guidance"] = copy.deepcopy(STATE.score_guidance)
     config["filter_presets"] = copy.deepcopy(STATE.filter_presets)
     config["steps"] = copy.deepcopy(STATE.steps)
-    config["reference_track"] = dict(STATE.reference_track)
+    config["reference_track"] = copy.deepcopy(STATE.reference_track)
     config.update({name: bool(getattr(STATE, name)) for name in _PERSISTED_BOOL_FIELDS})
     config.update({name: int(getattr(STATE, name)) for name in _PERSISTED_INT_BOUNDS})
     config["bucket_cmds"] = {
@@ -1003,8 +1007,7 @@ def _validate_persisted_config(raw: object) -> Dict[str, object]:
         if "steps" in raw:
             config["steps"] = validate_steps(raw["steps"], raw.get("step_cmd", ""))
         if "reference_track" in raw:
-            from .reference_track import validate_reference_track
-            config["reference_track"] = validate_reference_track(raw["reference_track"])
+            config["reference_track"] = validate_reference_tracks(raw["reference_track"])
         if "annotation_fields" in raw:
             config["annotation_fields"] = validate_fields(raw["annotation_fields"])
         if "score_guidance" in raw:
@@ -2851,6 +2854,13 @@ def _process_preload_tick() -> None:
             _panel._show_error(f"Could not prepare structure: {e}")
     if _preload_queue:
         _schedule_preload_tick()
+
+
+def _fixed_reference_steps():
+    return [
+        item for item in _configured_steps()
+        if item.get("type") == "object" and item.get("fixed", False)
+    ]
 
 
 def _load_current_structure(*, trust_materialized: bool = False) -> str:
@@ -6203,9 +6213,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._connect_review_preferences()
         from .comparison import ReviewComparison
         self.comparison = ReviewComparison(self, sys.modules[__name__])
-        from .reference_track import ReferenceTrack
         from .view_jobs import ViewJobs
-        self._reference_track = ReferenceTrack()
+        self._reference_tracks = {}
+        self._reference_results = {}
+        self._fixed_reference_appearances = {}
         self._view_jobs = ViewJobs(self, self._view_is_current, self._prepare_candidate_view, self._draw_candidate_view)
         from .review_controller import ReviewController
         self.review = ReviewController(self, sys.modules[__name__])
@@ -6238,7 +6249,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if getattr(self, "_cluster_dialog", None) is not None:
             self._cluster_dialog.dispose()
         self._view_jobs.close()
-        self._reference_track.clear(cmd)
+        for track in self._reference_tracks.values():
+            track.clear(cmd)
+        self._restore_fixed_reference_views()
         self._clear_antibody_view()
         self.comparison.clear()
         _review_objects.clear(cmd)
@@ -8177,9 +8190,14 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _view_identity(self):
         from .reference_track import molecule_identity
+
         owner = STATE.current_object
         names = cmd.get_object_list(f"%{owner}") if owner else ()
         molecules = tuple((name, molecule_identity(cmd, name)) for name in sorted(names))
+        reference_molecules = tuple(
+            (name, molecule_identity(cmd, name))
+            for name, _, _ in self._fixed_reference_objects()
+        )
         return (id(STATE.dataset), STATE.dataset_generation,
                 STATE.current_entry_id(), owner, molecules)
 
@@ -8187,27 +8205,64 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         return (not self._closed and not _batch_owns_scene() and identity == self._view_identity()
                 and STATE.current_object in cmd.get_names("objects"))
 
-    def _edit_reference_track(self):
-        from .reference_track_widgets import ReferenceTrackDialog
+    def _fixed_reference_objects(self):
+        objects = set(cmd.get_names("objects"))
+        references = []
+        for index, step in enumerate(_fixed_reference_steps()):
+            label = step["name"]
+            name = STATE.step_context.get(label)
+            if name in objects:
+                references.append((name, label, reference_color(index)))
+        return references
 
-        config = STATE.reference_track
-        saved = next((entry for entry in STATE.all_entries if entry.id == config.get("value")), None)
-        dialog = ReferenceTrackDialog(self, config, STATE.current_entry(), saved)
-        if dialog.exec_() != QtWidgets.QDialog.Accepted or dialog.config == config:
+    def _restore_fixed_reference_views(self):
+        for name, appearance in self._fixed_reference_appearances.items():
+            appearance.restore(cmd, name)
+        self._fixed_reference_appearances.clear()
+
+    def _edit_reference_track(self):
+        from .reference_track_widgets import ReferenceTracksDialog
+
+        configs = reference_track_configs(STATE.reference_track)
+        dialog = ReferenceTracksDialog(self, configs, STATE.current_entry(), STATE.all_entries)
+        if dialog.exec_() != QtWidgets.QDialog.Accepted or dialog.configs == configs:
             return
-        STATE.reference_track = dialog.config
+        owner = STATE.current_object
+        previous_anchor = next((
+            track.config for track in self._reference_tracks.values()
+            if track.owner == owner and track.config["direction"] == "row_to_reference"
+        ), None)
+        STATE.reference_track = dialog.configs
         _save_current_dataset_state(background=True)
-        self._reference_track.clear(cmd)
-        self.reference_track_status.setText("")
-        if STATE.current_object and config.get("direction") == "row_to_reference":
-            selection = config.get("row_selection") or "all"
-            cmd.center(f"%{STATE.current_object} and ({selection})", state=1, origin=0, animate=0)
         self.comparison.close_pocket()
-        self.pocket_reference_action.setEnabled(bool(dialog.config and STATE.current_object))
-        if not dialog.config or not STATE.current_object:
-            return
-        self._view_jobs.append(self._view_identity(), (STATE.current_object, self._reference_track),
-                               title="Reference track")
+        self.pocket_reference_action.setEnabled(bool(dialog.configs and owner))
+        self._start_candidate_views()
+        if owner and previous_anchor is not None and previous_anchor not in dialog.configs:
+            selection = previous_anchor["row_selection"] or "all"
+            cmd.center(f"%{owner} and ({selection})", state=1, origin=0, animate=0)
+
+    def _suspend_reference_tracks(self):
+        for track in self._reference_tracks.values():
+            track.suspend(cmd)
+        self._reference_results.clear()
+        self.reference_track_status.setText("")
+        self.reference_track_status.setToolTip("")
+
+    def _reference_track_recipes(self, owner):
+        configs = reference_track_configs(STATE.reference_track) if STATE.source_mode == "csv" else []
+        previous = self._reference_tracks
+        tracks = {}
+        for index, config in enumerate(configs, len(_fixed_reference_steps())):
+            key = (STATE.csv_path, tuple(sorted(config.items())))
+            track = previous.pop(key, None) or ReferenceTrack(config)
+            track.color = reference_color(index)
+            tracks[key] = track
+        for track in previous.values():
+            track.clear(cmd)
+        self._reference_tracks = tracks
+        # The reference frame must be established before fitting the other references.
+        ordered = sorted(tracks.values(), key=lambda track: track.config["direction"] != "row_to_reference")
+        return [(owner, track) for track in ordered] if owner else []
 
     def _reference_products(self, owner):
         return _candidate_bundles.products.get(owner, ()) if owner in STATE.managed_objects else ()
@@ -8227,74 +8282,118 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         path = value if os.path.isabs(value) else os.path.join(os.path.dirname(STATE.csv_path), value)
         return os.path.basename(value), lambda: path
 
-    def _prepare_reference_track(self, owner):
-        track, config = self._reference_track, dict(STATE.reference_track)
-        if not config:
-            return owner, track, None, lambda _: None
-        csv_path = STATE.csv_path
-        key = (csv_path, config["source"], config["value"], config["selection"])
+    def _prepare_reference_track(self, owner, track):
+        config = track.config
+        key = (STATE.csv_path, config["source"], config["value"], config["selection"])
         label, resolve = self._reference_source(config)
-        compute = None if track.loaded(cmd, key) else resolve
+        track.label = label
+
+        def load_path():
+            try:
+                return resolve()
+            except Exception as exc:
+                raise ValueError(f"Reference {label} · {exc}") from exc
 
         def draw(path):
-            if config != STATE.reference_track or csv_path != STATE.csv_path or self.comparison.pocket.created or self.comparison.pocket.track.active:
+            if (track not in self._reference_tracks.values() or key[0] != STATE.csv_path
+                    or self.comparison.pocket.created or self.comparison.pocket.track.active):
                 return
-            if path is not None:
-                track.load(cmd, key, path, config["selection"])
-            result = track.apply(cmd, owner, config, self._reference_products(owner))
+            try:
+                if path is not None:
+                    track.load(cmd, key, path, config["selection"])
+                result = track.apply(cmd, owner, config, self._reference_products(owner))
+            except Exception as exc:
+                raise ValueError(f"Reference {label} · {exc}") from exc
             direction = "row → reference" if config["direction"] == "row_to_reference" else "reference → row"
-            self.reference_track_status.setText(f"Reference {label} · {direction} · {result}")
+            self._reference_results[track] = f"Reference {label} · {direction} · {result}"
+            results = list(self._reference_results.values())
+            status = self.reference_track_status
+            status.setText(results[0] if len(results) == 1 else f"{len(results)} references aligned")
+            status.setToolTip("\n".join(results))
             if self._quick_view and self._review_preferences["reference_follows_view"]:
-                self._view_jobs.queue.appendleft((owner, track.view_request))
+                request = ReferenceView(track.name, label, track.color, track)
+                self._view_jobs.queue.appendleft((owner, request))
 
-        return owner, track, compute, draw
+        return owner, track, None if track.loaded(cmd, key) else load_path, draw
+
+    def _fixed_reference_view_recipes(self, owner):
+        enabled = set(cmd.get_names("objects", enabled_only=1))
+        return [
+            (owner, ReferenceView(name, label, color))
+            for name, label, color in self._fixed_reference_objects() if name in enabled
+        ]
 
     def _toggle_reference_view(self, enabled):
-        track = self._reference_track
-        if track.owner is None or track.owner != STATE.current_object:
+        if not enabled:
+            self._restore_fixed_reference_views()
+            for track in self._reference_tracks.values():
+                track.restore_view(cmd)
             return
-        if enabled and self._quick_view:
-            self._view_jobs.append(self._view_identity(), (track.owner, track.view_request), title="Reference view")
-        elif not enabled:
-            track.restore_view(cmd)
+        owner = STATE.current_object
+        if not self._quick_view or not owner:
+            return
+        recipes = self._fixed_reference_view_recipes(owner)
+        recipes.extend(
+            (owner, ReferenceView(track.name, track.label, track.color, track))
+            for track in self._reference_tracks.values() if track.owner == owner
+        )
+        identity = self._view_identity()
+        for recipe in recipes:
+            self._view_jobs.append(identity, recipe, title="Reference view")
 
-    def _prepare_reference_view(self, owner):
+    def _prepare_reference_view(self, owner, request):
+        from .reference_track import molecule_identity
         from .review_view_presets import draw_review_view, prepare_review_command, quick_view_command
 
-        track = self._reference_track
-        if (not self._quick_view or not self._review_preferences["reference_follows_view"]
-                or track.owner != owner or not track.loaded(cmd, track.key)):
-            return owner, track.view_request, None, lambda _: None
-        name, identity = track.name, track.reference_identity
+        name, track = request.name, request.track
         view = self._quick_view
+
+        def is_current():
+            return (view and view == self._quick_view and self._review_preferences["reference_follows_view"]
+                    and owner == STATE.current_object and name in cmd.get_names("objects", enabled_only=1)
+                    and (track is None or (track.owner == owner and track.loaded(cmd, track.key))))
+
+        if not is_current():
+            return owner, request, None, lambda _: None
+        identity = molecule_identity(cmd, name)
         chain = self._mass_chain
         if chain is not None and view == "mass" and chain not in cmd.get_chains(f"%{name} and polymer.protein"):
             chain = None
         try:
-            source, action, compute, draw = prepare_review_command(
+            source, _, compute, draw = prepare_review_command(
                 quick_view_command(view, name, self._interface_radius, chain), cmd
             )
         except ValueError as exc:
-            raise ValueError(f"Reference · {exc}") from exc
+            raise ValueError(f"Reference {request.label} · {exc}") from exc
 
         def show(data):
-            if (self._review_preferences["reference_follows_view"] and track.owner == owner
-                    and track.reference_identity == identity and track.loaded(cmd, track.key)):
-                camera = cmd.get_view()
-                try:
-                    result = draw_review_view(cmd, source, action, draw, data, exclusive=True)
-                    track.style_view_overlay(cmd, view)
-                    return result
-                finally:
-                    cmd.set_view(camera, animate=0)
+            if not is_current() or molecule_identity(cmd, name) != identity:
+                return
+            camera = cmd.get_view()
+            appearances = self._fixed_reference_appearances
+            if track is None:
+                if name in appearances:
+                    return
+                appearances[name] = FixedReferenceAppearance(cmd, request)
+            try:
+                draw_review_view(cmd, source, request, draw, data, exclusive=track is not None)
+                style_reference_overlay(cmd, name, view, request.color, request)
+            except Exception:
+                if track is None:
+                    appearances.pop(name).restore(cmd, name)
+                else:
+                    track.restore_view(cmd)
+                raise
+            finally:
+                cmd.set_view(camera, animate=0)
 
-        return source, track.view_request, compute, show
+        return source, request, compute, show
 
     def _prepare_candidate_view(self, owner, line):
-        if line is self._reference_track:
-            return self._prepare_reference_track(owner)
-        if line is self._reference_track.view_request:
-            return self._prepare_reference_view(owner)
+        if isinstance(line, ReferenceTrack):
+            return self._prepare_reference_track(owner, line)
+        if isinstance(line, ReferenceView):
+            return self._prepare_reference_view(owner, line)
         from .antibody_cdrs import AntibodyRequest, capture_chains, number_chains
         from .bundle_view import BundleMembraneLayer, BundleViewRequest, _draw_bundle_membrane, prepare_bundle_view
         from .review_view_presets import REVIEW_VIEW_COMMANDS, prepare_review_command
@@ -8325,7 +8424,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         from .review_view_presets import draw_review_view
         from pymolplugins.core.pymol_display import display_updates
 
-        if action in (self._reference_track, self._reference_track.view_request):
+        if isinstance(action, (ReferenceTrack, ReferenceView)):
             with display_updates(cmd):
                 draw(data)
             return
@@ -8356,7 +8455,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         def show_cavity(result):
             with display_updates(cmd), _capture_command_products(owner):
                 rendered = draw_review_view(cmd, source, draw_candidate_cavity, draw_cavity, result)
-            self._reference_track.move_products(cmd, owner, self._reference_products(owner))
+            for track in self._reference_tracks.values():
+                track.move_products(cmd, owner, self._reference_products(owner))
             if followup.interface:
                 self.interface_cavity_controls.show_result(rendered)
                 return "", rendered.tooltip
@@ -8371,10 +8471,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if not hasattr(self, "_view_jobs"):
             return
         self._clear_antibody_view()
-        self._reference_track.suspend(cmd)
-        self.reference_track_status.setText("")
-        if not STATE.reference_track or (self._reference_track.key and self._reference_track.key[0] != STATE.csv_path):
-            self._reference_track.clear(cmd)
+        self._suspend_reference_tracks()
+        self._restore_fixed_reference_views()
+        owner = STATE.current_object
+        reference_recipes = self._reference_track_recipes(owner)
         self.comparison.sync()
         if self.comparison.pocket.created or self.comparison.pocket.track.active:
             return
@@ -8388,7 +8488,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     button.setChecked(False)
         self.interface_cavity_controls.reset(self._quick_view == "interface")
         title = QUICK_VIEWS.get(self._quick_view, "")
-        owner = STATE.current_object
         if self._quick_view:
             recipes = [(owner, quick_view_command(self._quick_view, owner, self._interface_radius, self._mass_chain))]
         elif STATE.source_mode == "csv" and bundle is not None and owner:
@@ -8403,9 +8502,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if owner and self._review_preferences["antibody_cdrs"]:
             recipes = [*recipes, self._antibody_recipe(owner)]
             title = title or "Antibody numbering"
-        if owner and STATE.source_mode == "csv" and STATE.reference_track:
-            recipes = [*recipes, (owner, self._reference_track)]
-            title = title or "Reference track"
+        if reference_recipes:
+            recipes = [*recipes, *reference_recipes]
+            title = title or "References"
+        if owner and self._quick_view and self._review_preferences["reference_follows_view"]:
+            recipes = [*recipes, *self._fixed_reference_view_recipes(owner)]
         self._view_jobs.start(self._view_identity(), recipes, title=title,
                               warnings=warnings, exclusive=bool(self._quick_view))
 

@@ -127,6 +127,12 @@ sa_export_csv "D:/review/scores_reviewed.csv"
 
 命令配置可执行 PyMOL 操作，只使用可信配置。编辑后先确认并 **Save commands**；自定义命令的任意副作用不保证通用撤销。Viewing presets 和 AI command drafts 均先生成可编辑草稿，确认插入并 Apply 后才执行；预设依赖实际链和配体组成，不推断科学结论。
 
+**View** 默认包含当前候选和场景中可见的参考。它会给每个参考套用所选预设，并以半透明显示。**Overview** 和 **Interface** 会给参考分配不同颜色；关闭 View 或取消勾选 **Include references in View** 会恢复参考原来的样式。
+
+用 **References…** 添加、编辑或移除参考。来源可以是 PDB 条目、当前 CSV 行或本地结构文件，每项可单独指定选择范围和对齐方式。最多一项可以选择 **Row → reference**。插件先用它确定候选位置，再把其他参考分别对齐到候选。**Reference pocket** 使用列表第一项。
+
+清单中的 `reference_track` 可写成有序数组，每项沿用旧单参考的字段。旧的单对象写法仍可读取。用户修改保存在 `review.override.json`，空数组清空该列表。要从多列加载固定参考，在 `steps` 中为每一列添加独立名称的 `fixed: true` 对象步骤。
+
 蛋白设计与复合物可使用保持相机、界面表面、固定参考叠合及候选 Cα 对齐预设；具体行为和参考选择见 [Step commands 预设](02_agent_review.md#用-step-commands-预设调整显示)。
 
 ## 连接 SSH 数据源

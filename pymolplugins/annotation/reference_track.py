@@ -2,7 +2,9 @@
 
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 import re
 import tempfile
 from urllib.request import urlopen
@@ -19,6 +21,68 @@ _DIRECTIONS = ("row_to_reference", "reference_to_row")
 _SOURCES = ("row", "file", "pdb")
 _MODES = ("auto", "protein", "ligand")
 _VIEW_OVERLAY_TRANSPARENCY = 0.65
+_REFERENCE_COLORS = ("yelloworange", "skyblue", "violet", "teal", "salmon", "slate")
+_VIEW_SETTINGS = ("cartoon_color", "cartoon_transparency", "stick_transparency")
+
+
+def reference_color(index):
+    return _REFERENCE_COLORS[index % len(_REFERENCE_COLORS)]
+
+
+def style_reference_overlay(api, name, view, color, action):
+    """Draw a reference as translucent context over the candidate's view."""
+    from .review_view_presets import review_view_overlays
+
+    ref = _scope(name, "")
+    if view in {"overview", "interface"}:
+        api.set("cartoon_color", color, name)
+        api.color(color, f"{ref} and elem C")
+    for setting in ("cartoon_transparency", "stick_transparency"):
+        api.set(setting, _VIEW_OVERLAY_TRANSPARENCY, name)
+    for overlay in review_view_overlays(api, name, action):
+        if api.get_type(overlay) == "object:cgo":
+            api.set("cgo_transparency", _VIEW_OVERLAY_TRANSPARENCY, overlay)
+        else:
+            api.set("stick_transparency", _VIEW_OVERLAY_TRANSPARENCY, overlay)
+            api.set("transparency", max(_VIEW_OVERLAY_TRANSPARENCY,
+                                        api.get_setting_float("transparency", overlay)), overlay)
+
+
+@dataclass(frozen=True)
+class ReferenceView:
+    name: str
+    label: str
+    color: str
+    track: Optional["ReferenceTrack"] = None
+
+
+class FixedReferenceAppearance:
+    """Remember the atom appearance and object-level overrides changed by View."""
+
+    def __init__(self, api, view):
+        from pymol import setting
+
+        self.view = view
+        name = view.name
+        self.identity = molecule_identity(api, name)
+        self.atoms = {}
+        api.iterate(f"%{name}", "atoms[index] = (color, reps)", space={"atoms": self.atoms})
+        settings = {index: value for index, _, value in (api.get_object_settings(name) or ())}
+        self.settings = {key: settings.get(setting._get_index(key)) for key in _VIEW_SETTINGS}
+
+    def restore(self, api, name):
+        from .review_view_presets import clear_review_view
+
+        clear_review_view(api, name, self.view)
+        if name not in api.get_names("objects") or molecule_identity(api, name) != self.identity:
+            return
+        for key, value in self.settings.items():
+            if value is None:
+                api.unset(key, name, quiet=1)
+            else:
+                api.set(key, value, name)
+        api.alter(f"%{name}", "color, reps = atoms.get(index, (color, reps))", space={"atoms": self.atoms})
+        api.rebuild(f"%{name}")
 
 
 def validate_reference_track(raw):
@@ -48,6 +112,28 @@ def validate_reference_track(raw):
             raise ValueError("Enter a four-character PDB ID")
         fields["value"] = value.upper()
     return fields
+
+
+def reference_track_configs(raw):
+    """Read the original single object and the ordered list in the same field."""
+    if isinstance(raw, dict):
+        return [raw] if raw else []
+    return raw
+
+
+def validate_reference_tracks(raw):
+    if isinstance(raw, dict):
+        return validate_reference_track(raw)
+    if not isinstance(raw, list):
+        raise ValueError("reference_track must be a JSON object or an array of references")
+    configs = [validate_reference_track(item) for item in raw]
+    if any(not config for config in configs):
+        raise ValueError("Each reference in the list must have a source")
+    if len({tuple(config.items()) for config in configs}) != len(configs):
+        raise ValueError("The reference list contains a duplicate")
+    if sum(config["direction"] == "row_to_reference" for config in configs) > 1:
+        raise ValueError("Only one reference can use Row → reference")
+    return configs
 
 
 def parse_pdb_reference(text):
@@ -116,7 +202,7 @@ def preserve_alignment_selections(api):
     try:
         for name in ("_align1", "_align2"):
             if name in selections:
-                backup = api.get_unused_name("sa_reference_selection")
+                backup = f"sa_reference_selection_{uuid4().hex}"
                 saved[name] = backup
                 api.select(backup, f"%{name}", enable=0, quiet=1)
         yield
@@ -130,7 +216,7 @@ def preserve_alignment_selections(api):
 
 
 def _protein_pairs(api, row, reference, owner, ref_name):
-    alignment = api.get_unused_name("sa_reference_alignment")
+    alignment = f"sa_reference_alignment_{uuid4().hex}"
     try:
         with preserve_alignment_selections(api):
             api.align(row, reference, cycles=0, object=alignment, mobile_state=1,
@@ -164,16 +250,52 @@ def molecule_identity(api, name, *, create=True):
     return token
 
 
-class ReferenceTrack:
-    """Own the display-only reference and reversible object transforms."""
+class ReversibleAlignment:
+    """Track the transforms applied to one candidate and its scene products."""
 
     def __init__(self):
-        self.name = self.key = self.owner = self.delta = None
+        self.owner = self.delta = None
         self.moved = {}
         self.identities = {}
+
+    def restore_transform(self, api):
+        objects = set(api.get_names("objects"))
+        for name, (baseline, applied) in self.moved.items():
+            if (name in objects and _ttt(api, name) == applied
+                    and (name not in self.identities or molecule_identity(api, name) == self.identities[name])):
+                api.set_object_ttt(name, baseline or homogeneous_to_ttt(ttt_to_homogeneous(None)), quiet=1)
+        self.moved.clear()
+        self.identities.clear()
+        self.owner = self.delta = None
+
+    def move_products(self, api, owner, products):
+        if owner != self.owner or self.delta is None:
+            return
+        for name in set(api.get_names("objects")) & set(products):
+            if api.get_type(name) == "object:group":
+                continue
+            baseline = _ttt(api, name)
+            identity = molecule_identity(api, name) if api.get_type(name) == "object:molecule" else None
+            if name in self.moved and self.identities.get(name) == identity:
+                continue
+            matrix = mat4_multiply(self.delta, ttt_to_homogeneous(baseline))
+            api.set_object_ttt(name, homogeneous_to_ttt(matrix), quiet=1)
+            self.moved[name] = (baseline, _ttt(api, name))
+            if identity is not None:
+                self.identities[name] = identity
+
+
+class ReferenceTrack(ReversibleAlignment):
+    """Own the display-only reference and reversible object transforms."""
+
+    def __init__(self, config=None, color=_REFERENCE_COLORS[0]):
+        super().__init__()
+        self.config = config
+        self.color = color
+        self.label = ""
+        self.name = self.key = None
         self.reference_identity = None
         self.protein = False
-        self.view_request = object()
 
     def loaded(self, api, key):
         return (self.key == key and self.name in api.get_names("objects")
@@ -184,15 +306,8 @@ class ReferenceTrack:
             from .review_view_presets import clear_review_view
 
             clear_review_view(api, self.name)
-        objects = set(api.get_names("objects"))
-        for name, (baseline, applied) in self.moved.items():
-            if (name in objects and _ttt(api, name) == applied
-                    and (name not in self.identities or molecule_identity(api, name) == self.identities[name])):
-                api.set_object_ttt(name, baseline or homogeneous_to_ttt(ttt_to_homogeneous(None)), quiet=1)
-        self.moved.clear()
-        self.identities.clear()
-        self.owner = self.delta = None
-        if self.name in objects and molecule_identity(api, self.name) == self.reference_identity:
+        self.restore_transform(api)
+        if self.name and self.loaded(api, self.key):
             api.disable(self.name)
 
     def clear(self, api):
@@ -205,8 +320,9 @@ class ReferenceTrack:
 
     def load(self, api, key, path, selection):
         self.clear(api)
-        source = api.get_unused_name("sa_reference_source")
-        name = api.get_unused_name("sa_reference_track")
+        suffix = uuid4().hex
+        source = f"sa_reference_source_{suffix}"
+        name = f"sa_reference_track_{suffix}"
         try:
             api.load(windows_long_path(path), source, quiet=1, zoom=0)
             scope = _scope(source, selection)
@@ -263,45 +379,11 @@ class ReferenceTrack:
             return
         clear_review_view(api, self.name)
         ref = _scope(self.name, "")
-        for setting in ("cartoon_color", "cartoon_transparency", "stick_transparency"):
-            api.unset(setting, self.name, quiet=1)
+        for key in _VIEW_SETTINGS:
+            api.unset(key, self.name, quiet=1)
         api.hide("everything", ref)
         api.show("cartoon" if self.protein else "sticks", ref + (" and polymer.protein" if self.protein else ""))
-        api.color("yelloworange", ref if self.protein else ref + " and elem C")
+        api.color(self.color, ref if self.protein else ref + " and elem C")
         if not self.protein:
-            api.set("stick_radius", 0.16, ref)
-            api.set("stick_transparency", 0.25, ref)
-
-    def style_view_overlay(self, api, view):
-        """Draw the reference as context over the candidate's full-strength view."""
-        from .review_view_presets import review_view_overlays
-
-        ref = _scope(self.name, "")
-        if view in {"overview", "interface"}:
-            api.set("cartoon_color", "yelloworange", self.name)
-            api.color("yelloworange", f"{ref} and elem C")
-        for setting in ("cartoon_transparency", "stick_transparency"):
-            api.set(setting, _VIEW_OVERLAY_TRANSPARENCY, self.name)
-        for overlay in review_view_overlays(api, self.name):
-            if api.get_type(overlay) == "object:cgo":
-                api.set("cgo_transparency", _VIEW_OVERLAY_TRANSPARENCY, overlay)
-            else:
-                api.set("stick_transparency", _VIEW_OVERLAY_TRANSPARENCY, overlay)
-                api.set("transparency", max(_VIEW_OVERLAY_TRANSPARENCY,
-                                            api.get_setting_float("transparency", overlay)), overlay)
-
-    def move_products(self, api, owner, products):
-        if owner != self.owner or self.delta is None:
-            return
-        for name in set(api.get_names("objects")) & set(products):
-            if api.get_type(name) == "object:group":
-                continue
-            baseline = _ttt(api, name)
-            identity = molecule_identity(api, name) if api.get_type(name) == "object:molecule" else None
-            if name in self.moved and self.identities.get(name) == identity:
-                continue
-            matrix = mat4_multiply(self.delta, ttt_to_homogeneous(baseline))
-            api.set_object_ttt(name, homogeneous_to_ttt(matrix), quiet=1)
-            self.moved[name] = (baseline, _ttt(api, name))
-            if identity is not None:
-                self.identities[name] = identity
+            api.set("stick_radius", 0.16, self.name)
+            api.set("stick_transparency", 0.25, self.name)

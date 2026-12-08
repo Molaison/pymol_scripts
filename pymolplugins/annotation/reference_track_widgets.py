@@ -1,14 +1,16 @@
 """Reference track controls for the CSV Review toolbar."""
 
+from ntpath import basename
+
 from pymol.Qt import QtWidgets
 
-from .reference_track import parse_pdb_reference, validate_reference_track
+from .reference_track import parse_pdb_reference, validate_reference_track, validate_reference_tracks
 
 
 class ReferenceTrackDialog(QtWidgets.QDialog):
     def __init__(self, parent, config, current, saved):
         super().__init__(parent)
-        self.setWindowTitle("Reference track")
+        self.setWindowTitle("Edit reference" if config else "Add reference")
         self.resize(510, 0)
         self.config = config
         self.source = self._choice((
@@ -18,6 +20,8 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
         for entry in (current, saved):
             if entry is not None and self.row.findData(entry.id) < 0:
                 self.row.addItem(entry.display_name, entry.id)
+        if config.get("source") == "row" and self.row.findData(config["value"]) < 0:
+            self.row.addItem(config["value"], config["value"])
         self.row.setCurrentIndex(max(0, self.row.findData(config.get("value"))))
         self.pdb = QtWidgets.QLineEdit(placeholderText="6FZN and resn 9UY")
         self.file = QtWidgets.QLineEdit()
@@ -38,7 +42,7 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
         ), config.get("mode", "auto"))
         self.direction = self._choice((
             ("Row → reference", "row_to_reference"), ("Reference → row", "reference_to_row"),
-        ), config.get("direction", "row_to_reference"))
+        ), config.get("direction", "reference_to_row"))
         file_row = QtWidgets.QWidget()
         file_layout = QtWidgets.QHBoxLayout(file_row)
         file_layout.setContentsMargins(0, 0, 0, 0)
@@ -55,9 +59,6 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
         self.source_widgets = {"pdb": self.pdb, "row": self.row, "file": file_row}
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Apply")
-        clear = buttons.addButton("Clear reference", QtWidgets.QDialogButtonBox.ResetRole)
-        clear.setEnabled(bool(config))
-        clear.clicked.connect(self._clear)
         buttons.accepted.connect(self._apply)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
@@ -110,6 +111,83 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
             return
         self.accept()
 
-    def _clear(self):
-        self.config = {}
-        self.accept()
+class ReferenceTracksDialog(QtWidgets.QDialog):
+    def __init__(self, parent, configs, current, entries):
+        super().__init__(parent)
+        self.setWindowTitle("References")
+        self.resize(520, 280)
+        self.configs = list(configs)
+        self.current = current
+        self.rows = {entry.id: entry for entry in entries}
+        layout = QtWidgets.QVBoxLayout(self)
+        self.references = QtWidgets.QListWidget()
+        self.references.setAccessibleName("Reference structures")
+        self.references.itemDoubleClicked.connect(self._edit)
+        layout.addWidget(self.references)
+
+        actions = QtWidgets.QHBoxLayout()
+        add = QtWidgets.QPushButton("Add…")
+        self.edit = QtWidgets.QPushButton("Edit…")
+        self.remove = QtWidgets.QPushButton("Remove")
+        for button, action in ((add, self._add), (self.edit, self._edit), (self.remove, self._remove)):
+            button.clicked.connect(action)
+            actions.addWidget(button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Apply")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.references.currentRowChanged.connect(self._sync_buttons)
+        self._refresh(0)
+
+    def _sync_buttons(self):
+        selected = self.references.currentRow() >= 0
+        self.edit.setEnabled(selected)
+        self.remove.setEnabled(selected)
+
+    def _refresh(self, selected):
+        self.references.clear()
+        for config in self.configs:
+            source, value = config["source"], config["value"]
+            entry = self.rows.get(value) if source == "row" else None
+            label = entry.display_name if entry is not None else basename(value) if source == "file" else value
+            if config["selection"]:
+                label += " · " + config["selection"]
+            if config["direction"] == "row_to_reference":
+                label += " · Row → reference"
+            item = QtWidgets.QListWidgetItem(label)
+            item.setToolTip(value)
+            self.references.addItem(item)
+        self.references.setCurrentRow(min(selected, len(self.configs) - 1))
+        self._sync_buttons()
+
+    def _change(self, index):
+        draft = self.configs.copy()
+        config = draft[index] if index < len(draft) else {}
+        saved = self.rows.get(config["value"]) if config.get("source") == "row" else None
+        dialog = ReferenceTrackDialog(self, config, self.current, saved)
+        while dialog.exec_() == QtWidgets.QDialog.Accepted:
+            draft[index:index + 1] = [dialog.config]
+            try:
+                self.configs = validate_reference_tracks(draft)
+            except ValueError as error:
+                QtWidgets.QMessageBox.warning(self, "References", str(error))
+            else:
+                self._refresh(index)
+                return
+
+    def _add(self):
+        self._change(len(self.configs))
+
+    def _edit(self):
+        row = self.references.currentRow()
+        if row >= 0:
+            self._change(row)
+
+    def _remove(self):
+        row = self.references.currentRow()
+        if row >= 0:
+            del self.configs[row]
+            self._refresh(row)

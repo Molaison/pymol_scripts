@@ -13,7 +13,7 @@ from pymolplugins.core.windows_paths import windows_long_path
 from .command_templates import validate_commands
 from .filtering import validate_filter_presets
 from .review_steps import effective_steps, validate_steps
-from .reference_track import validate_reference_track
+from .reference_track import validate_reference_tracks
 from pymolplugins.remote.ssh import SshClient, is_ssh_path, parse_ssh_path, ssh_source_root
 
 
@@ -191,7 +191,7 @@ def validate_review_config(raw, *, validate_order=True):
     if "filter_presets" in raw:
         result["filter_presets"] = validate_filter_presets(raw["filter_presets"])
     if "reference_track" in raw:
-        result["reference_track"] = validate_reference_track(raw["reference_track"])
+        result["reference_track"] = validate_reference_tracks(raw["reference_track"])
     return result
 
 

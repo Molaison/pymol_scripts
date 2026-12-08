@@ -220,15 +220,16 @@ def prepare_review_command(line, api):
     return source, action, None, lambda _: action(api, source, *args)
 
 
-def review_view_overlays(api, source):
-    return set().union(*(names for (obj, _), names in _OVERLAYS.get(api, {}).items() if obj == source))
+def review_view_overlays(api, source, action=None):
+    return set().union(*(names for (obj, recipe), names in _OVERLAYS.get(api, {}).items()
+                         if obj == source and (action is None or recipe is action)))
 
 
-def clear_review_view(api, source):
-    """Remove only the view overlays belonging to the given molecule."""
+def clear_review_view(api, source, action=None):
+    """Remove the selected view overlays belonging to the given molecule."""
     overlays = _OVERLAYS.get(api, {})
     for key in tuple(overlays):
-        if key[0] == source:
+        if key[0] == source and (action is None or key[1] is action):
             for name in overlays.pop(key):
                 api.delete(name)
 

@@ -27,14 +27,15 @@ from unittest.mock import patch
 
 GIT = "C:/Users/ADMIN/scoop/apps/git/2.46.1/cmd/git.exe"
 CHECKS = ("installation", "render", "collections", "csv", "annotation_versions", "batch_draft", "identity",
-          "appearance", "ai_mapping", "batch_review", "lifecycle")
+          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views")
 
 
 def dependencies(name):
     required = {"installation"} if name != "installation" else set()
     if name not in ("installation", "render"):
         required.add("render")
-    if name in ("annotation_versions", "batch_draft", "identity", "appearance", "ai_mapping", "batch_review", "lifecycle"):
+    if name in ("annotation_versions", "batch_draft", "identity", "appearance",
+                "ai_mapping", "batch_review", "lifecycle", "reference_views"):
         required.add("csv")
     if name in ("batch_review", "lifecycle"):
         required.add("batch_draft")
@@ -538,6 +539,145 @@ class Acceptance:
         return {"draft_preserved": ["output", "commands", "save_b", "on_error"],
                 "preload_paused_in_batch": True, "preload_resumed_in_review": True}
 
+    def reference_views(self):
+        import numpy as np
+        from pymolplugins.annotation.persistence import flush_writes
+        from pymolplugins.annotation.reference_track_widgets import ReferenceTrackDialog, ReferenceTracksDialog
+
+        panel, state, cmd = self.panel, self.annotation.STATE, self.cmd
+        fixture = self.inputs / "multiple_references"
+        fixture.mkdir()
+        for source in self.inputs.glob("*.pdb"):
+            shutil.copyfile(source, fixture / source.name)
+        self.table = fixture / "references.csv"
+        with self.table.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["structure_file", "reference", "alternate"])
+            for i in range(3):
+                writer.writerow([f"candidate_{i}.pdb", "reference.pdb", "candidate_1.pdb"])
+        write_json(fixture / "review.json", {
+            "steps": [
+                {"type": "object", "name": "reference", "path_column": "reference", "fixed": True,
+                 "on_load_cmd": "hide everything, {reference}\nshow sticks, {reference} and name CA"},
+                {"type": "object", "name": "alternate", "path_column": "alternate", "fixed": True},
+                {"type": "object", "name": "candidate"},
+            ],
+            "reference_track": {"source": "file", "value": "candidate_2.pdb", "mode": "protein",
+                                "direction": "row_to_reference"},
+        })
+        self.open_csv()
+        assert panel.reference_follows_view_cb.isChecked()
+        assert isinstance(state.reference_track, dict) and len(panel._reference_tracks) == 1
+        assert state.reference_track["direction"] == "row_to_reference"
+        jobs = panel._view_jobs
+
+        def idle():
+            self.wait(lambda: not jobs.timer.isActive() and jobs.job is None and jobs.cavity_job is None)
+
+        def edit_in_dialog(add):
+            errors = []
+
+            def apply(dialog):
+                buttons = dialog.findChild(self.QtWidgets.QDialogButtonBox)
+                self.click(buttons.button(self.QtWidgets.QDialogButtonBox.Ok))
+
+            def operate():
+                dialog = next(w for w in self.app.topLevelWidgets()
+                              if isinstance(w, ReferenceTracksDialog) and w.isVisible())
+                try:
+                    if add:
+                        def supply_file():
+                            item = dialog.findChild(ReferenceTrackDialog)
+                            try:
+                                item.source.setCurrentIndex(item.source.findData("file"))
+                                item.file.setText(str(self.reference))
+                                apply(item)
+                            except Exception as exc:
+                                errors.append(exc)
+                                item.reject()
+                        self.QtCore.QTimer.singleShot(100, supply_file)
+                        self.click(next(b for b in dialog.findChildren(self.QtWidgets.QPushButton)
+                                        if b.text() == "Add…"))
+                        assert dialog.references.count() == 2
+                        self.capture(dialog, "19_references_dialog.png")
+                    else:
+                        assert dialog.references.count() == 2
+                        dialog.references.setCurrentRow(1)
+                        self.click(dialog.remove)
+                    apply(dialog)
+                except Exception as exc:
+                    errors.append(exc)
+                    dialog.reject()
+
+            self.QtCore.QTimer.singleShot(100, operate)
+            self.click(panel.reference_track_button)
+            assert not errors, errors
+            idle()
+
+        edit_in_dialog(add=True)
+        flush_writes()
+        saved = json.loads((fixture / "review.override.json").read_text(encoding="utf-8"))
+        assert len(saved["reference_track"]) == 2
+        self.open_csv()
+        fixed = [name for name, _, _ in panel._fixed_reference_objects()]
+        assert len(fixed) == 2
+        tracks = list(panel._reference_tracks.values())
+        assert len(tracks) == 2 and all(track.owner == state.current_object for track in tracks)
+        for track in tracks:
+            np.testing.assert_allclose(cmd.get_coords(f"%{track.name} and name CA"),
+                                       cmd.get_coords(f"%{state.current_object} and name CA"), atol=.002)
+        assert cmd.count_atoms(f"%{fixed[0]} and rep sticks") == 6
+
+        def choose(widget):
+            popup = panel.review_view_dialog
+            popup.popup(panel.view_open_button.mapToGlobal(panel.view_open_button.rect().bottomLeft()))
+            self.wait(widget.isVisible)
+            point = widget.rect().center()
+            if isinstance(widget, self.QtWidgets.QCheckBox):
+                point.setX(8)
+            self.QTest.mouseClick(widget, self.QtCore.Qt.LeftButton, pos=point)
+            popup.hide()
+            idle()
+
+        choose(panel.quick_view_buttons["overview"])
+        assert panel._quick_view == "overview"
+        shown = [*fixed, *(track.name for track in tracks)]
+        colors = []
+        for name in shown:
+            assert cmd.get_setting_float("cartoon_transparency", name) > .6, (
+                name, panel.reference_follows_view_cb.isChecked(), panel.quick_view_status.text(),
+                panel.reference_track_status.text(), sorted(panel._fixed_reference_appearances),
+                cmd.get_names("objects", enabled_only=1), [(t.name, t.owner) for t in tracks])
+            assert cmd.count_atoms(f"%{name} and rep cartoon") > 0
+            color = []
+            cmd.iterate(f"%{name} and name CA", "color_out.append(color)", space={"color_out": color})
+            assert len(set(color)) == 1
+            colors.append(color[0])
+        assert len(set(colors)) == len(colors)
+        self.capture(self.window, "20_references_overview.png", gl=True)
+        camera = cmd.get_view()
+        coordinates = {name: cmd.get_coords(f"%{name}") for name in shown}
+        choose(panel.reference_follows_view_cb)
+        assert not panel.reference_follows_view_cb.isChecked()
+        np.testing.assert_allclose(cmd.get_view(), camera, atol=1e-5)
+        for name in shown:
+            np.testing.assert_allclose(cmd.get_coords(f"%{name}"), coordinates[name], atol=1e-5)
+            assert cmd.get_setting_float("cartoon_transparency", name) < .01
+        assert cmd.count_atoms(f"%{fixed[0]} and rep sticks") == 6
+        assert cmd.count_atoms(f"%{fixed[0]} and rep cartoon") == 0
+        choose(panel.reference_follows_view_cb)
+        assert all(cmd.get_setting_float("cartoon_transparency", name) > .6 for name in shown)
+        self.click(panel.next_btn)
+        self.wait(lambda: panel._pending_navigation is None)
+        idle()
+        assert all(track.owner == state.current_object for track in tracks)
+        assert all(cmd.get_setting_float("cartoon_transparency", track.name) > .6 for track in tracks)
+        removed = tracks[1].name
+        edit_in_dialog(add=False)
+        assert len(panel._reference_tracks) == 1 and removed not in cmd.get_names("objects")
+        return {"fixed": len(fixed), "tracked": len(tracks), "distinct_colors": len(set(colors)),
+                "restored_camera_and_appearance": True, "reopen_and_navigation": True, "removed": removed}
+
     def reload_current_molecule(self):
         names = self.cmd.get_object_list("%" + self.annotation.STATE.current_object)
         assert names
@@ -553,6 +693,8 @@ class Acceptance:
             "selection": "chain A", "row_selection": "chain A", "direction": "reference_to_row", "mode": "protein"})
         jobs = panel._view_jobs
         jobs.cancel()
+        recipes = panel._reference_track_recipes(state.current_object)
+        _, track = recipes[0]
         identity = panel._view_identity()
         entered, gate = threading.Event(), threading.Event()
         self.gates.append(gate)
@@ -565,18 +707,18 @@ class Acceptance:
                 return resolve()
             return label, compute
         with patch.object(panel, "_reference_source", delayed):
-            jobs.start(identity, [(state.current_object, panel._reference_track)], title="Reference track")
+            jobs.start(identity, recipes, title="Reference track")
             self.wait(entered.is_set)
             future = jobs.job[0]
             name = self.reload_current_molecule()
             assert panel._view_identity() != identity and not panel._view_is_current(identity)
             gate.set()
             self.wait(lambda: future.done() and jobs.job is None)
-            assert panel._reference_track.name is None
-        jobs.start(panel._view_identity(), [(state.current_object, panel._reference_track)], title="Reference track")
+            assert track.name is None
+        jobs.start(panel._view_identity(), recipes, title="Reference track")
         self.wait(lambda: jobs.job is None and not jobs.timer.isActive())
-        assert panel._reference_track.name in self.cmd.get_names("objects"), panel.quick_view_status.text()
-        panel._reference_track.clear(self.cmd)
+        assert track.name in self.cmd.get_names("objects"), panel.quick_view_status.text()
+        track.clear(self.cmd)
         identity = panel._view_identity()
         entered, gate = threading.Event(), threading.Event()
         self.gates.append(gate)
