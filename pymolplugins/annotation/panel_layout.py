@@ -406,6 +406,8 @@ def _review_page(panel):
     panel.reference_follows_view_cb = QtWidgets.QCheckBox("Include references in View", view_popup.content)
     panel.reference_follows_view_cb.setToolTip("Apply the selected preset to each visible reference and display it as a translucent overlay.")
     view_layout.addWidget(panel.reference_follows_view_cb)
+    panel.view_colors_button = _button("Fixed colors…", panel._edit_view_colors, "compact")
+    view_layout.addWidget(panel.view_colors_button)
     view_layout.addWidget(_interface_cavity_controls(panel))
     panel.compare_bar = ComparisonBar(page)
     panel.compare_toggle.toggled.connect(panel.compare_bar.setVisible)

@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 GIT = "C:/Users/ADMIN/scoop/apps/git/2.46.1/cmd/git.exe"
 CHECKS = ("installation", "render", "collections", "csv", "annotation_versions", "batch_draft", "identity",
-          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility")
+          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility", "fixed_colors")
 
 
 def dependencies(name):
@@ -35,7 +35,7 @@ def dependencies(name):
     if name not in ("installation", "render"):
         required.add("render")
     if name in ("annotation_versions", "batch_draft", "identity", "appearance",
-                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility"):
+                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility", "fixed_colors"):
         required.add("csv")
     if name in ("batch_review", "lifecycle"):
         required.add("batch_draft")
@@ -680,6 +680,103 @@ class Acceptance:
         assert marker not in cmd.get_names("objects")
         return {"changes": sorted(expected), "reference_choices": 2, "highlighted_atoms": 4,
                 "followed_current_row": True, "removed_highlight_on_close": True}
+
+    def fixed_colors(self):
+        from pymolplugins.annotation.persistence import flush_writes
+        from pymolplugins.annotation.view_color_widgets import StructureColorsDialog
+
+        panel, state, cmd = self.panel, self.annotation.STATE, self.cmd
+        fixture = self.inputs / "fixed_colors"
+        fixture.mkdir()
+        for path in self.inputs.glob("*.pdb"):
+            shutil.copyfile(path, fixture / path.name)
+        self.table = fixture / "scores.csv"
+        with self.table.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["structure_file", "reference"])
+            for i in range(3):
+                writer.writerow([f"candidate_{i}.pdb", "reference.pdb" if i == 0 else "candidate_2.pdb"])
+        write_json(fixture / "review.json", {
+            "steps": [
+                {"type": "object", "name": "reference", "path_column": "reference", "fixed": True,
+                 "on_load_cmd": "set cartoon_color, violet, {reference}"},
+                {"type": "object", "name": "candidate",
+                 "on_load_cmd": "set cartoon_color, green, {candidate}"},
+            ],
+            "reference_track": [{"source": "file", "value": "reference.pdb", "mode": "protein",
+                                  "direction": "reference_to_row"}],
+        })
+        self.open_csv()
+        jobs = panel._view_jobs
+
+        def idle():
+            self.wait(lambda: not panel._csv_task_id and panel._pending_navigation is None
+                      and not jobs.timer.isActive() and jobs.cavity_job is None)
+
+        def objects():
+            track, = panel._reference_tracks.values()
+            return state.current_object, state.step_context["reference"], track.name
+
+        def colors():
+            return [cmd.get_setting_tuple("cartoon_color", name)[1][0] for name in objects()]
+
+        def choose(widget):
+            popup = panel.review_view_dialog
+            popup.popup(panel.view_open_button.mapToGlobal(panel.view_open_button.rect().bottomLeft()))
+            self.wait(widget.isVisible)
+            point = self.QtCore.QPoint(8, widget.height() // 2) if isinstance(widget, self.QtWidgets.QCheckBox) else widget.rect().center()
+            self.QTest.mouseClick(widget, self.QtCore.Qt.LeftButton, pos=point)
+            popup.hide()
+            idle()
+
+        def set_colors(values, capture=False):
+            errors = []
+
+            def edit():
+                dialog = next(w for w in self.app.topLevelWidgets()
+                              if isinstance(w, StructureColorsDialog) and w.isVisible())
+                try:
+                    assert len(dialog.inputs) == len(values)
+                    for control, value in zip(dialog.inputs.values(), values):
+                        control.setCurrentText(value)
+                    if capture:
+                        self.capture(dialog, "23_fixed_colors.png")
+                    buttons = dialog.findChild(self.QtWidgets.QDialogButtonBox)
+                    self.click(buttons.button(self.QtWidgets.QDialogButtonBox.Ok))
+                    assert not dialog.status.isVisible(), dialog.status.text()
+                except Exception:
+                    errors.append(traceback.format_exc())
+                    dialog.reject()
+
+            self.QtCore.QTimer.singleShot(100, edit)
+            choose(panel.view_colors_button)
+            assert not errors, errors
+
+        native = [cmd.get_color_index(name) for name in ("0x345678", "orange", "cyan")]
+        original = objects()
+        set_colors(("#345678", "orange", "cyan"), capture=True)
+        assert colors() == native
+        choose(panel.quick_view_buttons["overview"])
+        assert colors() == native
+        panel._next()
+        idle()
+        assert objects()[0] != original[0] and objects()[1] != original[1]
+        assert colors() == native
+        choose(panel.reference_follows_view_cb)
+        assert colors() == native
+        choose(panel.reference_follows_view_cb)
+        assert colors() == native
+
+        flush_writes()
+        saved = json.loads((fixture / "review.override.json").read_text(encoding="utf-8"))
+        assert saved["view_colors"] == {"model": "0x345678", "fixed": {"reference": "orange"}}
+        assert saved["reference_track"][0]["color"] == "cyan"
+        self.open_csv()
+        assert colors() == native
+        set_colors(("Automatic", "Automatic", "Automatic"))
+        assert colors()[0] != native[0] and colors()[1] != native[1] and colors()[2] != native[2]
+        return {"model": "0x345678", "fixed": "orange", "track": "cyan",
+                "cross_row": True, "persisted": True, "automatic_restored": True}
 
     def reference_visibility(self):
         from pymolplugins.annotation.persistence import flush_writes

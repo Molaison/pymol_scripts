@@ -30,8 +30,10 @@ from pymolplugins.annotation.sources.csv_source import CsvReadCancelled, CsvSour
 from pymolplugins.annotation.review_config import default_fields, decode_value, field_key, missing_required, validate_fields, validate_score_config
 from pymolplugins.annotation.reference_track import (
     FixedReferenceAppearance, ReferenceTrack, ReferenceView,
-    hidden_reference_rows, reference_color, reference_track_configs, style_reference_overlay, validate_reference_tracks,
+    hidden_reference_rows, reference_alignment_key, reference_color, reference_track_configs,
+    style_reference_overlay, validate_reference_tracks,
 )
+from pymolplugins.annotation.view_colors import StructureColorLayer, validate_view_colors
 from pymolplugins.annotation.review_steps import ReviewObjects, effective_steps, validate_steps
 from pymolplugins.annotation.scene_groups import CandidateBundles, ancestors, candidates as scene_candidates, delete_owned, group_parents, write_manifest
 from pymolplugins.annotation.review_actions import save_annotations, undo_annotations
@@ -487,6 +489,7 @@ class AnnotatorState:
     label_column: str = ""
     reference_column: str = ""
     reference_track: Union[Dict[str, object], List[Dict[str, object]]] = field(default_factory=dict)
+    view_colors: Dict[str, object] = field(default_factory=dict)
     steps: list = field(default_factory=list)
     step_assets: dict = field(default_factory=dict)
     step_materialized: dict = field(default_factory=dict)
@@ -573,6 +576,8 @@ class AnnotatorState:
 
 
 STATE = globals().get("STATE", AnnotatorState())
+if not hasattr(STATE, "view_colors"):
+    STATE.view_colors = {}
 
 # Back-fill every field added by newer versions when reusing STATE on reload.
 _DEFAULT_STATE = AnnotatorState()
@@ -989,6 +994,7 @@ def _persisted_config() -> Dict[str, object]:
     config["filter_presets"] = copy.deepcopy(STATE.filter_presets)
     config["steps"] = copy.deepcopy(STATE.steps)
     config["reference_track"] = copy.deepcopy(STATE.reference_track)
+    config["view_colors"] = copy.deepcopy(STATE.view_colors)
     config.update({name: bool(getattr(STATE, name)) for name in _PERSISTED_BOOL_FIELDS})
     config.update({name: int(getattr(STATE, name)) for name in _PERSISTED_INT_BOUNDS})
     config["bucket_cmds"] = {
@@ -1008,6 +1014,8 @@ def _validate_persisted_config(raw: object) -> Dict[str, object]:
             config["steps"] = validate_steps(raw["steps"], raw.get("step_cmd", ""))
         if "reference_track" in raw:
             config["reference_track"] = validate_reference_tracks(raw["reference_track"])
+        if "view_colors" in raw:
+            config["view_colors"] = validate_view_colors(raw["view_colors"])
         if "annotation_fields" in raw:
             config["annotation_fields"] = validate_fields(raw["annotation_fields"])
         if "score_guidance" in raw:
@@ -1114,7 +1122,7 @@ def _apply_persisted_config(config: Dict[str, object]) -> None:
         STATE.bucket_cmds = dict(config["bucket_cmds"])
     if "display_columns" in config:
         STATE.display_columns = list(config["display_columns"])
-    for name in ("annotation_fields", "score_guidance", "filter_presets", "steps", "reference_track"):
+    for name in ("annotation_fields", "score_guidance", "filter_presets", "steps", "reference_track", "view_colors"):
         if name in config:
             setattr(STATE, name, copy.deepcopy(config[name]))
 
@@ -3966,6 +3974,8 @@ def _prepare_csv_load(
         persisted_config = _validate_persisted_config(dict(config_override))
     persisted_config["reference_track"] = review_config.get(
         "reference_track", persisted_config.get("reference_track", {}) if same_active_csv or persisted else {})
+    persisted_config["view_colors"] = review_config.get(
+        "view_colors", persisted_config.get("view_colors", {}) if same_active_csv or persisted else {})
     hidden = hidden_reference_rows(persisted_config["reference_track"])
     position = persisted.get("position") if persisted else None
     requested_index = int((position or {}).get("index", 0))
@@ -4403,6 +4413,7 @@ def _commit_prepared_directory_load(plan):
         STATE.label_column = ""
         STATE.reference_column = ""
         STATE.reference_track = {}
+        STATE.view_colors = {}
         STATE.steps = []
         STATE.step_assets = {}
         STATE.step_materialized = {}
@@ -4563,6 +4574,7 @@ def sa_load_groups(parent: str = "", review_path: str = "scene-review.json", res
         STATE.dataset_dir, STATE.csv_path, STATE.state_path = os.path.dirname(path), "", path
         STATE.reference_column, STATE.steps = "", []
         STATE.reference_track = {}
+        STATE.view_colors = {}
         STATE.step_assets, STATE.step_materialized, STATE.materialized_paths = {}, {}, {}
         STATE.filter_text, STATE.sort_column = "", ""
         STATE.filter_presets = (saved or {}).get("config", {}).get("filter_presets", [])
@@ -6259,6 +6271,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if getattr(self, "_cluster_dialog", None) is not None:
             self._cluster_dialog.dispose()
         self._view_jobs.close()
+        self._restore_view_colors()
         for track in self._reference_tracks.values():
             track.clear(cmd)
         self._restore_fixed_reference_views()
@@ -8240,6 +8253,80 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             appearance.restore(cmd, name)
         self._fixed_reference_appearances.clear()
 
+    def _edit_view_colors(self):
+        from ntpath import basename
+        from .view_color_widgets import StructureColorsDialog
+
+        self.review_view_dialog.hide()
+        tracks = reference_track_configs(STATE.reference_track)
+        fixed = STATE.view_colors.get("fixed", {})
+        rows = [(("model", ""), "Model", STATE.view_colors.get("model", ""))]
+        for i, step in enumerate(_fixed_reference_steps(), 1):
+            label = step["name"]
+            rows.append((("fixed", label), f"Reference {i} · {label}", fixed.get(label, "")))
+        entries = {entry.id: entry.display_name for entry in STATE.all_entries}
+        for i, config in enumerate(tracks):
+            value = config["value"]
+            label = entries.get(value, value) if config["source"] == "row" else basename(value)
+            rows.append((("track", i), f"Reference {len(rows)} · {label}", config.get("color", "")))
+        dialog = StructureColorsDialog(self, rows)
+        if dialog.exec_() != QtWidgets.QDialog.Accepted:
+            return
+        view_colors = validate_view_colors({
+            "model": dialog.colors["model", ""],
+            "fixed": {key: value for (kind, key), value in dialog.colors.items() if kind == "fixed"},
+        })
+        updated_tracks = [dict(config) for config in tracks]
+        for i, config in enumerate(updated_tracks):
+            color = dialog.colors["track", i]
+            if color:
+                config["color"] = color
+            else:
+                config.pop("color", None)
+        if view_colors == STATE.view_colors and updated_tracks == tracks:
+            return
+        STATE.view_colors = view_colors
+        STATE.reference_track = ((updated_tracks[0] if updated_tracks else {})
+                                 if isinstance(STATE.reference_track, dict) else updated_tracks)
+        self._apply_view_colors(STATE.current_object)
+        _save_current_dataset_state(background=True)
+
+    def _restore_view_colors(self):
+        layer = getattr(self, "_view_color_layer", None)
+        if layer is not None:
+            layer.restore(cmd)
+
+    def _apply_view_colors(self, owner):
+        from pymolplugins.core.pymol_display import display_updates
+
+        if owner != STATE.current_object or not owner:
+            return
+        targets = {}
+        if STATE.source_mode == "csv":
+            model = STATE.view_colors.get("model")
+            if model:
+                targets.update(dict.fromkeys(cmd.get_object_list(f"%{owner}"), model))
+            fixed = STATE.view_colors.get("fixed", {})
+            targets.update((name, fixed[label]) for name, label, _ in self._fixed_reference_objects()
+                           if label in fixed)
+            for config in reference_track_configs(STATE.reference_track):
+                color = config.get("color")
+                key = (STATE.csv_path, reference_alignment_key(config))
+                track = self._reference_tracks.get(key) if color else None
+                if track is not None and track.owner == owner and track.loaded(cmd, track.key):
+                    targets[track.name] = color
+        with display_updates(cmd):
+            self._restore_view_colors()
+            if targets:
+                self._view_color_layer = StructureColorLayer()
+                return self._view_color_layer.apply(cmd, targets)
+        return ()
+
+    def _has_fixed_view_colors(self):
+        return STATE.source_mode == "csv" and (
+            STATE.view_colors or any(config.get("color") for config in reference_track_configs(STATE.reference_track))
+        )
+
     def _edit_reference_track(self):
         from .reference_track_widgets import ReferenceTracksDialog
 
@@ -8263,7 +8350,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.comparison.close_pocket()
         self.pocket_reference_action.setEnabled(bool(dialog.configs and owner))
         self._start_candidate_views()
-        if owner and previous_anchor is not None and previous_anchor not in dialog.configs:
+        active_keys = {reference_alignment_key(config) for config in dialog.configs}
+        if owner and previous_anchor is not None and reference_alignment_key(previous_anchor) not in active_keys:
             selection = previous_anchor["row_selection"] or "all"
             cmd.center(f"%{owner} and ({selection})", state=1, origin=0, animate=0)
 
@@ -8279,8 +8367,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         previous = self._reference_tracks
         tracks = {}
         for index, config in enumerate(configs, len(_fixed_reference_steps())):
-            alignment_fields = ((field, value) for field, value in config.items() if field != "show_in_table")
-            key = (STATE.csv_path, tuple(sorted(alignment_fields)))
+            key = (STATE.csv_path, reference_alignment_key(config))
             track = previous.pop(key, None) or ReferenceTrack(config)
             track.config = config
             track.color = reference_color(index)
@@ -8353,9 +8440,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _toggle_reference_view(self, enabled):
         if not enabled:
+            self._restore_view_colors()
             self._restore_fixed_reference_views()
             for track in self._reference_tracks.values():
                 track.restore_view(cmd)
+            if self._has_fixed_view_colors():
+                self._apply_view_colors(STATE.current_object)
             return
         owner = STATE.current_object
         if not self._quick_view or not owner:
@@ -8446,6 +8536,18 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         return owner, None, None, lambda _: _execute_checked(cmd, line)
 
     def _draw_candidate_view(self, owner, source, action, draw, data, exclusive):
+        if not self._has_fixed_view_colors():
+            return self._render_candidate_view(owner, source, action, draw, data, exclusive)
+        from pymolplugins.core.pymol_display import display_updates
+
+        with display_updates(cmd):
+            self._restore_view_colors()
+            try:
+                return self._render_candidate_view(owner, source, action, draw, data, exclusive)
+            finally:
+                self._apply_view_colors(owner)
+
+    def _render_candidate_view(self, owner, source, action, draw, data, exclusive):
         from .bundle_view import (BundleMembraneLayer, CandidateCavity, _draw_bundle, _draw_bundle_membrane,
                                   draw_candidate_cavity, prepare_candidate_cavity)
         from .review_membrane import MembraneNotice
@@ -8499,6 +8601,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if not hasattr(self, "_view_jobs"):
             return
         self._clear_antibody_view()
+        self._restore_view_colors()
         self._suspend_reference_tracks()
         self._restore_fixed_reference_views()
         owner = STATE.current_object
@@ -8506,6 +8609,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.comparison.sync()
         if self.comparison.pocket.created or self.comparison.pocket.track.active:
             return
+        if owner and self._has_fixed_view_colors():
+            missing = self._apply_view_colors(owner)
+            if missing:
+                warnings = (*warnings, "Unknown fixed colors: " + ", ".join(missing))
         clear_bundle_legend(cmd)
         bundle = _bundle_view_for_index(STATE.index)
         if bundle is not self._last_bundle_view:
@@ -9190,6 +9297,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.table_options_button.setEnabled(STATE.dataset is not None and not busy)
         self.quick_views.setEnabled(view_available)
         self.view_open_button.setEnabled(view_available)
+        if hasattr(self, "view_colors_button"):
+            self.view_colors_button.setEnabled(view_available and STATE.source_mode == "csv")
         self.compare_toggle.setEnabled(not busy)
         self.compare_toggle.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup if view_available
                                          else QtWidgets.QToolButton.InstantPopup)

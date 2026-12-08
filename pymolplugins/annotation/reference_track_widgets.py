@@ -113,6 +113,8 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
                 "row_selection": self.row_selection.text(), "direction": self.direction.currentData(),
                 "mode": self.mode.currentData(),
             }
+            if self.config.get("color"):
+                config["color"] = self.config["color"]
             if source == "row":
                 config["show_in_table"] = self.show_in_table.isChecked()
             self.config = validate_reference_track(config)

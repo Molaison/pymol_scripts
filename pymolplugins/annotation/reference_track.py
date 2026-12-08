@@ -15,6 +15,8 @@ from pymolplugins.core.math3d import (
 )
 from pymolplugins.core.windows_paths import windows_long_path
 
+from .view_colors import normalize_view_color
+
 
 _PDB_ID = re.compile(r"[1-9][A-Za-z0-9]{3}")
 _DIRECTIONS = ("row_to_reference", "reference_to_row")
@@ -95,7 +97,7 @@ def validate_reference_track(raw):
         "source": "", "value": "", "selection": "", "row_selection": "",
         "direction": "row_to_reference", "mode": "auto",
     }
-    if set(raw) - fields.keys() - {"show_in_table"}:
+    if set(raw) - fields.keys() - {"show_in_table", "color"}:
         raise ValueError("Unknown reference track field")
     for name in fields:
         value = raw.get(name, fields[name])
@@ -107,6 +109,9 @@ def validate_reference_track(raw):
         raise ValueError("Choose a CSV row, structure file, or PDB ID")
     if fields["direction"] not in _DIRECTIONS or fields["mode"] not in _MODES:
         raise ValueError("Invalid reference alignment direction or mode")
+    color = normalize_view_color(raw.get("color", ""))
+    if color:
+        fields["color"] = color
     if "show_in_table" in raw:
         if source != "row" or type(raw["show_in_table"]) is not bool:
             raise ValueError("show_in_table must be true or false and applies only to CSV row references")
@@ -124,6 +129,10 @@ def reference_track_configs(raw):
     if isinstance(raw, dict):
         return [raw] if raw else []
     return raw
+
+
+def reference_alignment_key(config):
+    return tuple(sorted((key, value) for key, value in config.items() if key not in {"show_in_table", "color"}))
 
 
 def hidden_reference_rows(raw):
@@ -144,7 +153,7 @@ def validate_reference_tracks(raw):
     for config in configs:
         if config["source"] == "row" and config["value"] in hidden:
             config["show_in_table"] = False
-    if len({tuple(config.items()) for config in configs}) != len(configs):
+    if len({reference_alignment_key(config) for config in configs}) != len(configs):
         raise ValueError("The reference list contains a duplicate")
     if sum(config["direction"] == "row_to_reference" for config in configs) > 1:
         raise ValueError("Only one reference can use Row → reference")
