@@ -8,10 +8,12 @@ from pymol.Qt import QtCore, QtGui, QtWidgets
 from pymol.cgo import COLOR, SPHERE
 
 from pymolplugins.core.pymol_display import display_updates
+from pymolplugins.core.pymol_groups import group_parent_snapshot
 
 from pymolplugins.core.sequence import align_sequence_positions, index_atom_streams
 from .panel_style import apply_style
 from .reference_track import preserve_alignment_selections
+from .scene_groups import ancestors
 
 
 CHANGE_COLORS = {
@@ -60,11 +62,15 @@ def _show_chains(control, tracks, preferred):
     blocked = control.blockSignals(True)
     try:
         control.clear()
+        separate_objects = len({track.object for track in tracks}) > 1
         for track in tracks:
+            prefix = f"{track.object} · " if separate_objects else ""
             segment = f" · {track.segi}" if track.segi else ""
-            label = f"Chain {track.chain or '(blank)'}{segment} · {len(track.residues)} aa"
+            label = f"{prefix}Chain {track.chain or '(blank)'}{segment} · {len(track.residues)} aa"
             control.addItem(label, track)
-        selected = next((i for i, track in enumerate(tracks) if _chain_key(track) == preferred), -1)
+        matching = [i for i, track in enumerate(tracks) if preferred and _chain_key(track) == _chain_key(preferred)]
+        selected = next((i for i in matching if tracks[i].object == preferred.object),
+                        matching[0] if matching else -1)
         control.setCurrentIndex(selected if selected >= 0 or len(tracks) != 1 else 0)
     finally:
         control.blockSignals(blocked)
@@ -90,10 +96,14 @@ def _ca_selection(track):
 
 
 class SequenceRowOverlay:
-    def __init__(self, load, long_path):
+    def __init__(self, load, long_path, scene_objects):
         self.load = load
         self.long_path = long_path
+        parents = group_parent_snapshot(cmd) if scene_objects else {}
+        self.parents = {name: ancestors(name, parents) for name in scene_objects}
         self.entry = None
+        self.scene_source = ""
+        self.direct_scene = False
         self.pending = None
         self.name = ""
         self.error = ""
@@ -109,11 +119,35 @@ class SequenceRowOverlay:
             except Exception as error:
                 self.error = str(error).strip() or type(error).__name__
 
+    @property
+    def structure(self):
+        return self.scene_source if self.direct_scene else self.name
+
+    def visible(self, name, enabled):
+        return name in enabled and all(group in enabled for group in self.parents.get(name, ()))
+
+    def select_scene(self, source):
+        visible = self.visible(source, set(cmd.get_names("objects", enabled_only=1)))
+        if source == self.scene_source and visible == self.direct_scene:
+            return
+        self.clear()
+        if source:
+            self.scene_source = source
+            self.direct_scene = visible
+            if not visible:
+                self._make_overlay(lambda name: cmd.create(name, f"%{source}",
+                                                           source_state=cmd.get_object_state(source),
+                                                           target_state=1, zoom=0))
+
     def finish(self):
         if self.pending is None or not self.pending[0].done():
             return False
         future, _ = self.pending
         self.pending = None
+        self._make_overlay(lambda name: cmd.load(self.long_path(future.result().path), name, zoom=0, quiet=1))
+        return True
+
+    def _make_overlay(self, load):
         try:
             from .comparison import _style_overlay
 
@@ -121,7 +155,7 @@ class SequenceRowOverlay:
             enabled = set(cmd.get_names("selections", enabled_only=1))
             with display_updates(cmd):
                 try:
-                    cmd.load(self.long_path(future.result().path), self.name, zoom=0, quiet=1)
+                    load(self.name)
                     if cmd.get_type(self.name) != "object:molecule":
                         raise ValueError("The row did not load as a molecular structure")
                     _style_overlay(self.name, "gray70")
@@ -133,7 +167,6 @@ class SequenceRowOverlay:
                 cmd.delete(self.name)
                 self.name = ""
             self.error = str(error).strip() or type(error).__name__
-        return True
 
     def align(self, row, target):
         mobile, stationary = _ca_selection(target), _ca_selection(row)
@@ -148,7 +181,8 @@ class SequenceRowOverlay:
             return False
 
     def clear(self):
-        self.entry, self.error = None, ""
+        self.entry, self.scene_source, self.error = None, "", ""
+        self.direct_scene = False
         if self.pending is not None:
             future, cancel = self.pending
             self.pending = None
@@ -160,12 +194,16 @@ class SequenceRowOverlay:
 
 
 class SequenceDifferencesDialog(QtWidgets.QDialog):
-    def __init__(self, parent, current, entries, selected, load_row, long_path):
+    def __init__(self, parent, current, entries, selected, load_row, long_path, scene):
         super().__init__(parent)
         self.current = current
         self.entries = {entry.id: entry for entry in entries}
         self.row_choice = selected if selected in self.entries else None
-        self.row_overlay = SequenceRowOverlay(load_row, long_path)
+        self.scene = scene
+        self.scene_objects = tuple(dict.fromkeys(name for names in scene.values() for name in names))
+        selected_objects = scene.get(selected, ())
+        self.scene_choice = selected_objects[0] if len(selected_objects) == 1 else None
+        self.row_overlay = SequenceRowOverlay(load_row, long_path, self.scene_objects)
         self.snapshot = None
         self.marker = ""
         self.marker_count = 0
@@ -180,7 +218,11 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
         if len(self.entries) > 1:
             self.source.addItem("CSV row", "row")
             if self.row_choice is not None or not current()[2]:
-                self.source.setCurrentIndex(1)
+                self.source.setCurrentIndex(self.source.findData("row"))
+        if len(self.scene_objects) > 1:
+            self.source.addItem("Scene object", "scene")
+            if self.scene_choice is not None or not current()[2]:
+                self.source.setCurrentIndex(self.source.findData("scene"))
         self.reference = QtWidgets.QComboBox()
         self.reference.setMinimumContentsLength(12)
         self.reference.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -235,10 +277,16 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
 
     def _refresh_targets(self):
         _, current, refs = self.snapshot
-        if self.source.currentData() == "row":
+        source = self.source.currentData()
+        if source == "row":
             items = ((key, f"{entry.display_name}  ·  Row {entry.row_number or entry.ordinal + 1}")
                      for key, entry in self.entries.items() if key != current)
             _show_targets(self.reference, items, self.row_choice, "Choose a CSV row…")
+        elif source == "scene":
+            members = self.scene.get(current, ())
+            sole_current = members[0] if len(members) == 1 else None
+            items = ((name, name) for name in self.scene_objects if name != sole_current)
+            _show_targets(self.reference, items, self.scene_choice, "Choose a scene object…")
         else:
             preferred = getattr(self, "reference_choice", None)
             _show_targets(self.reference, refs, preferred)
@@ -246,10 +294,15 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
 
     def _select_target(self, *, remember=True):
         key = self.reference.currentData()
-        if self.source.currentData() == "row":
+        source = self.source.currentData()
+        if source == "row":
             if remember:
                 self.row_choice = key
             self.row_overlay.select(self.entries.get(key))
+        elif source == "scene":
+            if remember:
+                self.scene_choice = key
+            self.row_overlay.select_scene(key or "")
         else:
             self.reference_choice = key
             self.row_overlay.clear()
@@ -257,15 +310,14 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
 
     def _load_chains(self):
         owner, _, _ = self.snapshot
-        ref = self.row_overlay.name if self.source.currentData() == "row" else self.reference.currentData()
+        ref = self.reference.currentData() if self.source.currentData() == "reference" else self.row_overlay.structure
         previous_row, previous_ref = self.row_chain.currentData(), self.ref_chain.currentData()
         try:
             rows = protein_tracks(owner) if owner and ref else ()
+            rows = tuple(track for track in rows if track.object != self.row_overlay.scene_source)
             refs = protein_tracks(ref) if rows else ()
-            _show_chains(self.row_chain, rows, _chain_key(previous_row or rows[0]) if rows else None)
-            row = self.row_chain.currentData()
-            key = _chain_key(previous_ref or row) if refs and (previous_ref or row) else None
-            _show_chains(self.ref_chain, refs, key)
+            _show_chains(self.row_chain, rows, previous_row or (rows[0] if rows else None))
+            _show_chains(self.ref_chain, refs, previous_ref or self.row_chain.currentData())
             self._show_changes()
         except Exception as error:
             self.changes = []
@@ -291,12 +343,15 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
         elif row is not None and reference is not None:
             message = "No sequence differences"
         elif self.row_overlay.error:
-            message = f"Could not load comparison row · {self.row_overlay.error}"
+            message = f"Could not load comparison structure · {self.row_overlay.error}"
         elif self.row_overlay.pending:
             message = "Loading comparison row…"
         elif self.reference.currentData() is None:
-            message = ("Choose another CSV row" if self.source.currentData() == "row"
-                       else "Waiting for a loaded reference")
+            message = {
+                "row": "Choose another CSV row",
+                "scene": "Choose a protein object from the scene",
+                "reference": "Waiting for a loaded reference",
+            }[self.source.currentData()]
         elif self.row_chain.count() == 0 or self.ref_chain.count() == 0:
             message = "Both structures need a protein chain"
         else:
@@ -313,7 +368,7 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
                   for record in (left, right) if record is not None}
         enabled = set(cmd.get_names("objects", enabled_only=1))
         return tuple((name, state, tuple(cmd.get_object_matrix(name, state) or ()))
-                     for name, state in sorted(owners) if name in enabled)
+                     for name, state in sorted(owners) if self.row_overlay.visible(name, enabled))
 
     def _highlight_changes(self):
         with display_updates(cmd):

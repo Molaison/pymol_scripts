@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 GIT = "C:/Users/ADMIN/scoop/apps/git/2.46.1/cmd/git.exe"
 CHECKS = ("installation", "render", "collections", "csv", "annotation_versions", "batch_draft", "identity",
-          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility", "fixed_colors", "interface_colors")
+          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "sequence_scene", "reference_visibility", "fixed_colors", "interface_colors")
 
 
 def dependencies(name):
@@ -35,7 +35,7 @@ def dependencies(name):
     if name not in ("installation", "render"):
         required.add("render")
     if name in ("annotation_versions", "batch_draft", "identity", "appearance",
-                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "reference_visibility", "fixed_colors", "interface_colors"):
+                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison", "sequence_scene", "reference_visibility", "fixed_colors", "interface_colors"):
         required.add("csv")
     if name in ("batch_review", "lifecycle"):
         required.add("batch_draft")
@@ -740,6 +740,55 @@ class Acceptance:
         assert cancel.is_set()
         return {"without_reference": True, "picked_from_table": True, "followed_row": True,
                 "temporary_objects_removed": True, "cancelled_on_close": True}
+
+    def sequence_scene(self):
+        import numpy as np
+
+        cmd, panel, owner = self.cmd, self.panel, self.annotation
+        names = {"sequence_mor": "ACDEFGHIKLMNPQRSTVWY", "sequence_dor": "ACNEFAGHIKLMPQRSTVWY",
+                 "sequence_kor": "ACDEYGHIKLMNPQRSTVWY"}
+        for name, sequence in names.items():
+            cmd.fab(sequence, name)
+            cmd.alter(name, "chain='A'")
+        cmd.pseudoatom("sequence_label")
+        cmd.group("sequence_family", "sequence_mor sequence_dor")
+        cmd.group("sequence_other", "sequence_kor")
+        cmd.group("sequence_labels", "sequence_label")
+        cmd.group("sequence_review", "sequence_family sequence_other sequence_labels")
+        owner.sa_load_groups("sequence_review", str(self.inputs / "sequence_scene.json"), restore_saved=0)
+        state = owner.STATE
+        panel._request_navigation(state.files.index("sequence_family"))
+        self.wait(lambda: panel._pending_navigation is None and state.current_object == "sequence_family")
+        coordinates = {name: cmd.get_coords(f"%{name}", 1).copy() for name in names}
+        original_objects = set(cmd.get_names("objects"))
+        original_visible = set(cmd.get_names("objects", enabled_only=1))
+        panel.sequence_differences_action.trigger()
+        dialog = panel.comparison._sequence_dialog
+        assert dialog.source.currentData() == "scene"
+        assert {dialog.reference.itemData(i) for i in range(1, dialog.reference.count())} == set(names)
+
+        dialog.reference.setCurrentIndex(dialog.reference.findData("sequence_dor"))
+        assert dialog.row_chain.currentData().object == "sequence_mor"
+        assert dialog.row_overlay.structure == "sequence_dor" and not dialog.row_overlay.name
+        assert dialog.table.rowCount() == 3 and dialog.marker_count == 4, dialog.status.text()
+        assert set(cmd.get_names("objects")) - original_objects == {dialog.marker}
+
+        dialog.reference.setCurrentIndex(dialog.reference.findData("sequence_kor"))
+        assert dialog.row_overlay.name and dialog.row_overlay.name in cmd.get_names("objects", enabled_only=1)
+        assert "Could not align" not in dialog.status.text(), dialog.status.text()
+        assert {dialog.row_chain.itemData(i).object for i in range(dialog.row_chain.count())} == {
+            "sequence_mor", "sequence_dor"
+        }
+        assert all(" · Chain A" in dialog.row_chain.itemText(i) for i in range(dialog.row_chain.count()))
+        overlay, marker = dialog.row_overlay.name, dialog.marker
+        assert dialog.table.rowCount() == 1 and dialog.marker_count == 2, dialog.status.text()
+        dialog.close()
+        assert {overlay, marker}.isdisjoint(cmd.get_names("objects"))
+        assert set(cmd.get_names("objects", enabled_only=1)) == original_visible
+        for name, before in coordinates.items():
+            np.testing.assert_array_equal(cmd.get_coords(f"%{name}", 1), before)
+        return {"same_group": True, "hidden_group_overlay": True, "scene_unchanged": True,
+                "label_objects_excluded": True}
 
     def interface_colors(self):
         panel, state, cmd = self.panel, self.annotation.STATE, self.cmd

@@ -367,6 +367,15 @@ class ReviewComparison:
         )
         return future, cancel
 
+    def _sequence_scene_objects(self, entries):
+        objects = set(cmd.get_names("objects"))
+        sources = {}
+        for entry in entries:
+            if entry.source_path in objects:
+                sources[entry.id] = tuple(name for name in cmd.get_object_list(f"%{entry.source_path}")
+                                          if cmd.count_atoms(f"%{name} and polymer.protein"))
+        return sources
+
     def show_sequence_differences(self):
         from .sequence_differences import SequenceDifferencesDialog
 
@@ -375,13 +384,16 @@ class ReviewComparison:
             state = self.owner.STATE
             owner, current, references = self._sequence_inputs()
             entries = state.all_entries if state.source_mode == "csv" else ()
-            if not owner or (not references and not any(entry.id != current for entry in entries)):
-                self.panel._show_error("Open a row with a reference or at least one other CSV row.")
+            scene = self._sequence_scene_objects(state.all_entries) if owner and state.source_mode == "groups" else {}
+            has_rows = any(entry.id != current for entry in entries)
+            has_scene_pair = len({name for names in scene.values() for name in names}) >= 2
+            if not owner or not (references or has_rows or has_scene_pair):
+                self.panel._show_error("Open a review with two protein structures or a loaded reference.")
                 return
             selected = [key for key in self.panel.review.targets() if key != current]
             dialog = self._sequence_dialog = SequenceDifferencesDialog(
                 self.panel, self._sequence_inputs, entries, selected[0] if len(selected) == 1 else None,
-                self._load_sequence_row, self.owner._long_path,
+                self._load_sequence_row, self.owner._long_path, scene,
             )
             dialog.finished.connect(self._sequence_dialog_closed)
         dialog.show()
