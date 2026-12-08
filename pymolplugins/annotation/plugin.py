@@ -2957,7 +2957,13 @@ def _sync_row_reference_alignment():
     step_name = _fixed_reference_step_name()
     reference = STATE.step_context.get(step_name) if STATE.reference_auto_align and step_name else None
     try:
-        _row_reference_alignment.sync(cmd, owner, reference, _candidate_bundles.products.get(owner, ()))
+        scene = getattr(_panel, "_scene", None) if _panel is not None else None
+        if scene is not None:
+            _row_reference_alignment.sync(
+                cmd, owner, reference, _candidate_bundles.products.get(owner, ()), scene=scene
+            )
+        else:
+            _row_reference_alignment.sync(cmd, owner, reference, _candidate_bundles.products.get(owner, ()))
     except Exception as exc:
         traceback.print_exc()
         detail = str(exc).strip() or type(exc).__name__
@@ -6344,6 +6350,19 @@ def _panel_presentation_engine(panel):
             SceneReconciler(scene, color_layer=color_layer)
         )
         panel._view_color_layer = reconciler.color_layer
+
+        def _antibody_cdr_overlay(api, scene_obj, _view_spec):
+            payload = getattr(panel, "_antibody_payload", None)
+            cartoon = getattr(panel, "_antibody_cartoon", None)
+            if not payload or cartoon is None:
+                return ()
+            target_owner, chains, numbered = payload
+            if target_owner != scene_obj.name:
+                return ()
+            cartoon.draw(api, chains, numbered)
+            return ()
+
+        reconciler.register_overlay_handler("antibody_cdrs", _antibody_cdr_overlay)
     return scene, reconciler
 
 
@@ -6455,7 +6474,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._cluster_dialog.dispose()
         self._view_jobs.close()
         self._restore_view_colors()
+        _, reconciler = _panel_presentation_engine(self)
         for track in self._reference_tracks.values():
+            if track.name:
+                reconciler.restore_object(cmd, track.name)
             track.clear(cmd)
         self._restore_fixed_reference_views()
         self._clear_antibody_view()
@@ -8681,7 +8703,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             cmd.center(f"%{owner} and ({selection})", state=1, origin=0, animate=0)
 
     def _suspend_reference_tracks(self):
+        _, reconciler = _panel_presentation_engine(self)
         for track in self._reference_tracks.values():
+            if track.name:
+                reconciler.restore_object(cmd, track.name)
             track.suspend(cmd)
         self._reference_results.clear()
         self.reference_track_status.setText("")
@@ -8697,7 +8722,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             track.config = config
             track.color = reference_color(index)
             tracks[key] = track
+        _, reconciler = _panel_presentation_engine(self)
         for track in previous.values():
+            if track.name:
+                reconciler.restore_object(cmd, track.name)
             track.clear(cmd)
         self._reference_tracks = tracks
         # The reference frame must be established before fitting the other references.
@@ -8741,7 +8769,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             try:
                 if path is not None:
                     track.load(cmd, key, path, config["selection"])
-                result = track.apply(cmd, owner, config, self._reference_products(owner))
+                scene, _ = _panel_presentation_engine(self)
+                result = track.apply(
+                    cmd, owner, config, self._reference_products(owner), scene=scene
+                )
             except Exception as exc:
                 raise ValueError(f"Reference {label} · {exc}") from exc
             direction = "row → reference" if config["direction"] == "row_to_reference" else "reference → row"
@@ -8770,9 +8801,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             elements.difference_update(names)
             self._restore_view_colors(names)
             self._restore_fixed_reference_views()
+            scene, reconciler = _panel_presentation_engine(self)
             for track in self._reference_tracks.values():
+                if track.name:
+                    reconciler.restore_object(cmd, track.name)
                 track.restore_view(cmd)
-            scene, _ = _panel_presentation_engine(self)
             scene.prune_missing(cmd)
             self._apply_view_colors(STATE.current_object)
             return
@@ -8791,14 +8824,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _prepare_reference_view(self, owner, request):
         from pymolplugins.presentation import (
             DEFAULT_VIEW_REGISTRY,
-            draw_review_view,
             prepare_review_command,
             quick_view_command,
             view_preserves_heteroatom_colors,
         )
         from pymolplugins.scene import (
-            CameraGuard,
-            CameraPolicy,
             ObjectPresentationState,
             ReferenceViewPolicy,
             SceneObject,
@@ -8852,15 +8882,18 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 if name in appearances:
                     return
                 self._restore_view_colors({name})
-                scene.register(
-                    SceneObject(name, SceneRole.REFERENCE, owner="annotation", view_policy=policy),
-                    api=cmd,
-                )
                 fixed_color = (
                     STATE.view_colors.get("fixed", {}).get(request.label, "")
                     if STATE.source_mode == "csv"
                     else ""
                 )
+            else:
+                fixed_color = ""
+            scene.register(
+                SceneObject(name, SceneRole.REFERENCE, owner="annotation", view_policy=policy),
+                api=cmd,
+            )
+            try:
                 reconciler.reconcile_object(
                     cmd,
                     name,
@@ -8872,21 +8905,13 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     reference_color=request.color,
                     precomputed_view_draw=lambda: (draw(data), None)[1],
                 )
-                appearances[name] = reconciler.snapshot_for(name)
-                self._mark_element_sticks(name, view_preserves_heteroatom_colors(view))
-                return
-            with CameraGuard(cmd, CameraPolicy.NEVER):
-                try:
-                    before = set(cmd.get_names("objects"))
-                    draw_review_view(cmd, source, request, draw, data, exclusive=True)
-                    created = sorted(set(cmd.get_names("objects")) - before)
-                    if created and name in scene:
-                        reconciler.track_derived(cmd, name, created, tags=("reference_track",))
-                    style_reference_overlay(cmd, name, view, request.color, request)
-                    self._mark_element_sticks(name, view_preserves_heteroatom_colors(view))
-                except Exception:
+            except Exception:
+                if track is not None:
                     track.restore_view(cmd)
-                    raise
+                raise
+            if track is None:
+                self._fixed_reference_appearances[name] = reconciler.snapshot_for(name)
+            self._mark_element_sticks(name, view_preserves_heteroatom_colors(view))
 
         return source, request, compute, show
 
@@ -8904,7 +8929,17 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
             def draw(numbered):
                 if self._review_preferences["antibody_cdrs"]:
-                    self._antibody_cartoon.draw(cmd, chains, numbered)
+                    from pymolplugins.scene import SceneObject, SceneRole
+
+                    scene, reconciler = _panel_presentation_engine(self)
+                    scene.prune_missing(cmd)
+                    if owner in cmd.get_names("objects"):
+                        scene.register(
+                            SceneObject(owner, SceneRole.PRIMARY, owner="annotation"),
+                            api=cmd,
+                        )
+                        self._antibody_payload = (owner, chains, numbered)
+                        reconciler.apply_overlay(cmd, owner, "antibody_cdrs")
                     self._imgt_numbering_action.setEnabled(bool(self._antibody_cartoon.rows))
 
             return owner, None, (lambda: number_chains(chains)) if chains else None, draw
@@ -9022,10 +9057,15 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
 
         def show_cavity(result):
+            before = set(cmd.get_names("objects"))
             with display_updates(cmd), _capture_command_products(owner):
                 rendered = draw_review_view(cmd, source, draw_candidate_cavity, draw_cavity, result)
+            scene, reconciler = _panel_presentation_engine(self)
+            created = sorted(set(cmd.get_names("objects")) - before)
+            if created and source in scene:
+                reconciler.track_derived(cmd, source, created, tags=("overlay", "cavity"))
             for track in self._reference_tracks.values():
-                track.move_products(cmd, owner, self._reference_products(owner))
+                track.move_products(cmd, owner, self._reference_products(owner), scene=scene)
             if followup.interface:
                 self.interface_cavity_controls.show_result(rendered)
                 return "", rendered.tooltip
@@ -9093,6 +9133,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         return owner, AntibodyRequest.from_entry(STATE.current_entry())
 
     def _clear_antibody_view(self):
+        self._antibody_payload = None
         self._antibody_cartoon.clear(cmd)
         self._imgt_numbering_action.setEnabled(False)
 

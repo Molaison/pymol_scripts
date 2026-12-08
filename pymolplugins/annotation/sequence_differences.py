@@ -10,9 +10,9 @@ from pymol.cgo import COLOR, SPHERE
 from pymolplugins.core.pymol_display import display_updates
 from pymolplugins.core.pymol_groups import group_parent_snapshot
 
+from pymolplugins.alignment import preserve_alignment_selections
 from pymolplugins.core.sequence import align_sequence_positions, index_atom_streams
 from .panel_style import apply_style
-from .reference_track import preserve_alignment_selections
 from .scene_groups import ancestors
 
 

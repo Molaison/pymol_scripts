@@ -73,21 +73,18 @@ def reference_pocket(api, protein, ligand, radius, *, side_name="ligand"):
 
 
 def fit_backbones(mobile, reference):
-    import numpy as np
+    from pymolplugins.alignment import fit_row_vectors
+    from pymolplugins.core.math3d import GeometryError
 
     shared = [site for site in reference if site in mobile]
     if len(shared) < 3:
         raise ValueError("Fewer than three Cα atoms share the reference's chain and residue IDs.")
-    source = np.array([mobile[site].anchor for site in shared])
-    target = np.array([reference[site].anchor for site in shared])
-    src_center, dst_center = source.mean(axis=0), target.mean(axis=0)
-    u, singular, vt = np.linalg.svd((source - src_center).T @ (target - dst_center))
-    if singular[1] <= 1e-8:
-        raise ValueError("Matching Cα atoms cannot define a rotation.")
-    if np.linalg.det(u @ vt) < 0:
-        u[:, -1] *= -1
-    rotation = u @ vt
-    return rotation, dst_center - src_center @ rotation
+    source = [mobile[site].anchor for site in shared]
+    target = [reference[site].anchor for site in shared]
+    try:
+        return fit_row_vectors(source, target, require_unique_rotation=True)
+    except GeometryError as exc:
+        raise ValueError("Matching Cα atoms cannot define a rotation.") from exc
 
 
 def aligned_fragment(model, indices, rotation=None, offset=None, bonds=None):

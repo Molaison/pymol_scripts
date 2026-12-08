@@ -1,1 +1,51 @@
-"""Sequence, anchor, motif, and ligand alignment."""
+"""Sequence, anchor, motif, ligand, and Stage 0 POSE rigid alignment engine."""
+
+from .contracts import (
+    COMPARISON_METHODS,
+    OVERLAY_COLORS,
+    AlignmentMethod,
+    AlignmentResult,
+    AlignmentSpec,
+    ComparisonOverlay,
+)
+from .pose import (
+    ComparisonAlignmentSpec,
+    ReversiblePoseSession,
+    align_comparison_copy,
+    apply_alignment,
+    bake_object_pose,
+    fit_point_pairs,
+    fit_row_vectors,
+    ligand_anchor_pairs,
+    ligand_atom_coordinates,
+    molecular_scope,
+    object_scope,
+    preserve_alignment_selections,
+    protein_ca_anchor_pairs,
+    selection_coordinates,
+    style_comparison_overlay,
+)
+
+__all__ = [
+    "AlignmentMethod",
+    "AlignmentResult",
+    "AlignmentSpec",
+    "COMPARISON_METHODS",
+    "ComparisonAlignmentSpec",
+    "ComparisonOverlay",
+    "OVERLAY_COLORS",
+    "ReversiblePoseSession",
+    "align_comparison_copy",
+    "apply_alignment",
+    "bake_object_pose",
+    "fit_point_pairs",
+    "fit_row_vectors",
+    "ligand_anchor_pairs",
+    "ligand_atom_coordinates",
+    "molecular_scope",
+    "object_scope",
+    "preserve_alignment_selections",
+    "protein_ca_anchor_pairs",
+    "selection_coordinates",
+    "style_comparison_overlay",
+]

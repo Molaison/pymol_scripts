@@ -402,15 +402,12 @@ def make_strata(rows, specs, seed, saved_edges=None):
 
 def rigid_fit(mobile, reference):
     """Return a proper rigid transform, using row vectors (xyz @ rotation + shift)."""
+    from pymolplugins.alignment import fit_row_vectors
+
     mobile, reference = np.asarray(mobile), np.asarray(reference)
     if len(mobile) < 3 or mobile.shape != reference.shape:
         raise ValueError("刚体配准需要至少 3 对对应原子。")
-    left, _, right = np.linalg.svd(
-        (mobile - mobile.mean(0)).T @ (reference - reference.mean(0)))
-    correction = np.eye(3)
-    correction[2, 2] = np.linalg.det(left @ right)
-    rotation = left @ correction @ right
-    return rotation, reference.mean(0) - mobile.mean(0) @ rotation
+    return fit_row_vectors(mobile, reference, allow_degenerate=True)
 
 
 def pca_frame(coords):

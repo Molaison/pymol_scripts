@@ -184,8 +184,11 @@ class SceneReconciler:
         meta_map: Optional[Mapping[str, Tuple[Optional[str], str]]] = None,
         allow_newly_created: bool = False,
     ) -> None:
+        from pymolplugins.scene.registry import _native_group_closure
+
         existing = _existing_objects(api)
         lookup = meta_map or {}
+        allowed_set = set(names)
         for child in reversed(names):
             if child in self.scene:
                 try:
@@ -197,6 +200,28 @@ class SceneReconciler:
                 if allow_newly_created or self._matches_derived_meta(
                     api, child, lookup.get(child)
                 ):
+                    if _object_type(api, child) == "object:group":
+                        try:
+                            members = _native_group_closure(api, child)
+                        except ExternalObjectError:
+                            continue
+                        foreign = [
+                            m for m in members if m in existing and m not in allowed_set
+                        ]
+                        if foreign:
+                            # Never delete a group that contains pre-existing or EXTERNAL members.
+                            if hasattr(api, "ungroup"):
+                                for member in foreign:
+                                    api.ungroup(member)
+                                remaining = [
+                                    m
+                                    for m in _native_group_closure(api, child)
+                                    if m in existing and m not in allowed_set
+                                ]
+                                if not remaining:
+                                    api.delete(child)
+                                    existing.discard(child)
+                            continue
                     api.delete(child)
                     existing.discard(child)
 
@@ -653,6 +678,86 @@ class SceneReconciler:
             derived_objects=derived_tuple,
             hidden=False,
             invalid_colors=invalid_colors,
+        )
+
+    def apply_overlay(
+        self,
+        api,
+        name: str,
+        overlay_id: str,
+        *,
+        view_spec: Optional[ViewSpec] = None,
+    ) -> ReconcileOutcome:
+        """Apply a single Stage 2 overlay (e.g., async CDRs or cavity) under role & camera policy."""
+        obj = self.scene.verify_mutable(api, name, "apply_overlay")
+        overlay_spec = self.overlays.get(overlay_id)
+        if overlay_spec is None:
+            raise KeyError(f"Unknown OverlaySpec: {overlay_id!r}")
+        if obj.role not in overlay_spec.applies_to_roles:
+            return ReconcileOutcome(
+                name=name,
+                role=obj.role,
+                applied_view=view_spec.id if view_spec is not None else None,
+                applied_overlays=(),
+                derived_objects=(),
+            )
+        handler = self._overlay_handlers.get(overlay_id)
+        if handler is None:
+            return ReconcileOutcome(
+                name=name,
+                role=obj.role,
+                applied_view=view_spec.id if view_spec is not None else None,
+                applied_overlays=(),
+                derived_objects=(),
+            )
+        derived_tuple: Tuple[str, ...] = ()
+        baseline = self._refresh_baseline_snapshot(api, name)
+        pre_call_checkpoint = AppearanceSnapshot(api, name)
+        captured_fresh_snapshot = False
+        if baseline is None:
+            baseline = self._capture_clean_baseline(api, name)
+            self._snapshots[name] = baseline
+            captured_fresh_snapshot = True
+
+        with display_updates(api), CameraGuard(api, obj.camera_policy):
+            before_objects = _existing_objects(api)
+            try:
+                explicit = handler(api, obj, view_spec) or ()
+                after_objects = _existing_objects(api)
+                freshly_created = after_objects - before_objects
+                discovered = [
+                    item for item in sorted(freshly_created) if item != name
+                ]
+                explicit_allowed = [
+                    item
+                    for item in explicit
+                    if item in freshly_created and item != name
+                ]
+                created = list(dict.fromkeys([*explicit_allowed, *discovered]))
+                if created:
+                    derived_tuple = self.track_derived(
+                        api, name, created, tags=("overlay", overlay_id)
+                    )
+            except Exception:
+                after_objects = _existing_objects(api)
+                newly_created = [
+                    item
+                    for item in sorted(after_objects - before_objects)
+                    if item != name
+                ]
+                self._delete_derived_names(
+                    api, newly_created, allow_newly_created=True
+                )
+                pre_call_checkpoint.restore(api, name)
+                if captured_fresh_snapshot:
+                    self._snapshots.pop(name, None)
+                raise
+        return ReconcileOutcome(
+            name=name,
+            role=obj.role,
+            applied_view=view_spec.id if view_spec is not None else None,
+            applied_overlays=(overlay_id,),
+            derived_objects=derived_tuple,
         )
 
     def reconcile_scene(

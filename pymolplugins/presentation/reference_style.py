@@ -88,12 +88,21 @@ class AppearanceSnapshot:
         self.name = name
         self.identity = molecule_identity(api, name)
         self.atoms = {}
+        self.atom_cartoon_colors = {}
         if self.identity is not None:
             api.iterate(
                 f"%{name}",
                 "atoms[index] = (color, reps)",
                 space={"atoms": self.atoms},
             )
+            try:
+                api.iterate(
+                    f"%{name}",
+                    "cartoon_colors[index] = s.cartoon_color",
+                    space={"cartoon_colors": self.atom_cartoon_colors},
+                )
+            except Exception:
+                self.atom_cartoon_colors = {}
         observed = {
             index: value for index, _, value in (api.get_object_settings(name) or ())
         }
@@ -132,5 +141,27 @@ class AppearanceSnapshot:
             "color, reps = atoms.get(index, (color, reps))",
             space={"atoms": self.atoms},
         )
+        if self.atom_cartoon_colors:
+            current_cc = {}
+            try:
+                api.iterate(
+                    f"%{target}",
+                    "current_cc[index] = s.cartoon_color",
+                    space={"current_cc": current_cc},
+                )
+            except Exception:
+                current_cc = {}
+            if current_cc:
+                restore_buckets = {}
+                for index, saved in self.atom_cartoon_colors.items():
+                    if index in current_cc and current_cc[index] != saved:
+                        bucket_key = int(saved) if isinstance(saved, int) else None
+                        restore_buckets.setdefault(bucket_key, []).append(index)
+                for color_val, ids in restore_buckets.items():
+                    atom_sel = f"%{target} and index " + "+".join(map(str, ids))
+                    if color_val is None:
+                        api.unset("cartoon_color", atom_sel, quiet=1)
+                    else:
+                        api.set("cartoon_color", color_val, atom_sel)
         api.rebuild(f"%{target}")
         return True

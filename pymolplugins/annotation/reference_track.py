@@ -1,7 +1,5 @@
 """Per-dataset Review reference and rigid alignment in scene coordinates."""
 
-from collections import Counter
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -10,9 +8,16 @@ import tempfile
 from urllib.request import urlopen
 from uuid import uuid4
 
-from pymolplugins.core.math3d import (
-    fit_rigid_transform, homogeneous_to_ttt, mat4_multiply, ttt_to_homogeneous,
+from pymolplugins.alignment import (
+    ReversiblePoseSession as ReversibleAlignment,
+    ligand_anchor_pairs,
+    ligand_atom_coordinates,
+    object_scope as _scope,
+    preserve_alignment_selections,
+    protein_ca_anchor_pairs as _protein_pairs,
+    selection_coordinates as _coordinates,
 )
+from pymolplugins.core.math3d import fit_rigid_transform
 from pymolplugins.core.windows_paths import windows_long_path
 from pymolplugins.presentation import (
     REFERENCE_COLORS as _REFERENCE_COLORS,
@@ -175,118 +180,6 @@ def fetch_pdb_reference(pdb_id, cache_dir):
     return str(dest)
 
 
-def _scope(name, selection):
-    return f"%{name} and ({selection})" if selection else f"%{name}"
-
-
-def _coordinates(api, selection):
-    atoms = api.get_model(selection, 1).atom
-    coords = api.get_coords(selection, 1)
-    return list(zip(atoms, coords)) if coords is not None else []
-
-
-def ligand_atom_coordinates(selected):
-    """Index unique heavy-atom names and elements in one ligand residue."""
-    selected = list(selected)
-    residues = {(a.segi, a.chain, a.resi, a.resn) for a, _ in selected}
-    if len(residues) != 1:
-        raise ValueError("Select exactly one ligand residue on each side")
-    names = [(a.name, a.symbol, xyz) for a, xyz in selected]
-    counts = Counter((name, element) for name, element, _ in names)
-    return {(name, element): xyz for name, element, xyz in names if counts[name, element] == 1}
-
-
-def ligand_anchor_pairs(rows, refs):
-    """Return corresponding coordinates in deterministic name/element order."""
-    rows, refs = ligand_atom_coordinates(rows), ligand_atom_coordinates(refs)
-    shared = sorted(rows.keys() & refs.keys())
-    if len(shared) < 3:
-        raise ValueError("Ligand alignment needs at least three shared heavy-atom names and elements")
-    return [(rows[name], refs[name]) for name in shared]
-
-
-@contextmanager
-def preserve_alignment_selections(api):
-    selections = set(api.get_names("selections"))
-    enabled = set(api.get_names("selections", enabled_only=1))
-    saved = {}
-    try:
-        for name in ("_align1", "_align2"):
-            if name in selections:
-                backup = f"sa_reference_selection_{uuid4().hex}"
-                saved[name] = backup
-                api.select(backup, f"%{name}", enable=0, quiet=1)
-        yield
-    finally:
-        for name in ("_align1", "_align2"):
-            if name in saved:
-                api.select(name, f"%{saved[name]}", enable=int(name in enabled), quiet=1)
-                api.delete(saved[name])
-            elif name not in selections:
-                api.delete(name)
-
-
-def _protein_pairs(api, row, reference, owner, ref_name):
-    alignment = f"sa_reference_alignment_{uuid4().hex}"
-    try:
-        with preserve_alignment_selections(api):
-            api.align(row, reference, cycles=0, object=alignment, mobile_state=1,
-                      target_state=1, transform=0, quiet=1)
-        rows = {a.index: xyz for a, xyz in _coordinates(api, row)}
-        refs = {a.index: xyz for a, xyz in _coordinates(api, reference)}
-        pairs = []
-        for column in api.get_raw_alignment(alignment, active_only=0):
-            indices = dict(column)
-            if owner in indices and ref_name in indices:
-                pairs.append((rows[indices[owner]], refs[indices[ref_name]]))
-        if len(pairs) < 3:
-            raise ValueError("Protein alignment needs at least three matched Cα atoms")
-        return pairs
-    finally:
-        api.delete(alignment)
-
-
-def _ttt(api, name):
-    value = api.get_object_ttt(name, quiet=1)
-    return tuple(value) if value is not None else None
-
-
-class ReversibleAlignment:
-    """Track the transforms applied to one candidate and its scene products."""
-
-    def __init__(self):
-        self.owner = self.delta = None
-        self.moved = {}
-        self.identities = {}
-
-    def restore_transform(self, api):
-        objects = set(api.get_names("objects"))
-        for name, (baseline, applied) in self.moved.items():
-            if (name in objects and _ttt(api, name) == applied
-                    and (name not in self.identities or molecule_identity(api, name) == self.identities[name])):
-                api.set_object_ttt(name, baseline or homogeneous_to_ttt(ttt_to_homogeneous(None)), quiet=1)
-        self.moved.clear()
-        self.identities.clear()
-        self.owner = self.delta = None
-
-    def move_products(self, api, owner, products):
-        if owner != self.owner or self.delta is None:
-            return
-        for name in set(api.get_names("objects")) & set(products):
-            if api.get_type(name) == "object:group":
-                continue
-            baseline = _ttt(api, name)
-            identity = molecule_identity(api, name) if api.get_type(name) == "object:molecule" else None
-            if name in self.moved and self.identities.get(name) == identity:
-                continue
-            matrix = mat4_multiply(self.delta, ttt_to_homogeneous(baseline))
-            api.set_object_ttt(name, homogeneous_to_ttt(matrix), quiet=1)
-            self.moved[name] = (baseline, _ttt(api, name))
-            if identity is not None:
-                self.identities[name] = identity
-
-
-
 class RowReferenceAlignment(ReversibleAlignment):
     """Fit the current CSV row to its existing reference object."""
 
@@ -294,7 +187,7 @@ class RowReferenceAlignment(ReversibleAlignment):
         super().__init__()
         self.key = None
 
-    def sync(self, api, owner, reference, products):
+    def sync(self, api, owner, reference, products, *, scene=None):
         key = None
         if owner and reference:
             key = (owner, molecule_identity(api, owner), reference, molecule_identity(api, reference))
@@ -315,7 +208,7 @@ class RowReferenceAlignment(ReversibleAlignment):
         rows, refs = zip(*pairs)
         self.owner, self.delta = owner, fit_rigid_transform(rows, refs).matrix
         try:
-            self.move_products(api, owner, {owner, *products})
+            self.move_products(api, owner, {owner, *products}, scene=scene)
             api.center(target, state=1, origin=0, animate=0)
         except Exception:
             self.restore_transform(api)
@@ -376,7 +269,7 @@ class ReferenceTrack(ReversibleAlignment):
         finally:
             api.delete(source)
 
-    def apply(self, api, owner, config, products):
+    def apply(self, api, owner, config, products, *, scene=None):
         self.suspend(api)
         ref_name = self.name
         ref = _scope(ref_name, "")
@@ -396,7 +289,12 @@ class ReferenceTrack(ReversibleAlignment):
             move_row = config["direction"] == "row_to_reference"
             fit = fit_rigid_transform(rows, refs) if move_row else fit_rigid_transform(refs, rows)
             self.owner, self.delta = owner, fit.matrix
-            self.move_products(api, owner, {owner, *products} if move_row else {ref_name})
+            self.move_products(
+                api,
+                owner,
+                {owner, *products} if move_row else {ref_name},
+                scene=scene if move_row else None,
+            )
             if move_row:
                 api.center(ref, state=1, origin=0, animate=0)
             else:

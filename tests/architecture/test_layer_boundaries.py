@@ -60,7 +60,6 @@ LEGACY_CROSS_LAYER_RATCHET = frozenset(
         ("collections/plugin.py", "pymolplugins.annotation.panel_style", "workspace->annotation"),
         ("core/parameters.py", "pymolplugins.host.completion", "L0->upper"),
         ("host/compare_structures.py", "pymolplugins.annotation.compare_scene", "host->annotation"),
-        ("host/compare_structures.py", "pymolplugins.annotation.comparison", "host->annotation"),
         ("host/compare_structures.py", "pymolplugins.annotation.panel_style", "host->annotation"),
         ("host/focus_pocket.py", "pymolplugins.annotation.bundle_view", "host->annotation"),
         ("host/focus_pocket.py", "pymolplugins.annotation.compare_scene", "host->annotation"),

@@ -7,10 +7,15 @@ from uuid import uuid4
 from pymol import cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
-from pymolplugins.annotation.compare_scene import CompareScene
-from pymolplugins.annotation.comparison import (
-    COLORS, METHODS, ComparisonAlignment, Overlay, _style_overlay, bake_comparison_pose,
+from pymolplugins.alignment import (
+    COMPARISON_METHODS as METHODS,
+    OVERLAY_COLORS as COLORS,
+    ComparisonAlignmentSpec as ComparisonAlignment,
+    ComparisonOverlay as Overlay,
+    bake_object_pose,
+    style_comparison_overlay,
 )
+from pymolplugins.annotation.compare_scene import CompareScene
 from pymolplugins.annotation.panel_style import apply_style
 from pymolplugins.core.pymol_display import display_updates
 from pymolplugins.presentation.presets import loaded_molecules
@@ -418,7 +423,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
             try:
                 overlay = _stage_overlay(source, color, bool(self.alignment))
                 if self.alignment:
-                    self.rmsds[source] = self.alignment.apply(overlay)
+                    self.rmsds[source] = self.alignment.apply(overlay, api=cmd)
                     cmd.disable(overlay.name)
             except Exception as error:
                 if overlay is not None:
@@ -480,8 +485,8 @@ def _stage_overlay(source, color, align):
             raise ValueError(f"{source} has no atoms in the displayed state.")
         cmd.disable(name)
         if align:
-            bake_comparison_pose(name)
-        _style_overlay(name, color)
+            bake_object_pose(cmd, name)
+        style_comparison_overlay(cmd, name, color)
     except Exception:
         cmd.delete(name)
         raise
@@ -502,7 +507,7 @@ def _stage_comparison_steps(sources, reference, method, mobile_filter, target_fi
                     alignment = ComparisonAlignment(overlay.name, method, mobile_filter, target_filter)
                 else:
                     try:
-                        notes[source] = alignment.apply(overlay)
+                        notes[source] = alignment.apply(overlay, api=cmd)
                     except Exception as error:
                         raise ValueError(f"{source} · {error}") from error
                     cmd.disable(overlay.name)

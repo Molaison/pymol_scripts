@@ -1,46 +1,40 @@
 """Session-local overlays and alignment for the Review candidate table."""
 
 from dataclasses import dataclass
-from math import isfinite
 from threading import Event
 from uuid import uuid4
 
 from pymol import cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from pymolplugins.alignment import (
+    COMPARISON_METHODS as METHODS,
+    OVERLAY_COLORS as COLORS,
+    ComparisonAlignmentSpec,
+    ComparisonOverlay as Overlay,
+    align_comparison_copy,
+    bake_object_pose,
+    molecular_scope as _molecular_scope,
+    preserve_alignment_selections,
+    style_comparison_overlay,
+)
 from pymolplugins.core.pymol_display import display_updates
+from pymolplugins.scene import molecule_identity
 from .compare_scene import CompareScene
 from .panel_style import ElidedLabel
-from .reference_track import molecule_identity, preserve_alignment_selections
-
-
-COLORS = ("marine", "salmon", "forest", "purple", "orange", "teal", "violet", "sand")
-METHODS = (
-    ("Sequence (align)", "align"),
-    ("Structure (super)", "super"),
-    ("Matching atom IDs (fit)", "fit"),
-    ("Atom order (pair_fit)", "pair_fit"),
-)
-
-
-@dataclass
-class Overlay:
-    label: str
-    color: str
-    name: str = ""
-    future: object = None
-    cancel: object = None
 
 
 @dataclass(frozen=True)
-class ComparisonAlignment:
-    reference: str
-    method: str
-    mobile_filter: str
-    target_filter: str
-
-    def apply(self, overlay):
-        return _align_copy(overlay, self.reference, self.method, self.mobile_filter, self.target_filter)
+class ComparisonAlignment(ComparisonAlignmentSpec):
+    def apply(self, overlay, *, api=None):
+        return _align_copy(
+            overlay,
+            self.reference,
+            self.method,
+            self.mobile_filter,
+            self.target_filter,
+            api=api,
+        )
 
 
 class ComparisonBar(QtWidgets.QWidget):
@@ -115,85 +109,27 @@ class ComparisonBar(QtWidgets.QWidget):
 
 
 def molecular_scope(name):
-    if not name or name not in cmd.get_names("objects"):
-        raise ValueError("The structure is no longer loaded.")
-    objects = cmd.get_object_list(f"%{name}") if cmd.get_type(name) == "object:group" else [name]
-    molecules = [f"%{obj}" for obj in objects if cmd.get_type(obj) == "object:molecule"]
-    if not molecules:
-        raise ValueError("Choose a molecular structure.")
-    return "(" + " or ".join(molecules) + ")"
+    return _molecular_scope(cmd, name)
 
 
 def _style_overlay(name, color):
-    cmd.hide("everything", name)
-    cmd.show("cartoon", f"%{name} and polymer")
-    cmd.show("sticks", f"%{name} and not polymer and not solvent")
-    cmd.color(color, name)
-    cmd.set("cartoon_transparency", 0.45, name)
+    style_comparison_overlay(cmd, name, color)
 
 
 def bake_comparison_pose(name):
     """Preserve the displayed pose when removing inherited object matrices."""
-    selection = f"%{name}"
-    coords = cmd.get_coords(selection, state=1)
-    cmd.matrix_reset(name, state=1, mode=1)
-    cmd.matrix_reset(name, state=1, mode=2)
-    cmd.load_coords(coords, selection, state=1)
+    bake_object_pose(cmd, name)
 
 
-def _align_copy(overlay, target, method, mobile_filter, target_filter):
-    token = uuid4().hex[:12]
-    trial = f"sa_compare_{token}"
-    mobile_mask = f"sa_compare_mobile_{token}"
-    target_mask = f"sa_compare_reference_{token}"
-    target_copy = f"sa_compare_target_{token}"
-    pairs = f"sa_compare_pairs_{token}"
-    fitted = False
-    try:
-        cmd.create(trial, f"%{overlay.name}", source_state=1, target_state=1, zoom=0)
-        bake_comparison_pose(trial)
-        cmd.disable(trial)
-        cmd.select(mobile_mask, mobile_filter, state=1)
-        cmd.select(target_mask, f"{molecular_scope(target)} and ({target_filter})", state=1)
-        cmd.create(target_copy, f"%{target_mask}", source_state=1, target_state=1, zoom=0)
-        cmd.disable(target_copy)
-        bake_comparison_pose(target_copy)
-        mobile = f"%{trial} and %{mobile_mask}"
-        reference = f"%{target_copy}"
-        counts = (cmd.count_atoms(mobile), cmd.count_atoms(reference))
-        if min(counts) < 3:
-            raise ValueError("Each selection needs at least three atoms.")
-        if method == "pair_fit":
-            if counts[0] != counts[1]:
-                raise ValueError("Atom order requires equal selection sizes.")
-            rmsd = cmd.pair_fit(mobile, reference, quiet=1)
-        elif method == "fit":
-            rmsd = cmd.fit(mobile, reference, mobile_state=1, target_state=1,
-                           matchmaker=0, cycles=0, object=pairs, quiet=1)
-            if rmsd >= 0 and len(cmd.get_raw_alignment(pairs)) < 3:
-                raise ValueError("Fewer than three atom identifiers matched.")
-        else:
-            with preserve_alignment_selections(cmd):
-                rmsd, matched, *_ = getattr(cmd, method)(mobile, reference, mobile_state=1, target_state=1, quiet=1)
-            if matched < 3:
-                raise ValueError("Fewer than three atoms aligned.")
-        if not isfinite(rmsd) or rmsd < 0:
-            raise ValueError("PyMOL could not align these selections.")
-        _style_overlay(trial, overlay.color)
-        fitted = True
-    finally:
-        cmd.delete(mobile_mask)
-        cmd.delete(target_mask)
-        cmd.delete(target_copy)
-        cmd.delete(pairs)
-        if not fitted:
-            cmd.delete(trial)
-    # PyMOL can retain selection references after deleting an aligned object.
-    # Keep fresh native names while the list retains the same candidate ID.
-    cmd.delete(overlay.name)
-    overlay.name = trial
-    cmd.enable(trial)
-    return rmsd
+def _align_copy(overlay, target, method, mobile_filter, target_filter, *, api=None):
+    return align_comparison_copy(
+        cmd if api is None else api,
+        overlay,
+        target,
+        method,
+        mobile_filter,
+        target_filter,
+    )
 
 
 def _alignment_dialog(parent, overlays, references):

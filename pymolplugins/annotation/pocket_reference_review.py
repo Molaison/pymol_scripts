@@ -8,15 +8,20 @@ from typing import Optional
 from pymol import cmd, util
 from pymol.Qt import QtCore, QtWidgets
 
+from pymolplugins.alignment import (
+    ligand_anchor_pairs,
+    ligand_atom_coordinates,
+)
 from pymolplugins.core.math3d import fit_rigid_transform
 from pymolplugins.core.pymol_display import display_updates
+from pymolplugins.scene import molecule_identity
 from .compare_scene import _geometry_signature
 from .pocket_analysis import ContactChange, _aligned_pose, _distance_sq, capture_snapshot
 from .pocket_candidate_overlay import draw_pocket_interactions, load_fragment
 from .pocket_details import _contact_tip, _endpoint, _table
 from .pocket_variants import LIGAND, PROTEIN, aligned_fragment, bonds_by_site, residues
 from .provenance import source_version_token
-from .reference_track import ligand_anchor_pairs, ligand_atom_coordinates, molecule_identity, reference_track_configs
+from .reference_track import reference_track_configs
 
 
 @dataclass(frozen=True)
