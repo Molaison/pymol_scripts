@@ -549,6 +549,15 @@ class AnnotationShortcuts(QtCore.QObject):
         panel = self.panel
         window = widget.window()
         inside_review = widget is panel or panel.isAncestorOf(widget) or window.property("annotationNavigation")
+
+        cluster = getattr(panel, "_cluster_dialog", None)
+        if cluster is not None and window is cluster:
+            if cluster.result is None or cluster.future is not None or not cluster.is_current():
+                return False
+            # Left/Right step the displayed structures from the results table.
+            if widget is cluster.table or cluster.table.isAncestorOf(widget):
+                return True
+            inside_review = True
         in_host = main is not None and window is main
         if not (inside_review or in_host):
             return False

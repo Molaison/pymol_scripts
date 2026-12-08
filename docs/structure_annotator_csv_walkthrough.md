@@ -73,7 +73,9 @@ design_a,structures/model_a.pdb,0.82,典型模式
 
 在 **Review → Cluster…** 对当前 Filter 命中的候选聚类。选择 **Sequence**（MMseqs2）、**Structure**（Foldseek）或 **Sequence and structure**（同时属于同一序列簇和同一结构簇）。多链结构填要比较的蛋白链 ID，例如 binder 的链。序列也可从 CSV 的序列列读取。覆盖率要求比对覆盖两侧各自的长度。
 
-在 **Representative score** 选一列或填组合表达式，例如 `ipsae - 0.1 * rmsd`，再选分数越高或越低越好。列名有空格时用反引号。缺失与计算无效的分数排在末尾，同分按原始行序。改分数后点 **Show representatives** 可重选代表，不会重跑聚类。选择簇后点 **Show cluster members** 查看该簇，**Full filtered list** 返回完整筛选结果。状态栏显示跳过的行数，悬停可看原因。
+在 **Representative score** 选一列或填组合表达式，例如 `ipsae - 0.1 * rmsd`，再选分数越高或越低越好。列名有空格时用反引号。缺失与计算无效的分数排在末尾，同分按原始行序。改分数后点 **Representatives** 可重选代表，不会重跑聚类。选择簇后点 **Members** 查看该簇，**Full list** 返回完整筛选结果。状态栏显示跳过的行数，悬停可看原因。
+
+聚类结果窗口中按 **← / →** 切换当前列表里显示的结构。选 **Representatives** 时逐个查看代表，选 **Members** 时查看该簇内的成员。**↑ / ↓** 仍用于选择聚类结果行。
 
 SSH 数据源默认使用源服务器的结构路径执行聚类，分组结果返回本机。在 **Run on** 选执行环境。Windows 与 SSH 会检查 PATH、常见 Conda 和虚拟环境目录，并验证工具是否能运行。点 **Check dependencies** 查看版本、路径和缺失项。**Install dependencies…** 复用可用环境，并在需要时把缺失工具装到所选 SSH 账户或 Windows 用户的专用目录。
 

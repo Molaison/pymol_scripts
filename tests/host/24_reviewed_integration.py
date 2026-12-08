@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 GIT = "C:/Users/ADMIN/scoop/apps/git/2.46.1/cmd/git.exe"
 CHECKS = ("installation", "render", "collections", "csv", "annotation_versions", "batch_draft", "identity",
-          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views")
+          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard")
 
 
 def dependencies(name):
@@ -35,7 +35,7 @@ def dependencies(name):
     if name not in ("installation", "render"):
         required.add("render")
     if name in ("annotation_versions", "batch_draft", "identity", "appearance",
-                "ai_mapping", "batch_review", "lifecycle", "reference_views"):
+                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard"):
         required.add("csv")
     if name in ("batch_review", "lifecycle"):
         required.add("batch_draft")
@@ -538,6 +538,72 @@ class Acceptance:
         panel._back_to_review()
         return {"draft_preserved": ["output", "commands", "save_b", "on_error"],
                 "preload_paused_in_batch": True, "preload_resumed_in_review": True}
+
+    def cluster_keyboard(self):
+        from pymolplugins.annotation import cluster_widgets
+
+        panel, state = self.panel, self.annotation.STATE
+        ids = [entry.id for entry in state.entries]
+        result = {"groups": dict(zip(ids, ("a", "a", "b"))), "skipped": {}}
+
+        def idle():
+            self.wait(lambda: not panel._csv_task_id and panel._pending_navigation is None)
+
+        activation = self.app.activeModalWidget()
+        if activation is not None and activation.windowTitle() == "Activation":
+            activation.reject()
+        self.wait(lambda: self.app.activeModalWidget() is None)
+        panel._show_clustering()
+        dialog = panel._cluster_dialog
+        with patch.object(cluster_widgets, "cluster_on_source", return_value=result):
+            self.click(dialog.run)
+            self.wait(lambda: dialog.future is None)
+            idle()
+
+        dialog.raise_()
+        dialog.activateWindow()
+        self.app.processEvents()
+
+        def press(widget, key):
+            widget.setFocus()
+            self.app.processEvents()
+            self.QTest.keyClick(widget, key)
+            idle()
+
+        def displayed():
+            name = state.current_object
+            assert name in self.cmd.get_names("objects", enabled_only=1)
+            return state.current_entry_id(), name
+
+        keys = self.QtCore.Qt
+        assert state.cluster_scope["title"] == "Cluster representatives"
+        assert len(state.entries) == 2
+        start = displayed()
+        press(dialog.table, keys.Key_Right)
+        assert displayed()[0] != start[0] and displayed()[1] != start[1]
+        press(dialog.table, keys.Key_Left)
+        assert displayed()[0] == start[0]
+
+        press(dialog.table, keys.Key_Down)
+        assert dialog.table.currentIndex().row() == 1 and displayed()[0] == start[0]
+        dialog.table.selectRow(next(i for i, row in enumerate(dialog.model.rows) if len(row.members) == 2))
+        self.click(dialog.members)
+        idle()
+        assert [entry.id for entry in state.entries] == ids[:2]
+        first = displayed()
+        press(dialog.table, keys.Key_Right)
+        assert displayed()[0] != first[0] and displayed()[0] in ids[:2]
+        press(dialog.table, keys.Key_Left)
+        assert displayed()[0] == first[0]
+
+        editor = dialog.score.lineEdit()
+        editor.setText("score")
+        editor.setCursorPosition(2)
+        press(editor, keys.Key_Right)
+        assert editor.cursorPosition() == 3 and displayed()[0] == first[0]
+        dialog.close()
+        return {"representatives": 2, "members": 2, "structure_navigation": "Left/Right",
+                "cluster_row_selection": "Up/Down", "score_editor_preserved": True}
 
     def reference_views(self):
         import numpy as np
