@@ -1,5 +1,6 @@
 """A single native workflow, with asynchronous HTTP and main-thread PyMOL calls."""
 import json
+import math
 import os
 from pathlib import Path
 import threading
@@ -20,6 +21,29 @@ from .preview import ConditionPreview, layers_for_view
 from .ui import CompactLabel, Disclosure, button, collapsible, menu_button, primary
 
 Signal = getattr(QtCore, "Signal", None) or QtCore.pyqtSignal
+
+
+def _centroid_defaults(structure):
+    editors = structure.get("condition_editors", {}).get("centroids", {})
+    defaults, unresolved = [], []
+    for condition, chains in editors.items():
+        if not any(row.get("target") is not None for row in chains):
+            continue
+        for row in chains:
+            if row.get("target") is not None:
+                continue
+            current = row.get("current")
+            if (isinstance(current, (list, tuple)) and len(current) == 3
+                    and all(isinstance(value, (float, int)) and math.isfinite(value) for value in current)):
+                defaults.append({"condition": condition, "chain": row["chain"], "value": list(current)})
+            else:
+                unresolved.append(row["chain"])
+    if unresolved:
+        raise ValueError(
+            "无法为以下链计算当前质心：%s。请手动设置这些链的目标 XYZ，或清除所有链的质心。"
+            % "、".join(unresolved)
+        )
+    return defaults
 
 
 class WorkflowPanel(QtWidgets.QWidget):
@@ -304,7 +328,10 @@ class WorkflowPanel(QtWidgets.QWidget):
         sampling.addRow("轨迹保存间隔（步）", self.trajectory_stride)
         self.sampling_toggle = collapsible("高级采样", advanced, layout)
         self.generate_button = primary(button("验证并生成", self.generate, layout))
-        self.generate_button.setToolTip("提交时固定输入修订和后端。\n输入改变后，旧任务结果不会覆盖当前结构。")
+        self.generate_button.setToolTip(
+            "已设置任一链的质心时，会用当前质心补齐空白目标并保存。\n"
+            "提交时固定输入修订和后端。输入改变后，旧任务结果不会覆盖当前结构。"
+        )
         layout.addStretch()
 
     def _build_results(self):
@@ -848,19 +875,63 @@ class WorkflowPanel(QtWidgets.QWidget):
         try:
             self.bridge.assert_current(self.current)
             view = self.sessions[self.current]["view"]
-            editors = view.get("structure", {}).get("condition_editors", {})
-            for chains in editors.get("centroids", {}).values():
-                missing = [item["chain"] for item in chains if item.get("target") is None]
-                if 0 < len(missing) < len(chains):
-                    raise ValueError(
-                        "C_CENTROID 缺少以下链的目标质心：%s。请设置全部链的质心，或清除所有质心。"
-                        % "、".join(missing)
-                    )
-            payload = {"job_id": uuid.uuid4().hex, "session_id": self.current,
-                       "revision": view["revision"], "options": self.generation_options()}
+            options = self.generation_options()
+            defaults = _centroid_defaults(view.get("structure", {}))
         except Exception as error:
             self._error(error)
             return
+        if defaults:
+            self._fill_generation_centroids(self.current, view["revision"], options, defaults)
+        else:
+            self._submit_generation(self.current, view["revision"], options)
+
+    def _fill_generation_centroids(self, sid, revision, options, defaults):
+        api = self.api
+        chains = "、".join(item["chain"] for item in defaults)
+
+        def fill():
+            updated_revision = revision
+            error = None
+            try:
+                for item in defaults:
+                    result = api.edit(sid, updated_revision, "centroids",
+                                      {**item, "expected_revision": updated_revision})
+                    if result["session_id"] != sid:
+                        raise ValueError("补齐链质心时收到不同的输入会话。")
+                    updated_revision = result["structure"]["revision"]
+            except Exception as caught:
+                error = caught
+            # Reload even after a failed edit so the panel reflects any saved changes.
+            try:
+                latest = api.view(sid)
+            except Exception:
+                if error is not None:
+                    raise error
+                raise
+            if error is None and latest["revision"] != updated_revision:
+                error = ValueError("补齐链质心期间输入已改变，请检查最新修订后再生成。")
+            return latest, error
+
+        def filled(result):
+            if self.current != sid or self.api is not api:
+                return
+            latest, error = result
+            if latest["session_id"] != sid:
+                raise ValueError("无法确认补齐链质心后的输入会话。")
+            self._activate_view(latest)
+            if error is not None:
+                self._error(error)
+                return
+            if _centroid_defaults(latest["structure"]):
+                raise ValueError("服务端仍有未设置的链质心，请检查当前输入。")
+            self._submit_generation(sid, latest["revision"], options,
+                                    "已补齐链 %s 的当前质心，正在验证并提交…" % chains)
+
+        self.request(fill, filled, "正在用当前质心补齐链 %s…" % chains)
+
+    def _submit_generation(self, sid, revision, options, message="正在验证并提交…"):
+        payload = {"job_id": uuid.uuid4().hex, "session_id": sid,
+                   "revision": revision, "options": options}
         self.job_data = payload
         self.job_api = self.api
         self.job_active = True
@@ -874,7 +945,7 @@ class WorkflowPanel(QtWidgets.QWidget):
             if isinstance(error, ApiError) and error.status in (400, 401, 403, 404, 409, 422, 429):
                 self.job_active = False
             self._error(error)
-        self.request(lambda: self.job_api.submit(payload), self._handle_job, "正在验证并提交…", failed)
+        self.request(lambda: self.job_api.submit(payload), self._handle_job, message, failed)
 
     def _handle_job(self, result):
         if not self.job_data or result.get("job_id") != self.job_data["job_id"]:
