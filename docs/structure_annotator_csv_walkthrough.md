@@ -75,13 +75,15 @@ design_a,structures/model_a.pdb,0.82,典型模式
 
 在 **Representative score** 选一列或填组合表达式，例如 `ipsae - 0.1 * rmsd`，再选分数越高或越低越好。列名有空格时用反引号。缺失与计算无效的分数排在末尾，同分按原始行序。改分数后点 **Representatives** 可重选代表，不会重跑聚类。选择簇后点 **Members** 查看该簇，**Full list** 返回完整筛选结果。状态栏显示跳过的行数，悬停可看原因。
 
-聚类结果窗口中按 **← / →** 切换当前列表里显示的结构。选 **Representatives** 时逐个查看代表，选 **Members** 时查看该簇内的成员。**↑ / ↓** 仍用于选择聚类结果行。
+聚类后点击 PyMOL 的 3D viewer，按 **← / →** 切换当前显示的结构。选 **Representatives** 时逐个查看代表，选 **Members** 时查看该簇内的成员。聚类结果窗口也支持左右键，**↑ / ↓** 用于选择聚类结果行。
 
 SSH 数据源默认使用源服务器的结构路径执行聚类，分组结果返回本机。在 **Run on** 选执行环境。Windows 与 SSH 会检查 PATH、常见 Conda 和虚拟环境目录，并验证工具是否能运行。点 **Check dependencies** 查看版本、路径和缺失项。**Install dependencies…** 复用可用环境，并在需要时把缺失工具装到所选 SSH 账户或 Windows 用户的专用目录。
 
 Windows 选择 **Windows (native)** 可直接运行 MMseqs2 序列聚类。要从结构提取序列，还需要 Gemmi。Foldseek 结构聚类可选 **WSL** 或源 **SSH** 服务器。 [MMseqs2](https://github.com/soedinglab/MMseqs2) · [Foldseek](https://github.com/steineggerlab/foldseek) · [Gemmi](https://gemmi.readthedocs.io/en/stable/mol.html)
 
 ## 叠加与对齐结构
+
+通过 **Compare → Sequence differences…** 选择参考和两侧的蛋白链。差异表列出相对于参考的替换、插入和缺失，并按结构内的残基号在 3D viewer 高亮。对话框跟随当前 row。结果基于已加载结构中的残基。
 
 在 **Review** 的表格里按 **Ctrl** 点选候选，把该结构作为彩色副本叠加到当前结构。再点一次移除。普通点选继续切换当前候选。用 **Pin current** 保留当前结构以便之后切换，用 **Frame all** 将视角缩放到所有可见的比较对象。
 

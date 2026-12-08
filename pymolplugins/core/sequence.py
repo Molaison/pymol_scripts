@@ -440,6 +440,48 @@ def index_atom_streams(
     return build_sequence_index(records)
 
 
+def align_sequence_positions(left: str, right: str) -> Tuple[Tuple[Optional[int], Optional[int]], ...]:
+    """Return global alignment columns as zero-based positions, with None for gaps."""
+    if left == right:
+        return tuple((i, i) for i in range(len(left)))
+    # A rolling score row and one-byte traceback keep memory bounded per cell.
+    width = len(right) + 1
+    directions = [bytearray(width) for _ in range(len(left) + 1)]
+    gap = -2
+    previous = [j * gap for j in range(width)]
+    for i, letter in enumerate(left, 1):
+        current = [i * gap]
+        trace = directions[i]
+        for j, other in enumerate(right, 1):
+            diagonal = previous[j - 1] + (2 if letter == other else -1)
+            delete = previous[j] + gap
+            insert = current[j - 1] + gap
+            if diagonal >= delete and diagonal >= insert:
+                current.append(diagonal)
+            elif delete >= insert:
+                current.append(delete)
+                trace[j] = 1
+            else:
+                current.append(insert)
+                trace[j] = 2
+        previous = current
+
+    columns = []
+    i, j = len(left), len(right)
+    while i or j:
+        direction = directions[i][j]
+        if i and j and direction == 0:
+            i, j = i - 1, j - 1
+            columns.append((i, j))
+        elif i and (not j or direction == 1):
+            i -= 1
+            columns.append((i, None))
+        else:
+            j -= 1
+            columns.append((None, j))
+    return tuple(reversed(columns))
+
+
 def residue_token(residue: ResidueRecord) -> str:
     """Encode a residue without losing the identity of modified components."""
     return EXTENDED_RESIDUE_CODES.get(residue.resn, "({})".format(residue.resn))

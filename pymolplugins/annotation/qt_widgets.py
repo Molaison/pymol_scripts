@@ -529,16 +529,37 @@ class AnnotationShortcuts(QtCore.QObject):
         if event.modifiers() or event.key() not in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right):
             return False
         panel = self.panel
-        if not panel.isVisible() or self.app.activeModalWidget() or self.app.activePopupWidget():
+        if self.app.activeModalWidget() or self.app.activePopupWidget():
             return False
         button = panel.prev_btn if event.key() == QtCore.Qt.Key_Left else panel.next_btn
-        if not button.isEnabled() or not self._navigation_target(widget):
+        if not button.isEnabled():
+            return False
+        if not self._cluster_viewer_target(widget) and (
+                not panel.isVisible() or not self._navigation_target(widget)):
             return False
         event.accept()
         if event.type() == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
             # Use the existing action without transferring mouse or keyboard focus.
             button.click()
         return True
+
+    def _cluster_viewer_target(self, widget):
+        from pymol.gui import get_qtwindow
+        from .plugin import STATE
+
+        if not STATE.cluster_scope or not isinstance(widget, QtWidgets.QWidget):
+            return False
+        main = get_qtwindow()
+        if main is None or widget.window() is not main:
+            return False
+        viewport = getattr(main, "pymolwidget", None)
+        if viewport is not None and (widget is viewport or viewport.isAncestorOf(widget)):
+            return True
+        if widget is getattr(main, "lineedit", None):
+            # The 3D viewport uses the command line as its Qt focus proxy.
+            dispatcher = getattr(main, "_pp_navigation_keys", None)
+            return not widget.text() or bool(dispatcher and dispatcher.scene_clicked)
+        return False
 
     def _navigation_target(self, widget):
         from pymol.gui import get_qtwindow

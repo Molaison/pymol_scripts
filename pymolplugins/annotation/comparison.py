@@ -240,6 +240,8 @@ class ReviewComparison:
         self.pocket = PocketComparison(panel, owner, molecular_scope)
         panel.pocket_summary_action.triggered.connect(self._pocket_selected)
         panel.pocket_reference_action.triggered.connect(self._pocket_reference)
+        panel.sequence_differences_action.triggered.connect(self.show_sequence_differences)
+        self._sequence_dialog = None
         panel.protein_interface_action.triggered.connect(lambda: self._pocket_selected(choose_proteins=True))
         self.timer = QtCore.QTimer(panel)
         self.timer.setInterval(35)
@@ -343,6 +345,35 @@ class ReviewComparison:
         self.scene_sources[key] = name, visible, molecule_identity(cmd, name)
         cmd.disable(name)
         return rmsd
+
+    def _sequence_inputs(self):
+        owner = self.owner.STATE.current_object
+        if not owner:
+            return "", ()
+        reference = [(name, label) for name, label, _ in self.panel._fixed_reference_objects()]
+        reference.extend(
+            (track.name, track.label + (" · " + track.config["selection"] if track.config["selection"] else ""))
+            for track in self.panel._reference_tracks.values()
+            if track.owner == owner and track.loaded(cmd, track.key)
+        )
+        return owner, tuple(reference)
+
+    def show_sequence_differences(self):
+        from .sequence_differences import SequenceDifferencesDialog
+
+        dialog = getattr(self, "_sequence_dialog", None)
+        if dialog is None:
+            if not self._sequence_inputs()[1]:
+                self.panel._show_error("Load a fixed reference or add one under References… first.")
+                return
+            dialog = self._sequence_dialog = SequenceDifferencesDialog(self.panel, self._sequence_inputs)
+            dialog.finished.connect(self._sequence_dialog_closed)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _sequence_dialog_closed(self):
+        self._sequence_dialog = None
 
     def _pocket_selected(self, *, choose_proteins=False):
         entries = tuple(self.panel._entries_by_id[key] for key in self.panel.review.targets())
@@ -484,6 +515,9 @@ class ReviewComparison:
             return
         self.scene.stop()
         self.timer.stop()
+        dialog = getattr(self, "_sequence_dialog", None)
+        if dialog is not None:
+            dialog.close()
         self.alignment = None
         with display_updates(cmd):
             self.pocket.clear()

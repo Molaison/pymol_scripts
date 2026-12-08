@@ -117,6 +117,7 @@ def _header(panel, layout):
     compare_menu = QtWidgets.QMenu(panel.compare_toggle)
     compare_menu.addAction("Align loaded objects…", show_comparison_from_toolkit)
     compare_menu.addSeparator()
+    panel.sequence_differences_action = compare_menu.addAction("Sequence differences…")
     panel.pocket_summary_action = compare_menu.addAction("Pocket changes")
     panel.pocket_reference_action = compare_menu.addAction("Pocket changes · Reference track")
     panel.pocket_reference_action.setEnabled(False)

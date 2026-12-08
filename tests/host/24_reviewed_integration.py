@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 GIT = "C:/Users/ADMIN/scoop/apps/git/2.46.1/cmd/git.exe"
 CHECKS = ("installation", "render", "collections", "csv", "annotation_versions", "batch_draft", "identity",
-          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard")
+          "appearance", "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison")
 
 
 def dependencies(name):
@@ -35,7 +35,7 @@ def dependencies(name):
     if name not in ("installation", "render"):
         required.add("render")
     if name in ("annotation_versions", "batch_draft", "identity", "appearance",
-                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard"):
+                "ai_mapping", "batch_review", "lifecycle", "reference_views", "cluster_keyboard", "sequence_comparison"):
         required.add("csv")
     if name in ("batch_review", "lifecycle"):
         required.add("batch_draft")
@@ -602,8 +602,81 @@ class Acceptance:
         press(editor, keys.Key_Right)
         assert editor.cursorPosition() == 3 and displayed()[0] == first[0]
         dialog.close()
+        panel.workspace_window.hide()
+        try:
+            self.window.raise_()
+            self.window.activateWindow()
+            viewport = self.window.pymolwidget
+            self.QTest.mouseClick(viewport, keys.LeftButton, pos=self.QtCore.QPoint(10, 20))
+            self.app.processEvents()
+            focus = self.app.focusWidget() or viewport
+            assert focus.window() is self.window
+            press(focus, keys.Key_Right)
+            assert displayed()[0] != first[0] and displayed()[0] in ids[:2]
+            press(focus, keys.Key_Left)
+            assert displayed()[0] == first[0]
+        finally:
+            panel.workspace_window.show()
         return {"representatives": 2, "members": 2, "structure_navigation": "Left/Right",
-                "cluster_row_selection": "Up/Down", "score_editor_preserved": True}
+                "viewer_with_review_hidden": True, "cluster_row_selection": "Up/Down",
+                "score_editor_preserved": True}
+
+    def sequence_comparison(self):
+        cmd, panel, state = self.cmd, self.panel, self.annotation.STATE
+        fixture = self.inputs / "sequence_difference"
+        fixture.mkdir()
+        sequences = {"row": "ACDEFGHIKLMNPQRSTVWY", "reference": "ACNEFAGHIKLMPQRSTVWY"}
+        for name, seq in sequences.items():
+            cmd.fab(seq, "sequence_fixture")
+            cmd.alter("sequence_fixture", "chain='A'")
+            cmd.save(str(fixture / f"{name}.pdb"), "sequence_fixture")
+            cmd.delete("sequence_fixture")
+        shutil.copyfile(fixture / "row.pdb", fixture / "another_row.pdb")
+        self.table = fixture / "scores.csv"
+        with self.table.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["structure_file", "a", "b"])
+            for file in ("row.pdb", "reference.pdb", "another_row.pdb"):
+                writer.writerow([file, "reference.pdb", "row.pdb"])
+        write_json(fixture / "review.json", {"steps": [
+            {"type": "object", "name": "reference", "fixed": True, "path_column": "a"},
+            {"type": "object", "name": "original", "fixed": True, "path_column": "b"},
+            {"type": "object", "name": "candidate"},
+        ]})
+        self.open_csv()
+        cmd.select("acceptance_user_selection", "acceptance_user and name CA", enable=1)
+        panel.sequence_differences_action.trigger()
+        dialog = panel.comparison._sequence_dialog
+        assert dialog.isVisible() and dialog.reference.count() == 2
+        expected = {"Substitution", "Insertion", "Deletion"}
+        assert {dialog.table.item(i, 0).text() for i in range(dialog.table.rowCount())} == expected
+        assert dialog.table.rowCount() == 3, dialog.status.text()
+        marker = dialog.marker
+        assert dialog.marker_count == 4 and cmd.get_type(marker) == "object:cgo"
+        assert "acceptance_user_selection" in cmd.get_names("selections", enabled_only=1)
+        self.capture(dialog, "21_sequence_differences.png")
+        self.capture(self.window, "22_sequence_highlight.png", gl=True)
+
+        self.click(dialog.highlight)
+        assert marker not in cmd.get_names("objects")
+        self.click(dialog.highlight)
+        assert dialog.marker_count == 4 and cmd.get_type(dialog.marker) == "object:cgo"
+        dialog.reference.setCurrentIndex(1)
+        assert dialog.table.rowCount() == 0 and not dialog.marker
+        dialog.reference.setCurrentIndex(0)
+        assert dialog.table.rowCount() == 3
+        panel._request_navigation(1)
+        self.wait(lambda: panel._pending_navigation is None and not panel._csv_task_id and state.index == 1)
+        self.wait(lambda: dialog.status.text() == "No sequence differences")
+        assert dialog.table.rowCount() == 0 and not dialog.marker
+        panel._request_navigation(2)
+        self.wait(lambda: dialog.table.rowCount() == 3)
+        marker = dialog.marker
+        dialog.close()
+        assert panel.comparison._sequence_dialog is None
+        assert marker not in cmd.get_names("objects")
+        return {"changes": sorted(expected), "reference_choices": 2, "highlighted_atoms": 4,
+                "followed_current_row": True, "removed_highlight_on_close": True}
 
     def reference_views(self):
         import numpy as np
