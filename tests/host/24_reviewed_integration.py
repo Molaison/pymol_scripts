@@ -678,8 +678,68 @@ class Acceptance:
         dialog.close()
         assert panel.comparison._sequence_dialog is None
         assert marker not in cmd.get_names("objects")
+        row_evidence = self._sequence_comparison_rows(fixture, expected)
         return {"changes": sorted(expected), "reference_choices": 2, "highlighted_atoms": 4,
-                "followed_current_row": True, "removed_highlight_on_close": True}
+                "followed_current_row": True, "removed_highlight_on_close": True, "csv_rows": row_evidence}
+
+    def _sequence_comparison_rows(self, fixture, expected):
+        import numpy as np
+
+        cmd, panel, state = self.cmd, self.panel, self.annotation.STATE
+        row_only = fixture / "rows_only"
+        row_only.mkdir()
+        for source in ("row.pdb", "reference.pdb", "another_row.pdb"):
+            shutil.copyfile(fixture / source, row_only / source)
+        self.table = row_only / "rows.csv"
+        self.table.write_text("structure_file\nrow.pdb\nreference.pdb\nanother_row.pdb\n", encoding="utf-8")
+        self.open_csv()
+        assert not panel._fixed_reference_objects()
+        owner = state.current_object
+        owner_coords = cmd.get_coords(f"%{owner}", state=1).copy()
+        cmd.select("acceptance_user_selection", "acceptance_user and name CA", enable=1)
+        target = state.entries[1].id
+
+        panel.sequence_differences_action.trigger()
+        dialog = panel.comparison._sequence_dialog
+        assert dialog.isVisible() and dialog.source.currentData() == "row"
+        assert dialog.reference.currentData() is None and dialog.reference.count() == 3
+        assert dialog.reference.findData(state.current_entry_id()) == -1
+        dialog.reference.setCurrentIndex(dialog.reference.findData(target))
+        self.wait(lambda: dialog.table.rowCount() == 3)
+        assert {dialog.table.item(i, 0).text() for i in range(dialog.table.rowCount())} == expected
+        overlay = dialog.row_overlay.name
+        marker = dialog.marker
+        assert overlay in cmd.get_names("objects", enabled_only=1)
+        assert dialog.marker_count == 4 and cmd.get_type(marker) == "object:cgo"
+        assert "Could not align" not in dialog.status.text(), dialog.status.text()
+        np.testing.assert_array_equal(cmd.get_coords(f"%{owner}", state=1), owner_coords)
+        assert "acceptance_user_selection" in cmd.get_names("selections", enabled_only=1)
+        assert not state.reference_track
+        self.capture(dialog, "23_sequence_csv_row.png")
+
+        panel._request_navigation(1)
+        self.wait(lambda: state.index == 1 and dialog.reference.currentData() is None)
+        assert overlay not in cmd.get_names("objects") and marker not in cmd.get_names("objects")
+        assert dialog.table.rowCount() == 0 and not dialog.row_overlay.name
+        panel._request_navigation(2)
+        self.wait(lambda: state.index == 2 and dialog.table.rowCount() == 3)
+        assert dialog.reference.currentData() == target
+        overlay, marker = dialog.row_overlay.name, dialog.marker
+        dialog.close()
+        assert {overlay, marker}.isdisjoint(cmd.get_names("objects"))
+        assert panel.comparison._sequence_dialog is None
+
+        current = state.current_entry_id()
+        panel.review.selection.restore((current, target), current)
+        panel.sequence_differences_action.trigger()
+        dialog = panel.comparison._sequence_dialog
+        assert dialog.source.currentData() == "row" and dialog.reference.currentData() == target
+        assert state.current_entry_id() == current
+        _, cancel = dialog.row_overlay.pending
+        dialog.close()
+        assert cancel.is_set()
+        return {"without_reference": True, "picked_from_table": True, "followed_row": True,
+                "temporary_objects_removed": True, "cancelled_on_close": True}
 
     def interface_colors(self):
         panel, state, cmd = self.panel, self.annotation.STATE, self.cmd

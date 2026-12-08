@@ -83,7 +83,7 @@ Windows 选择 **Windows (native)** 可直接运行 MMseqs2 序列聚类。要�
 
 ## 叠加与对齐结构
 
-通过 **Compare → Sequence differences…** 选择参考和两侧的蛋白链。差异表列出相对于参考的替换、插入和缺失，并按结构内的残基号在 3D viewer 高亮。对话框跟随当前 row。结果基于已加载结构中的残基。
+打开 **Compare → Sequence differences…**，在 **Compare with** 选择 **CSV row** 或 **Reference**，再选择目标和两侧蛋白链。在表格里额外选中一行也可带入对照目标。差异表列出当前行相对于目标的替换、插入和缺失，并按结构中的残基号在 3D viewer 高亮。对话框跟随当前行，CSV 对照行的临时结构在关闭窗口后移除。
 
 在 **Review** 的表格里按 **Ctrl** 点选候选，把该结构作为彩色副本叠加到当前结构。再点一次移除。普通点选继续切换当前候选。用 **Pin current** 保留当前结构以便之后切换，用 **Frame all** 将视角缩放到所有可见的比较对象。
 

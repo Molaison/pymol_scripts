@@ -347,26 +347,42 @@ class ReviewComparison:
         return rmsd
 
     def _sequence_inputs(self):
-        owner = self.owner.STATE.current_object
+        state = self.owner.STATE
+        owner, row = state.current_object, state.current_entry_id()
         if not owner:
-            return "", ()
+            return "", row, ()
         reference = [(name, label) for name, label, _ in self.panel._fixed_reference_objects()]
         reference.extend(
             (track.name, track.label + (" · " + track.config["selection"] if track.config["selection"] else ""))
             for track in self.panel._reference_tracks.values()
             if track.owner == owner and track.loaded(cmd, track.key)
         )
-        return owner, tuple(reference)
+        return owner, row, tuple(reference)
+
+    def _load_sequence_row(self, entry):
+        cancel = Event()
+        future = self.owner._get_bg_executor().submit(
+            self.owner._materialize_entry, entry, self.owner._materialization_context(),
+            cancel_event=cancel,
+        )
+        return future, cancel
 
     def show_sequence_differences(self):
         from .sequence_differences import SequenceDifferencesDialog
 
         dialog = getattr(self, "_sequence_dialog", None)
         if dialog is None:
-            if not self._sequence_inputs()[1]:
-                self.panel._show_error("Load a fixed reference or add one under References… first.")
+            state = self.owner.STATE
+            owner, current, references = self._sequence_inputs()
+            entries = state.all_entries if state.source_mode == "csv" else ()
+            if not owner or (not references and not any(entry.id != current for entry in entries)):
+                self.panel._show_error("Open a row with a reference or at least one other CSV row.")
                 return
-            dialog = self._sequence_dialog = SequenceDifferencesDialog(self.panel, self._sequence_inputs)
+            selected = [key for key in self.panel.review.targets() if key != current]
+            dialog = self._sequence_dialog = SequenceDifferencesDialog(
+                self.panel, self._sequence_inputs, entries, selected[0] if len(selected) == 1 else None,
+                self._load_sequence_row, self.owner._long_path,
+            )
             dialog.finished.connect(self._sequence_dialog_closed)
         dialog.show()
         dialog.raise_()

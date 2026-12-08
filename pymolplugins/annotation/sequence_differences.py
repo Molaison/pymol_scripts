@@ -1,9 +1,9 @@
-"""Compare the current row with a loaded reference without changing their styles."""
+"""Compare protein chains in the current review row and another structure."""
 
 from collections import Counter, defaultdict
 from uuid import uuid4
 
-from pymol import cmd
+from pymol import CmdException, cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 from pymol.cgo import COLOR, SPHERE
 
@@ -11,6 +11,7 @@ from pymolplugins.core.pymol_display import display_updates
 
 from pymolplugins.core.sequence import align_sequence_positions, index_atom_streams
 from .panel_style import apply_style
+from .reference_track import preserve_alignment_selections
 
 
 CHANGE_COLORS = {
@@ -69,10 +70,102 @@ def _show_chains(control, tracks, preferred):
         control.blockSignals(blocked)
 
 
+def _show_targets(control, items, preferred, placeholder=None):
+    blocked = control.blockSignals(True)
+    try:
+        control.clear()
+        if placeholder:
+            control.addItem(placeholder, None)
+        for key, label in items:
+            control.addItem(label, key)
+        index = control.findData(preferred)
+        control.setCurrentIndex(index if index >= 0 else 0)
+    finally:
+        control.blockSignals(blocked)
+
+
+def _ca_selection(track):
+    indices = [str(res.atom_names["CA"][0]) for res in track.residues if "CA" in res.atom_names]
+    return f"%{track.object} and index {'+'.join(indices)}" if len(indices) >= 3 else ""
+
+
+class SequenceRowOverlay:
+    def __init__(self, load, long_path):
+        self.load = load
+        self.long_path = long_path
+        self.entry = None
+        self.pending = None
+        self.name = ""
+        self.error = ""
+
+    def select(self, entry):
+        if entry is self.entry:
+            return
+        self.clear()
+        if entry is not None:
+            self.entry = entry
+            try:
+                self.pending = self.load(entry)
+            except Exception as error:
+                self.error = str(error).strip() or type(error).__name__
+
+    def finish(self):
+        if self.pending is None or not self.pending[0].done():
+            return False
+        future, _ = self.pending
+        self.pending = None
+        try:
+            from .comparison import _style_overlay
+
+            self.name = f"_sa_sequence_row_{uuid4().hex}"
+            enabled = set(cmd.get_names("selections", enabled_only=1))
+            with display_updates(cmd):
+                try:
+                    cmd.load(self.long_path(future.result().path), self.name, zoom=0, quiet=1)
+                    if cmd.get_type(self.name) != "object:molecule":
+                        raise ValueError("The row did not load as a molecular structure")
+                    _style_overlay(self.name, "gray70")
+                finally:
+                    for selection in enabled - set(cmd.get_names("selections", enabled_only=1)):
+                        cmd.enable(selection)
+        except Exception as error:
+            if self.name:
+                cmd.delete(self.name)
+                self.name = ""
+            self.error = str(error).strip() or type(error).__name__
+        return True
+
+    def align(self, row, target):
+        mobile, stationary = _ca_selection(target), _ca_selection(row)
+        if not mobile or not stationary:
+            return False
+        try:
+            with preserve_alignment_selections(cmd):
+                rmsd, count, *_ = cmd.align(mobile, stationary, cycles=0, quiet=1,
+                                             mobile_state=target.state, target_state=row.state)
+            return count >= 3 and rmsd >= 0
+        except CmdException:
+            return False
+
+    def clear(self):
+        self.entry, self.error = None, ""
+        if self.pending is not None:
+            future, cancel = self.pending
+            self.pending = None
+            cancel.set()
+            future.cancel()
+        if self.name:
+            cmd.delete(self.name)
+            self.name = ""
+
+
 class SequenceDifferencesDialog(QtWidgets.QDialog):
-    def __init__(self, parent, current):
+    def __init__(self, parent, current, entries, selected, load_row, long_path):
         super().__init__(parent)
         self.current = current
+        self.entries = {entry.id: entry for entry in entries}
+        self.row_choice = selected if selected in self.entries else None
+        self.row_overlay = SequenceRowOverlay(load_row, long_path)
         self.snapshot = None
         self.marker = ""
         self.marker_count = 0
@@ -82,21 +175,30 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         self.resize(560, 410)
 
+        self.source = QtWidgets.QComboBox()
+        self.source.addItem("Reference", "reference")
+        if len(self.entries) > 1:
+            self.source.addItem("CSV row", "row")
+            if self.row_choice is not None or not current()[2]:
+                self.source.setCurrentIndex(1)
         self.reference = QtWidgets.QComboBox()
+        self.reference.setMinimumContentsLength(12)
+        self.reference.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.row_chain = QtWidgets.QComboBox()
         self.ref_chain = QtWidgets.QComboBox()
         self.highlight = QtWidgets.QCheckBox("Highlight differences in 3D")
         self.highlight.setChecked(True)
         self.table = QtWidgets.QTableWidget(0, 3, self)
-        self.table.setHorizontalHeaderLabels(("Change", "Row residue", "Reference residue"))
+        self.table.setHorizontalHeaderLabels(("Change", "Current row", "Target residue"))
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.table.verticalHeader().hide()
         self.status = QtWidgets.QLabel()
         form = QtWidgets.QFormLayout()
-        form.addRow("Reference", self.reference)
-        form.addRow("Row chain", self.row_chain)
-        form.addRow("Reference chain", self.ref_chain)
+        form.addRow("Compare with", self.source)
+        form.addRow("Target", self.reference)
+        form.addRow("Current row chain", self.row_chain)
+        form.addRow("Target chain", self.ref_chain)
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(self.table)
@@ -110,7 +212,8 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
         layout.addLayout(footer)
         apply_style(self, "sequenceDifferences")
 
-        self.reference.currentIndexChanged.connect(self._load_chains)
+        self.source.currentIndexChanged.connect(self._refresh_targets)
+        self.reference.currentIndexChanged.connect(lambda: self._select_target())
         self.row_chain.currentIndexChanged.connect(self._show_changes)
         self.ref_chain.currentIndexChanged.connect(self._show_changes)
         self.highlight.toggled.connect(self._highlight_changes)
@@ -122,27 +225,39 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
 
     def refresh(self):
         snapshot = self.current()
-        if snapshot == self.snapshot:
-            if self.changes and self.highlight.isChecked() and self.marker_state != self._marker_state():
-                self._highlight_changes()
-            return
-        self.snapshot = snapshot
-        _, refs = snapshot
-        current = self.reference.currentData()
-        blocked = self.reference.blockSignals(True)
-        try:
-            self.reference.clear()
-            for name, label in refs:
-                self.reference.addItem(label, name)
-            index = self.reference.findData(current)
-            self.reference.setCurrentIndex(index if index >= 0 else 0)
-        finally:
-            self.reference.blockSignals(blocked)
+        if self.snapshot != snapshot:
+            self.snapshot = snapshot
+            self._refresh_targets()
+        elif self.row_overlay.finish():
+            self._load_chains()
+        elif self.changes and self.highlight.isChecked() and self.marker_state != self._marker_state():
+            self._highlight_changes()
+
+    def _refresh_targets(self):
+        _, current, refs = self.snapshot
+        if self.source.currentData() == "row":
+            items = ((key, f"{entry.display_name}  ·  Row {entry.row_number or entry.ordinal + 1}")
+                     for key, entry in self.entries.items() if key != current)
+            _show_targets(self.reference, items, self.row_choice, "Choose a CSV row…")
+        else:
+            preferred = getattr(self, "reference_choice", None)
+            _show_targets(self.reference, refs, preferred)
+        self._select_target(remember=False)
+
+    def _select_target(self, *, remember=True):
+        key = self.reference.currentData()
+        if self.source.currentData() == "row":
+            if remember:
+                self.row_choice = key
+            self.row_overlay.select(self.entries.get(key))
+        else:
+            self.reference_choice = key
+            self.row_overlay.clear()
         self._load_chains()
 
     def _load_chains(self):
-        owner, _ = self.snapshot
-        ref = self.reference.currentData()
+        owner, _, _ = self.snapshot
+        ref = self.row_overlay.name if self.source.currentData() == "row" else self.reference.currentData()
         previous_row, previous_ref = self.row_chain.currentData(), self.ref_chain.currentData()
         try:
             rows = protein_tracks(owner) if owner and ref else ()
@@ -175,14 +290,23 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
                                  for kind in ("Substitution", "Insertion", "Deletion") if counts[kind])
         elif row is not None and reference is not None:
             message = "No sequence differences"
-        elif self.reference.currentIndex() < 0:
-            message = "Waiting for a loaded reference"
+        elif self.row_overlay.error:
+            message = f"Could not load comparison row · {self.row_overlay.error}"
+        elif self.row_overlay.pending:
+            message = "Loading comparison row…"
+        elif self.reference.currentData() is None:
+            message = ("Choose another CSV row" if self.source.currentData() == "row"
+                       else "Waiting for a loaded reference")
         elif self.row_chain.count() == 0 or self.ref_chain.count() == 0:
             message = "Both structures need a protein chain"
         else:
-            message = "Choose a row chain and a reference chain"
+            message = "Choose a protein chain on each side"
+        with display_updates(cmd):
+            if self.row_overlay.name and row is not None and reference is not None:
+                if not self.row_overlay.align(row, reference):
+                    message += " · Could not align chains in 3D"
+            self._highlight_changes()
         self.status.setText(message)
-        self._highlight_changes()
 
     def _marker_state(self):
         owners = {(record.object, record.state) for _, left, right in self.changes
@@ -233,3 +357,4 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
     def _finish(self):
         self.timer.stop()
         self._clear_marker()
+        self.row_overlay.clear()
