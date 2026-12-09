@@ -13,7 +13,7 @@ from weakref import WeakKeyDictionary
 from pymolplugins.core.parameters import as_bool, as_float
 from pymolplugins.scene import molecule_identity
 
-from .interface_atoms import (
+from pymolplugins.interactions.interface_atoms import (
     draw_atom_markers,
     draw_buried_unsatisfied,
     show_interface_sticks,

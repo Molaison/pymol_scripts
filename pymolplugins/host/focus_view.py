@@ -9,7 +9,7 @@ from uuid import uuid4
 from pymol import util
 
 from pymolplugins.scene.signatures import molecule_signature
-from pymolplugins.presentation.interface_atoms import draw_buried_unsatisfied, interface_atom_sticks
+from pymolplugins.interactions.interface_atoms import draw_buried_unsatisfied, interface_atom_sticks
 from pymolplugins.presentation.interface_polar import capture_interface_polar, find_buried_unsatisfied
 from pymolplugins.presentation.presets import (
     _capture_interactions, _compute_interface, _indices, draw_interface_contacts, interface_partners,

@@ -1,6 +1,6 @@
 """Single-object interface polar snapshots keyed by native atom index."""
 
-from .interface_atoms import capture_assembly_polar, find_buried_unsatisfied
+from pymolplugins.interactions.interface_atoms import capture_assembly_polar, find_buried_unsatisfied
 
 __all__ = ["capture_interface_polar", "find_buried_unsatisfied"]
 

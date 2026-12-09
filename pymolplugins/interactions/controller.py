@@ -1438,16 +1438,6 @@ class RemoteInteractionStaleError(_RemoteStaleBase):
     status = "stale"
 
 
-def _commit_plip_via_controller(cmd_api, submission, result, *, expected_current=True):
-    return get_controller(cmd_api).commit_remote_result(
-        submission, result, expected_current=expected_current
-    )
-
-
-if _register_plip_commit_handler is not None:
-    _register_plip_commit_handler(_commit_plip_via_controller)
-
-
 @dataclass(frozen=True)
 class RemoteInteractionSubmission:
     request: Mapping[str, Any]
@@ -2987,6 +2977,16 @@ def register_commands(cmd_api: Any = None) -> None:
     ):
         extend_command(selected, name, _interaction_console_guard(name, function))
     extend_command(selected, "pp_interact_backend_status", pp_interact_backend_status)
+
+
+def _commit_plip_via_controller(cmd_api, submission, result, *, expected_current=True):
+    return get_controller(cmd_api).commit_remote_result(
+        submission, result, expected_current=expected_current
+    )
+
+
+if _register_plip_commit_handler is not None:
+    _register_plip_commit_handler(_commit_plip_via_controller)
 
 
 register_commands()

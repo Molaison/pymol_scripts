@@ -127,6 +127,9 @@ class Phase7ClosureTests(unittest.TestCase):
         handler_before = remote_hooks.get_plip_commit_handler()
         state_cls_before = ann_state.AnnotatorState
         cancel_cls_before = ann_state._CsvPreparationCancelled
+        preview_cls_before = ann_state._PreparedCsvPreview
+        load_cls_before = ann_state._PreparedCsvLoad
+        dir_cls_before = ann_state._PreparedDirectoryLoad
 
         hot_reload.remember_sources()
         hot_reload.refresh("core.remote_hooks+annotation.state")
@@ -135,6 +138,132 @@ class Phase7ClosureTests(unittest.TestCase):
         self.assertIs(remote_hooks.get_plip_commit_handler(), handler_before)
         self.assertIs(ann_state.AnnotatorState, state_cls_before)
         self.assertIs(ann_state._CsvPreparationCancelled, cancel_cls_before)
+        self.assertIs(ann_state._PreparedCsvPreview, preview_cls_before)
+        self.assertIs(ann_state._PreparedCsvLoad, load_cls_before)
+        self.assertIs(ann_state._PreparedDirectoryLoad, dir_cls_before)
+
+    def test_hot_reload_skips_removed_legacy_module_and_rebinds_shim_aliases(self):
+        from pymolplugins.host import hot_reload
+
+        hot_reload.remember_sources()
+        # 1. Removed legacy module in sys.modules must not abort unrelated reloads.
+        ghost_name = "pymolplugins.styles._ghost_removed_probe"
+        ghost = types.ModuleType(ghost_name)
+        ghost.__file__ = str(PKG_ROOT / "styles" / "_ghost_removed_probe.py")
+        sys.modules[ghost_name] = ghost
+        try:
+            reloaded = hot_reload.refresh("core.remote_hooks")
+            self.assertEqual(reloaded, ["pymolplugins.core.remote_hooks"])
+            with self.assertRaises(FileNotFoundError):
+                hot_reload.refresh("styles._ghost_removed_probe")
+        finally:
+            sys.modules.pop(ghost_name, None)
+
+        # 2. Converting a loaded module into a shim rebinds from-imported aliases.
+        target_mod = importlib.import_module("pymolplugins.interactions.interface_atoms")
+        old_mod_name = "pymolplugins.presentation.interface_atoms"
+        orig_entry = sys.modules.get(old_mod_name)
+        fake_old = types.ModuleType(old_mod_name)
+        fake_old.__file__ = str(PKG_ROOT / "presentation" / "interface_atoms.py")
+
+        def legacy_fn(*args, **kwargs):
+            return "legacy"
+
+        legacy_fn.__module__ = old_mod_name
+        fake_old.interface_atom_sticks = legacy_fn
+        caller_name = "pymolplugins.host._shim_rebind_caller_probe"
+        caller = types.ModuleType(caller_name)
+        caller.interface_atom_sticks = legacy_fn
+        sys.modules[old_mod_name] = fake_old
+        sys.modules[caller_name] = caller
+        try:
+            hot_reload.refresh("presentation.interface_atoms")
+            self.assertIs(sys.modules[old_mod_name], target_mod)
+            self.assertIs(caller.interface_atom_sticks, target_mod.interface_atom_sticks)
+        finally:
+            sys.modules.pop(caller_name, None)
+            if orig_entry is not None:
+                sys.modules[old_mod_name] = orig_entry
+
+    def test_stale_error_and_mixed_version_plip_fallback_and_registration_order(self):
+        import pymolplugins
+        from pymolplugins.annotation import plugin as ann_plugin
+        from pymolplugins.annotation import state as ann_state
+        from pymolplugins.core import remote_hooks
+
+        # 1. Stale error classification survives reloaded/mismatched exception base.
+        ForeignStale = type(
+            "RemoteInteractionStaleError",
+            (RuntimeError,),
+            {"status": "stale"},
+        )
+        self.assertTrue(remote_hooks.is_stale_result_error(ForeignStale("changed")))
+        self.assertFalse(remote_hooks.is_stale_result_error(RuntimeError("unrelated")))
+
+        # 2. In-flight Phase-6 prepared results still match across Phase 6->7 upgrade.
+        LegacyPreparedLoad = type(
+            "_PreparedCsvLoad",
+            (),
+            {"__module__": "pymolplugins.annotation.plugin"},
+        )
+        self.assertTrue(
+            ann_plugin._matches_state_type(
+                LegacyPreparedLoad(), ann_state._PreparedCsvLoad
+            )
+        )
+        self.assertFalse(
+            ann_plugin._matches_state_type(object(), ann_state._PreparedCsvLoad)
+        )
+
+        # 3. Mixed-version fallback finds already-loaded interactions.controller
+        #    even when root _install_default_hooks is a pre-Phase-7 no-op.
+        prev_handler = remote_hooks.get_plip_commit_handler()
+        prev_installer = pymolplugins._install_default_hooks
+        prev_ctrl_mod = sys.modules.get("pymolplugins.interactions.controller")
+        calls = []
+
+        class _FakeCtrl:
+            def commit_remote_result(self, submission, result, *, expected_current=True):
+                calls.append((submission, result, expected_current))
+                return "mixed-ok"
+
+        fake_ctrl_mod = types.ModuleType("pymolplugins.interactions.controller")
+        fake_ctrl_mod.get_controller = lambda cmd_api: _FakeCtrl()
+        try:
+            remote_hooks.register_plip_commit_handler(None)
+            pymolplugins._install_default_hooks = lambda: None
+            sys.modules["pymolplugins.interactions.controller"] = fake_ctrl_mod
+            res = remote_hooks.commit_plip_result(
+                "cmd", "sub", {"ok": True}, expected_current=True
+            )
+            self.assertEqual(res, "mixed-ok")
+            self.assertEqual(calls, [("sub", {"ok": True}, True)])
+        finally:
+            if prev_ctrl_mod is not None:
+                sys.modules["pymolplugins.interactions.controller"] = prev_ctrl_mod
+            else:
+                sys.modules.pop("pymolplugins.interactions.controller", None)
+            pymolplugins._install_default_hooks = prev_installer
+            remote_hooks.register_plip_commit_handler(prev_handler)
+
+        # 4. interactions/controller.py registers PLIP hook AFTER get_controller is defined.
+        ctrl_path = PKG_ROOT / "interactions" / "controller.py"
+        tree = ast.parse(ctrl_path.read_text(encoding="utf-8"), filename=str(ctrl_path))
+        get_ctrl_line = None
+        reg_call_line = None
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "get_controller":
+                get_ctrl_line = node.lineno
+            for child in ast.walk(node):
+                if (
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Name)
+                    and child.func.id == "_register_plip_commit_handler"
+                ):
+                    reg_call_line = child.lineno
+        self.assertIsNotNone(get_ctrl_line)
+        self.assertIsNotNone(reg_call_line)
+        self.assertGreater(reg_call_line, get_ctrl_line)
 
 
 if __name__ == "__main__":

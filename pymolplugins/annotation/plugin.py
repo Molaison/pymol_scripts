@@ -196,6 +196,17 @@ from pymolplugins.annotation.state import (
 )
 
 
+def _matches_state_type(obj: object, expected_cls: type) -> bool:
+    """Match an annotation state/prepared record across live Phase 6->7 reloads."""
+    if isinstance(obj, expected_cls):
+        return True
+    cls = type(obj)
+    return cls.__name__ == expected_cls.__name__ and getattr(cls, "__module__", "") in {
+        "pymolplugins.annotation.state",
+        "pymolplugins.annotation.plugin",
+    }
+
+
 def _long_path(path: str) -> str:
     """Convert long drive and UNC paths to valid Windows extended paths."""
     return windows_long_path(path)
@@ -7306,7 +7317,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if error is not None:
             self._clear_csv_task()
             self._pending_csv_action = ""
-            if isinstance(error, (_CsvPreparationCancelled, CsvReadCancelled)):
+            if _matches_state_type(error, _CsvPreparationCancelled) or isinstance(error, CsvReadCancelled):
                 self.status_label.setText("CSV preparation cancelled.")
                 return
             self.status_label.setText("")
@@ -7373,7 +7384,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 traceback.print_exc()
             return
         if kind == "preview":
-            if not isinstance(result, _PreparedCsvPreview):
+            if not _matches_state_type(result, _PreparedCsvPreview):
                 self._clear_csv_task()
                 self.status_label.setText("CSV preview returned an invalid result.")
                 return
@@ -7392,7 +7403,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 f"{payload.get('status_counts', {})}"
             )
             return
-        if kind not in {"load", "directory"} or not isinstance(result, _PreparedCsvLoad if kind == "load" else _PreparedDirectoryLoad):
+        if kind not in {"load", "directory"} or not _matches_state_type(result, _PreparedCsvLoad if kind == "load" else _PreparedDirectoryLoad):
             self._clear_csv_task()
             self.status_label.setText("CSV load returned an invalid result.")
             return

@@ -22,7 +22,16 @@ _KEEP = {
     "annotation.plugin": ("STATE", "_panel"),
     "annotation.state": (
         "AnnotatorState",
+        "_CsvFileFingerprint",
         "_CsvPreparationCancelled",
+        "_CsvRuntimeContext",
+        "_MaterializationContext",
+        "_ParkedManagedObject",
+        "_PreparedCsvLoad",
+        "_PreparedCsvPreview",
+        "_PreparedDirectoryLoad",
+        "_StageCoordinates",
+        "_StageOutcome",
         "_StagedPathResolution",
     ),
     "styles.registry": ("_REGISTRY",),
@@ -233,6 +242,11 @@ def refresh(modules=""):
     for name, module, path in _modules():
         if name == __name__:
             continue
+        if not path.is_file():
+            _sources.pop(path, None)
+            if name in requested:
+                raise FileNotFoundError(f"Module source file was removed: {path}")
+            continue
         source = path.read_bytes()
         if name in requested or source != _sources.get(path, source):
             edited[name] = (module, path, source)
@@ -338,6 +352,7 @@ def refresh(modules=""):
     for name, module, path, source, _ in prepared:
         target = sys.modules.get(name, module)
         keep = set(_KEEP.get(name.removeprefix(PACKAGE + "."), ()))
+        shim_rebindings = {}
         for key, old in snapshots[name].items():
             new = getattr(target, key, None)
             if old is new or getattr(old, "__module__", None) != name:
@@ -346,8 +361,25 @@ def refresh(modules=""):
                 _patch_class(old, new)
                 if key in keep and target is module:
                     setattr(module, key, old)
+                elif target is not module:
+                    shim_rebindings[id(old)] = (old, new)
             else:
                 _patch_function(old, new)
+                if target is not module and isinstance(old, FunctionType) and new is not None:
+                    shim_rebindings[id(old)] = (old, new)
+        if shim_rebindings:
+            for mod_name, mod_obj in tuple(sys.modules.items()):
+                if not (mod_name == PACKAGE or mod_name.startswith(PACKAGE + ".")):
+                    continue
+                if mod_obj is None or mod_obj is module or mod_obj is target:
+                    continue
+                mod_vars = getattr(mod_obj, "__dict__", None)
+                if not isinstance(mod_vars, dict):
+                    continue
+                for attr_name, attr_val in tuple(mod_vars.items()):
+                    replacement = shim_rebindings.get(id(attr_val))
+                    if replacement is not None and attr_val is replacement[0]:
+                        mod_vars[attr_name] = replacement[1]
         _sources[path] = source
 
     if "pymolplugins.residues.analysis" in edited:
