@@ -11,6 +11,7 @@ from .review_config import decode_value, encode_value, validate_fields, validate
 
 
 _SAVE_CLICK = "Command+click" if sys.platform == "darwin" else "Ctrl+click"
+_SAVE_SHORTCUT = "Cmd+S" if sys.platform == "darwin" else "Ctrl+S"
 _SHORTCUT_MODIFIER = "Option" if sys.platform == "darwin" else "Alt"
 
 
@@ -156,6 +157,7 @@ class AnnotationForm(QtWidgets.QWidget):
         self.save_button.setProperty("role", "primary")
         self.save_button.setMinimumWidth(132)
         self.save_button.setAutoDefault(False)
+        self.save_button.setToolTip(f"Save annotation ({_SAVE_SHORTCUT})")
         self.save_button.clicked.connect(self.saveRequested)
         self.options_button = QtWidgets.QToolButton(self)
         self.options_button.setText("Fields")
@@ -170,6 +172,7 @@ class AnnotationForm(QtWidgets.QWidget):
         self.score_button = QtWidgets.QPushButton("Scores…")
         self.score_button.setAutoDefault(False)
         self.score_button.setProperty("role", "compact")
+        self.score_button.setToolTip("Inspect candidate score metrics and relative ranks")
         row.addWidget(self.optional_toggle)
         row.addWidget(self.score_button)
         row.addWidget(self.hint_label, 1)

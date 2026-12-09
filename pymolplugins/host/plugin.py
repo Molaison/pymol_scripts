@@ -34,8 +34,16 @@ def _open_show_presets_action(*args, **kwargs):
     return show_presets(*args, **kwargs)
 
 
+def _open_structure_collections_action(*args, **kwargs):
+    from pymolplugins.collections.commands import pp_collections
+
+    return pp_collections(*args, **kwargs)
+
+
 if not has_ui_action("show_presets"):
     register_ui_action("show_presets", _open_show_presets_action)
+if not has_ui_action("structure_collections"):
+    register_ui_action("structure_collections", _open_structure_collections_action)
 from pymolplugins.host.help_catalog import (  # noqa: E402
     CATALOG_SCHEMA,
     category_help,
@@ -729,6 +737,53 @@ def toggle_interactive_focus():
     return toggle_focus(cmd)
 
 
+def pp_palette(query=""):
+    """Open the global Command Palette, or print matching commands when headless.
+
+    Args:
+        query: Optional initial search text (English or Chinese).
+    Returns:
+        The shared modeless CommandPaletteDialog when a live Qt QApplication is
+        running, or a structured headless match summary dictionary.
+    """
+    from .command_palette import (
+        build_palette_entries,
+        filter_palette_entries,
+        qt_app_running,
+        show_command_palette,
+    )
+
+    text = str(query or "").strip()
+    if qt_app_running():
+        return show_command_palette(initial_query=text)
+    entries = filter_palette_entries(build_palette_entries(), text)
+    top = [
+        {
+            "id": item["id"],
+            "title": item["title"],
+            "kind": item["kind"],
+            "category": item["category"],
+            "usage": item["usage"],
+            "example": item["example"],
+            "mutates": item["mutates"],
+            "undo": item["undo"],
+        }
+        for item in entries[:10]
+    ]
+    if text:
+        print("PymolPlugins Command Palette matches for %r:" % text)
+    else:
+        print("PymolPlugins Command Palette (headless; top entries):")
+    for item in top:
+        print("  %-28s %s" % (item["title"], item["example"] or item["usage"]))
+    return {
+        "schema": "pymolplugins.command-palette/1.0",
+        "mode": "headless",
+        "query": text,
+        "matches": top,
+    }
+
+
 def pp_wizard(topic="welcome"):
     """Open the toolkit introduction and step-by-step guide.
 
@@ -781,6 +836,7 @@ def __init_plugin__(app=None):
     from .toolbar import install_toolbar
 
     install_color_dialog()
+    addmenuitemqt("PymolPlugins|Command Palette… (Ctrl+Shift+P)", lambda: pp_palette())
     entries = (
         ("Review structures…", "Review", "Open, label and export review data", show_structure_annotator_from_toolkit),
         ("Change scene view…", "Scene view", "Change a loaded object's view or the scene lighting", pp_view),
@@ -802,8 +858,18 @@ def __init_plugin__(app=None):
     install_toolbar(((text, tip, callback) for _, text, tip, callback in entries),
                     focus_callback=toggle_interactive_focus)
     install_qt_navigation_keys()
+    try:
+        from .command_palette import install_command_palette_shortcut
+
+        install_command_palette_shortcut(lambda: pp_palette())
+    except Exception:
+        traceback.print_exc()
     from .updater_widgets import start_update_check
     start_update_check()
+
+
+if not has_ui_action("structure_annotator"):
+    register_ui_action("structure_annotator", show_structure_annotator_from_toolkit)
 
 
 def _register_host_command(name, function) -> None:
@@ -818,6 +884,7 @@ _register_host_command("pp_reload", pp_reload)
 _register_host_command("pp_doctor", pp_doctor)
 _register_host_command("pp_capabilities", pp_capabilities)
 _register_host_command("pp_help", pp_help)
+_register_host_command("pp_palette", pp_palette)
 _register_host_command("pp_wizard", pp_wizard)
 _register_host_command("pp_review_groups", pp_review_groups)
 _register_host_command("pp_view", pp_view)

@@ -3,6 +3,8 @@
 import json
 from pymol.Qt import QtWidgets
 
+from pymolplugins.ui.panel_style import ErrorBanner
+
 
 class ReviewCheckDialog(QtWidgets.QDialog):
     def __init__(self, report, parent=None):
@@ -32,6 +34,9 @@ class ReviewCheckDialog(QtWidgets.QDialog):
             detail += "\nShowing first 1,000 findings; Export includes all findings."
         layout.addWidget(QtWidgets.QLabel(detail))
         layout.addWidget(QtWidgets.QLabel("Read-only check. Commands were not executed."))
+        self.error_banner = ErrorBanner(self)
+        self.error_banner.label.setAccessibleName("Review check export error")
+        layout.addWidget(self.error_banner)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         buttons.rejected.connect(self.close)
         export = buttons.addButton("Export JSON…", QtWidgets.QDialogButtonBox.ActionRole)
@@ -39,6 +44,7 @@ class ReviewCheckDialog(QtWidgets.QDialog):
         layout.addWidget(buttons)
 
     def export_report(self):
+        self.error_banner.clear()
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Export bundle check", "review-check.json", "JSON (*.json)")
         if path:
@@ -48,4 +54,4 @@ class ReviewCheckDialog(QtWidgets.QDialog):
             except OSError as exc:
                 import traceback
                 traceback.print_exc()
-                QtWidgets.QMessageBox.warning(self, "Export failed", str(exc))
+                self.error_banner.show_message(f"Export failed: {exc}")

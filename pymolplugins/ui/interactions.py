@@ -205,9 +205,62 @@ def show_non_modal_info(
     return box
 
 
+def confirm_destructive(
+    parent: QtWidgets.QWidget | None,
+    title: str,
+    summary: str,
+    *,
+    confirm_text: str,
+    cancel_text: str = "Cancel",
+    detail: str = "",
+) -> bool:
+    """Ask explicit confirmation for a destructive action with verb button and Cancel default."""
+    box = QtWidgets.QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setIcon(QtWidgets.QMessageBox.Warning)
+    box.setText(str(summary))
+    if detail:
+        box.setInformativeText(str(detail))
+    cancel_btn = box.addButton(cancel_text, QtWidgets.QMessageBox.RejectRole)
+    confirm_btn = box.addButton(confirm_text, QtWidgets.QMessageBox.DestructiveRole)
+    box.setDefaultButton(cancel_btn)
+    box.setEscapeButton(cancel_btn)
+    box.exec_()
+    return box.clickedButton() is confirm_btn
+
+
+def set_inline_validity(
+    widget: QtWidgets.QWidget | None,
+    valid: bool,
+    message: str = "",
+) -> None:
+    """Update non-blocking inline validation state and accessible hint on an input widget."""
+    if widget is None:
+        return
+    desired = "false" if valid else "true"
+    if widget.property("invalid") != desired:
+        widget.setProperty("invalid", desired)
+        style = widget.style()
+        if style is not None:
+            style.unpolish(widget)
+            style.polish(widget)
+    base_tip = widget.property("_pp_base_tooltip")
+    if base_tip is None:
+        base_tip = widget.toolTip() or ""
+        widget.setProperty("_pp_base_tooltip", base_tip)
+    if not valid and message:
+        widget.setToolTip(str(message))
+        widget.setAccessibleDescription(str(message))
+    else:
+        widget.setToolTip(str(base_tip))
+        widget.setAccessibleDescription("")
+
+
 __all__ = [
     "close_non_modal_info",
+    "confirm_destructive",
     "install_wheel_guard",
     "safe_restore_focus",
+    "set_inline_validity",
     "show_non_modal_info",
 ]

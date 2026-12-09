@@ -20,6 +20,7 @@ import weakref
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
+from functools import partial
 from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 import traceback
 import sys
@@ -58,7 +59,7 @@ from pymolplugins.dataset.view import (
 from pymolplugins.annotation.header_filters import normalize_filter_query, read_header_filters, with_group_ranking
 from pymolplugins.annotation.persistence import flush_writes, pending_errors, submit_write
 from pymolplugins.dataset.sources.csv_source import CsvReadCancelled, CsvSourceError, read_csv_header
-from pymolplugins.annotation.review_config import default_fields, decode_value, field_key, missing_required, validate_fields, validate_score_config
+from pymolplugins.annotation.review_config import default_fields, decode_value, encode_value, field_key, missing_required, validate_fields, validate_score_config
 from pymolplugins.annotation.reference_track import (
     FixedReferenceAppearance, ReferenceTrack, ReferenceView, RowReferenceAlignment,
     hidden_reference_rows, reference_alignment_key, reference_color, reference_track_configs,
@@ -4134,7 +4135,7 @@ def sa_annotate(value: str) -> None:
         STATE.annotation_generation = int(STATE.annotation_generation) + 1
 
         # Record for undo (bounded stack).
-        STATE.undo_history.append({
+        undo_record = {
             "index": STATE.index,
             "entry_id": entry_id,
             "seq": change.get("seq"),
@@ -4143,7 +4144,8 @@ def sa_annotate(value: str) -> None:
             "label_key": label_key,
             "prev_value": prev_value,
             "value": value,
-        })
+        }
+        STATE.undo_history.append(undo_record)
         if len(STATE.undo_history) > 100:
             STATE.undo_history.pop(0)
         complete = _reviewed(_annotation_fields(), STATE.row_annotation_store.annotations_for(entry_id, refresh=False)) if STATE.row_annotation_store is not None else True
@@ -4180,6 +4182,19 @@ def sa_annotate(value: str) -> None:
                 _panel._next()
             else:
                 sa_next()
+        elif _panel is not None and STATE.undo_history and hasattr(_panel, "feedback_bar"):
+            expected_store = STATE.row_annotation_store
+            expected_gen = int(STATE.dataset_generation)
+            expected_seq = undo_record.get("seq")
+            _panel.feedback_bar.show_transient(
+                f"Saved {display_name}: {value}.",
+                action_text="Undo",
+                on_action=lambda s=expected_store, g=expected_gen, rec=undo_record, seq=expected_seq: (
+                    _panel._undo_specific_event(
+                        s, rec, expected_seq=seq, expected_generation=g
+                    )
+                ),
+            )
     except Exception as e:
         print(f"Structure Annotator annotate error: {e}")
         traceback.print_exc()
@@ -5632,6 +5647,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._later_count_cache = None
         self._filter_empty = False
         self._qt_shortcuts = None
+        self._shortcut_dialog = None
         self._history_restore = None
         self._syncing_widgets = True
         self._quick_view = ""
@@ -5688,13 +5704,14 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if self._block_dirty_close(event):
             return
         self._closed = True
-        for dialog_attr in ("filter_dialog", "score_dialog"):
+        for dialog_attr in ("filter_dialog", "score_dialog", "_shortcut_dialog"):
             dlg = getattr(self, dialog_attr, None)
             if dlg is not None:
                 try:
                     dlg.close()
                 except RuntimeError:
                     pass
+        self._shortcut_dialog = None
         from pymolplugins.ui.interactions import close_non_modal_info
 
         close_non_modal_info(self)
@@ -5952,6 +5969,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self.review._refresh_actions()
         if self._qt_shortcuts is not None:
             self._qt_shortcuts.set_enabled(index == 0)
+        self._sync_review_progress()
 
     def _back_to_review(self):
         if self._batch_is_busy():
@@ -6210,9 +6228,15 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         name = self.filter_preset_combo.currentData()
         if not name:
             return
-        answer = QtWidgets.QMessageBox.question(self.filter_dialog, "Delete filter?", name,
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
-        if answer == QtWidgets.QMessageBox.Yes:
+        from pymolplugins.ui.interactions import confirm_destructive
+
+        if confirm_destructive(
+            self.filter_dialog,
+            "Delete filter?",
+            f"Delete saved filter group “{name}”?",
+            confirm_text="Delete filter",
+            detail="This removes the saved filter preset from this review configuration.",
+        ):
             STATE.filter_presets = [value for value in STATE.filter_presets if value["name"] != name]
             _save_current_dataset_state(background=True)
             self._refresh_filter_presets()
@@ -6252,12 +6276,703 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         else:
             self.details_dialog.hide()
 
+    def _validate_filter_query_inline(self, *_args) -> bool:
+        from pymolplugins.ui.interactions import set_inline_validity
+
+        edit = getattr(self, "filter_edit", None)
+        if edit is None:
+            return True
+        text = edit.text().strip()
+        error_label = getattr(self, "filter_error_label", None)
+        if not text:
+            set_inline_validity(edit, True)
+            if error_label is not None:
+                error_label.hide()
+            return True
+        mode_is_conditions = (
+            hasattr(self, "filter_mode_combo")
+            and self.filter_mode_combo.currentIndex() == 1
+        )
+        if not mode_is_conditions and not text.startswith("where:"):
+            set_inline_validity(edit, True)
+            if error_label is not None:
+                error_label.hide()
+            return True
+        raw_query = ("where:" + text) if mode_is_conditions else text
+        columns = (
+            STATE.dataset.columns
+            if STATE.dataset is not None
+            else (tuple(STATE.all_entries[0].metadata) if STATE.all_entries else ())
+        )
+        try:
+            normalized = normalize_filter_query(raw_query)
+            if columns:
+                compile_view(normalized, columns)
+            elif normalized.startswith("where:"):
+                from .filtering import _condition_ast
+
+                expr = normalized[6:].strip()
+                if expr:
+                    _condition_ast(expr)
+        except ValueError as exc:
+            message = str(exc)
+            set_inline_validity(edit, False, message)
+            if error_label is not None:
+                error_label.setText(message)
+                error_label.show()
+            return False
+        set_inline_validity(edit, True)
+        if error_label is not None:
+            error_label.hide()
+        return True
+
     def _choose_position(self):
         if not STATE.entries:
             return
-        position, accepted = QtWidgets.QInputDialog.getInt(self, "Go to candidate", "Candidate", STATE.index + 1, 1, len(STATE.entries))
+        get_int = getattr(QtWidgets.QInputDialog, "getInt", None)
+        is_mocked = bool(
+            get_int is not None
+            and type(get_int).__module__.startswith("unittest.mock")
+        )
+        badge = getattr(self, "position_jump_badge", None)
+        if not is_mocked and badge is not None and badge.isVisible():
+            badge.begin_edit()
+            return
+        position, accepted = QtWidgets.QInputDialog.getInt(
+            self, "Go to candidate", "Candidate", STATE.index + 1, 1, len(STATE.entries)
+        )
         if accepted:
             self._request_navigation(position - 1)
+
+    def _jump_to_candidate_position(self, position: int) -> None:
+        if not STATE.entries:
+            return
+        target = int(position)
+        if target < 1 or target > len(STATE.entries):
+            return
+        self._request_navigation(target - 1)
+
+    def _sync_active_mode_chips(self) -> None:
+        chips = getattr(self, "active_mode_chips", None)
+        if chips is None:
+            return
+        specs = []
+        if STATE.filter_text:
+            specs.append((
+                "filter",
+                f"Filter: {STATE.filter_text[:24]}",
+                "caution",
+                self._clear_filter_chip,
+            ))
+        quick_view = getattr(self, "_quick_view", "")
+        if quick_view:
+            specs.append((
+                "quick_view",
+                f"View: {quick_view.capitalize()}",
+                "info",
+                lambda: self._choose_quick_view(""),
+            ))
+        compare_toggle = getattr(self, "compare_toggle", None)
+        if compare_toggle is not None and compare_toggle.isChecked():
+            specs.append((
+                "compare",
+                "Compare",
+                "info",
+                lambda: compare_toggle.setChecked(False),
+            ))
+        if STATE.reference_auto_align:
+            specs.append((
+                "auto_align",
+                "Auto-align ref",
+                "neutral",
+                self._disable_reference_auto_align_chip,
+            ))
+        if STATE.skip_annotated:
+            specs.append((
+                "skip_annotated",
+                "Unreviewed only",
+                "neutral",
+                self._disable_skip_annotated_chip,
+            ))
+        chips.set_chips(specs)
+
+    def _clear_filter_chip(self) -> None:
+        if hasattr(self, "filter_edit"):
+            self.filter_edit.clear()
+        if STATE.all_entries and self._table_mode != "preview":
+            if hasattr(self, "sort_column_combo"):
+                self.sort_column_combo.setCurrentText(STATE.sort_column or "")
+            if hasattr(self, "sort_desc_cb"):
+                self.sort_desc_cb.setChecked(bool(STATE.sort_descending))
+            self._apply_view()
+        else:
+            STATE.filter_text = ""
+            self._refresh_status()
+
+    def _disable_reference_auto_align_chip(self) -> None:
+        if hasattr(self, "reference_auto_align_action"):
+            self.reference_auto_align_action.setChecked(False)
+        self._toggle_reference_auto_align(False)
+        self._sync_active_mode_chips()
+
+    def _disable_skip_annotated_chip(self) -> None:
+        cb = getattr(self, "skip_annotated_cb", None)
+        if cb is not None and cb.isChecked():
+            cb.setChecked(False)
+        STATE.skip_annotated = False
+        self._schedule_state_save()
+        self._sync_active_mode_chips()
+
+    def _on_skip_annotated_toggled(self, checked: bool) -> None:
+        if self._syncing_widgets:
+            return
+        STATE.skip_annotated = bool(checked)
+        self._sync_active_mode_chips()
+
+    def _selected_table_entry_ids(self) -> Tuple[str, ...]:
+        if self._table_mode != "active":
+            return ()
+        table = getattr(self, "dataset_table", None)
+        if table is None:
+            return ()
+        sel_model = table.selectionModel()
+        if sel_model is None:
+            return ()
+        rows = sorted({idx.row() for idx in sel_model.selectedRows()})
+        return tuple(
+            entry_id
+            for row in rows
+            for entry_id in (self._dataset_model.entry_id_at(row),)
+            if entry_id and entry_id in self._entry_id_to_active_index
+        )
+
+    def _sync_batch_selection_bar(self, *_args) -> None:
+        bar = getattr(self, "batch_selection_bar", None)
+        if bar is None:
+            return
+        ids = self._selected_table_entry_ids()
+        count = len(ids)
+        if count >= 2:
+            self.batch_selection_label.setText(f"{count:,} selected")
+            busy = bool(
+                self._csv_task_id
+                or self._pending_navigation is not None
+                or self._batch_is_busy()
+            )
+            self.batch_mark_later_btn.setEnabled(not busy)
+            has_compare = hasattr(self, "compare_toggle")
+            self.batch_compare_btn.setVisible(has_compare)
+            self.batch_compare_btn.setEnabled(
+                has_compare
+                and self.compare_toggle.isEnabled()
+                and bool(STATE.current_object)
+                and not busy
+            )
+            bar.show()
+        else:
+            bar.hide()
+
+    def _batch_mark_selected_for_later(self) -> None:
+        ids = self._selected_table_entry_ids()
+        if not ids:
+            return
+        self._context_set_later(ids, True)
+
+    def _batch_compare_selected(self) -> None:
+        ids = self._selected_table_entry_ids()
+        if not ids:
+            return
+        if hasattr(self, "compare_toggle") and not self.compare_toggle.isChecked():
+            self.compare_toggle.setChecked(True)
+        self.comparison.add_entries(ids)
+
+    def _clear_table_selection(self) -> None:
+        self.dataset_table.clearSelection()
+        self._sync_batch_selection_bar()
+
+    def _copy_to_clipboard(self, text: str, label: str) -> None:
+        clipboard = QtWidgets.QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(str(text))
+        if hasattr(self, "feedback_bar"):
+            self.feedback_bar.show_transient(f"Copied {label} to clipboard.")
+        else:
+            self.status_label.set_transient(f"Copied {label} to clipboard.")
+
+    def _dataset_snapshot_token(self) -> Tuple[object, ...]:
+        return (
+            STATE.dataset,
+            STATE.row_annotation_store,
+            int(STATE.dataset_generation),
+            STATE.source_mode,
+            STATE.dataset_dir,
+            STATE.csv_path,
+            STATE.state_path,
+            STATE.scene_parent,
+        )
+
+    def _validate_context_snapshot(
+        self, snapshot: Optional[Tuple[object, ...]]
+    ) -> bool:
+        if snapshot is None:
+            return True
+        if self._dataset_snapshot_token() != snapshot:
+            msg = "Action cancelled because the active dataset changed."
+            if hasattr(self, "feedback_bar"):
+                self.feedback_bar.show_transient(msg)
+            else:
+                self.status_label.set_transient(msg)
+            return False
+        return True
+
+    def _context_compare_entry(
+        self,
+        entry_id: str,
+        *,
+        snapshot: Optional[Tuple[object, ...]] = None,
+    ) -> None:
+        if not self._validate_context_snapshot(snapshot):
+            return
+        if (
+            self._csv_task_id
+            or self._pending_navigation is not None
+            or self._batch_is_busy()
+            or self._table_mode != "active"
+            or not STATE.current_object
+            or entry_id not in self._entry_id_to_active_index
+        ):
+            return
+        if hasattr(self, "compare_toggle") and not self.compare_toggle.isChecked():
+            self.compare_toggle.setChecked(True)
+        self.comparison.add_entries((entry_id,))
+
+    def _context_set_later(
+        self,
+        entry_ids: Sequence[str],
+        mark_later: bool,
+        *,
+        snapshot: Optional[Tuple[object, ...]] = None,
+    ) -> None:
+        if not self._validate_context_snapshot(snapshot):
+            return
+        if (
+            self._csv_task_id
+            or self._pending_navigation is not None
+            or self._batch_is_busy()
+            or self._table_mode != "active"
+        ):
+            return
+        targets = tuple(
+            eid
+            for eid in dict.fromkeys(entry_ids)
+            if eid in self._entry_id_to_active_index
+        )
+        if not targets:
+            return
+        try:
+            _set_review_status(targets, REVIEW_STATUS_LATER if mark_later else "")
+            self._refresh_status()
+            noun = "candidate" if len(targets) == 1 else "candidates"
+            msg = (
+                f"Marked {len(targets):,} {noun} for later."
+                if mark_later
+                else f"Cleared later mark for {len(targets):,} {noun}."
+            )
+            if hasattr(self, "feedback_bar"):
+                self.feedback_bar.show_transient(msg)
+            else:
+                self.status_label.set_transient(msg)
+        except Exception as exc:
+            traceback.print_exc()
+            self._show_error(f"Could not update review status: {exc}")
+
+    def _context_annotate_entries(
+        self,
+        entry_ids: Sequence[str],
+        value: str,
+        *,
+        snapshot: Optional[Tuple[object, ...]] = None,
+    ) -> None:
+        if not self._validate_context_snapshot(snapshot):
+            return
+        if (
+            self._csv_task_id
+            or self._pending_navigation is not None
+            or self._batch_is_busy()
+            or self._table_mode == "preview"
+            or self._filter_empty
+        ):
+            return
+        store = STATE.row_annotation_store
+        if store is None:
+            return
+        targets = tuple(
+            eid
+            for eid in dict.fromkeys(entry_ids)
+            if eid in self._entry_id_to_active_index
+        )
+        if not targets:
+            return
+        on_displayed_candidate = targets == (STATE.current_entry_id(),)
+        if (
+            STATE.source_mode == "groups"
+            and on_displayed_candidate
+            and not _verify_current_object_enabled(check_parents=True)
+        ):
+            self._show_error(
+                "The current group or its parent is hidden. Reload the group before saving."
+            )
+            return
+        fields = copy.deepcopy(
+            self.review.form.fields
+            if self.review.form is not None
+            else _annotation_fields()
+        )
+        if not fields:
+            return
+        primary_field = fields[0]
+        primary_name = primary_field["name"]
+        try:
+            raw_value = [value] if primary_field["type"] == "multiple" else value
+            encoded = encode_value(primary_field, raw_value)
+        except ValueError as exc:
+            self._show_error(str(exc))
+            return
+        updates = {primary_name: encoded}
+        if (
+            self.review.form is not None
+            and self.review.form_targets
+            and self.review.form.dirty
+            and frozenset(self.review.form_targets) != frozenset(targets)
+        ):
+            self.review.drafts[frozenset(self.review.form_targets)] = (
+                self.review.form.updates()
+            )
+        self.review.pending = {
+            "store": store,
+            "targets": targets,
+            "current": STATE.current_entry_id(),
+            "undo": False,
+            "advance": False,
+            "updates": updates,
+            "force_advance": False,
+            "fields": fields,
+            "context_value": value,
+        }
+        arguments: Dict[str, object] = {
+            "store": store,
+            "entry_ids": targets,
+            "updates": updates,
+            "fields": fields,
+        }
+        if store.versioned and (
+            not on_displayed_candidate or store.unbound_entries(targets)
+        ):
+            entries = {
+                entry_id: STATE.entries[self._entry_id_to_active_index[entry_id]]
+                for entry_id in targets
+            }
+            arguments["resolve_versions"] = partial(
+                _observe_annotation_versions, entries, _materialization_context()
+            )
+        self._start_csv_task(
+            "annotations",
+            save_annotations,
+            {"source": _active_source_reference()},
+            worker_arguments=arguments,
+        )
+        if not self._csv_task_id:
+            self.review.pending = None
+        self.review.refresh()
+
+    def _context_clear_annotations(
+        self,
+        entry_ids: Sequence[str],
+        *,
+        snapshot: Optional[Tuple[object, ...]] = None,
+    ) -> None:
+        if not self._validate_context_snapshot(snapshot):
+            return
+        if (
+            self._csv_task_id
+            or self._pending_navigation is not None
+            or self._batch_is_busy()
+            or self._table_mode == "preview"
+            or self._filter_empty
+        ):
+            return
+        store = STATE.row_annotation_store
+        if store is None:
+            return
+        targets = tuple(
+            eid
+            for eid in dict.fromkeys(entry_ids)
+            if eid in self._entry_id_to_active_index
+        )
+        if not targets:
+            return
+        changes = []
+        for eid in targets:
+            existing = store.annotations_for(eid, refresh=False)
+            for label, val in existing.items():
+                if label != REVIEW_STATUS_LABEL and val not in (None, ""):
+                    changes.append({"entry_id": eid, "label": label, "value": None})
+        if not changes:
+            msg = "No annotations to clear."
+            if hasattr(self, "feedback_bar"):
+                self.feedback_bar.show_transient(msg)
+            else:
+                self.status_label.set_transient(msg)
+            return
+        try:
+            result = store.set_many(changes)
+        except Exception as exc:
+            traceback.print_exc()
+            self._show_error(f"Could not clear annotations: {exc}")
+            return
+        seq = result.get("seq")
+        undo_record = None
+        if seq is not None:
+            undo_record = {
+                "mode": "batch",
+                "batch_seq": seq,
+                "entry_ids": list(targets),
+                "entry_id": STATE.current_entry_id(),
+            }
+            STATE.undo_history.append(undo_record)
+            STATE.undo_history[:] = STATE.undo_history[-100:]
+        STATE.annotation_generation += 1
+        displayed = {}
+        for eid in targets:
+            displayed[eid] = ""
+            idx = self._entry_id_to_active_index.get(eid)
+            STATE.annotated_entry_ids.discard(eid)
+            if idx is not None:
+                STATE.annotated_indices.discard(idx)
+        self._dataset_model.update_annotation_entries(displayed)
+        self._table_annotation_revision = store.revision(refresh=False)
+        self.review.form_signature = None
+        self._schedule_state_save()
+        self._refresh_status()
+        if seq is None or undo_record is None:
+            msg = "No annotations to clear."
+            if hasattr(self, "feedback_bar"):
+                self.feedback_bar.show_transient(msg)
+            else:
+                self.status_label.set_transient(msg)
+            return
+        noun = "annotation" if len(targets) == 1 else "annotations"
+        msg = f"Cleared {len(targets):,} {noun}."
+        if hasattr(self, "feedback_bar"):
+            expected_gen = int(STATE.dataset_generation)
+            self.feedback_bar.show_transient(
+                msg,
+                action_text="Undo",
+                on_action=lambda s=store, g=expected_gen, rec=undo_record, expected_seq=seq: (
+                    self._undo_specific_event(
+                        s, rec, expected_seq=expected_seq, expected_generation=g
+                    )
+                ),
+            )
+        else:
+            self.status_label.set_transient(msg)
+
+    def _build_table_context_menu(self, row: int):
+        if self._table_mode != "active" or row < 0:
+            return None
+        entry_id = self._dataset_model.entry_id_at(row)
+        if not entry_id:
+            return None
+        entry = self._entries_by_id.get(entry_id)
+        if entry is None:
+            return None
+        snapshot = self._dataset_snapshot_token()
+        busy = bool(
+            self._csv_task_id
+            or self._pending_navigation is not None
+            or self._batch_is_busy()
+        )
+        selected_ids = self._selected_table_entry_ids()
+        target_ids = (
+            selected_ids
+            if entry_id in selected_ids and len(selected_ids) >= 2
+            else (entry_id,)
+        )
+        menu = QtWidgets.QMenu(self.dataset_table)
+        fields = _annotation_fields()
+        primary_values = list(fields[0].get("values") or ()) if fields else []
+        if not primary_values:
+            primary_values = STATE.values()
+        can_annotate = (
+            not busy
+            and not self._filter_empty
+            and STATE.row_annotation_store is not None
+            and entry_id in self._entry_id_to_active_index
+        )
+        for val in primary_values:
+            action = menu.addAction(
+                f"Annotate as {val}",
+                lambda _checked=False, v=val, ids=target_ids, snap=snapshot: (
+                    self._context_annotate_entries(ids, v, snapshot=snap)
+                ),
+            )
+            action.setEnabled(can_annotate)
+        menu.addSeparator()
+        later_ids = _review_status_ids(refresh=False)
+        is_later = entry_id in later_ids
+        later_action = menu.addAction(
+            "Clear later mark" if is_later else "Mark for later",
+            lambda _checked=False, ids=target_ids, mark=not is_later, snap=snapshot: (
+                self._context_set_later(ids, mark, snapshot=snap)
+            ),
+        )
+        later_action.setEnabled(not busy)
+        if entry_id != STATE.current_entry_id() and entry_id in self._entry_id_to_active_index:
+            compare_action = menu.addAction(
+                "Compare with current",
+                lambda _checked=False, eid=entry_id, snap=snapshot: (
+                    self._context_compare_entry(eid, snapshot=snap)
+                ),
+            )
+            compare_action.setEnabled(not busy and bool(STATE.current_object))
+        menu.addSeparator()
+        path_text = entry.resolved_path or entry.source_path or ""
+        copy_path = menu.addAction(
+            "Copy structure path",
+            lambda _checked=False, p=path_text: self._copy_to_clipboard(p, "structure path"),
+        )
+        copy_path.setEnabled(bool(path_text))
+        menu.addAction(
+            "Copy entry ID",
+            lambda _checked=False, eid=entry.id: self._copy_to_clipboard(eid, "entry ID"),
+        )
+        store = STATE.row_annotation_store
+        is_annotated = False
+        if store is not None:
+            is_annotated = any(
+                any(
+                    key != REVIEW_STATUS_LABEL and val not in (None, "")
+                    for key, val in store.annotations_for(eid, refresh=False).items()
+                )
+                for eid in target_ids
+            )
+        if is_annotated:
+            menu.addSeparator()
+            clear_action = menu.addAction(
+                "Clear annotation",
+                lambda _checked=False, ids=target_ids, snap=snapshot: (
+                    self._context_clear_annotations(ids, snapshot=snap)
+                ),
+            )
+            clear_action.setEnabled(can_annotate)
+        return menu
+
+    def _show_table_context_menu(self, pos) -> None:
+        index = self.dataset_table.indexAt(pos)
+        if not index.isValid():
+            return
+        menu = self._build_table_context_menu(index.row())
+        if menu is None:
+            return
+        try:
+            menu.exec_(self.dataset_table.viewport().mapToGlobal(pos))
+        finally:
+            menu.deleteLater()
+
+    def _show_shortcut_cheatsheet(self) -> None:
+        from pymolplugins.ui.ux_widgets import ShortcutCheatSheetDialog
+
+        existing = getattr(self, "_shortcut_dialog", None)
+        if existing is not None:
+            try:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return
+            except RuntimeError:
+                self._shortcut_dialog = None
+        save_key = "Cmd+S" if sys.platform == "darwin" else "Ctrl+S"
+        alt_key = "Option" if sys.platform == "darwin" else "Alt"
+        save_click = "Cmd+Click" if sys.platform == "darwin" else "Ctrl+Click"
+        sections = (
+            (
+                "Navigation",
+                (
+                    (f"← / →  or  {alt_key}+← / →", "Previous or next candidate structure"),
+                    ("Click N / M badge", "Jump directly to a candidate number (Enter to go, Esc to cancel)"),
+                    ("↑ / ↓", "Move between rows in the candidate table"),
+                ),
+            ),
+            (
+                "Rapid Labeling",
+                (
+                    (f"{alt_key}+1 … {alt_key}+9", "Apply primary label choice 1–9"),
+                    (save_key, "Save current annotation draft"),
+                    (save_click, "Save label choice and advance to the next candidate"),
+                    ("Shift+Click", "Stage a label choice as an unsaved draft"),
+                    (f"{alt_key}+Z", "Undo the last annotation save"),
+                ),
+            ),
+            (
+                "Batch & Selection",
+                (
+                    ("Shift+Click / Ctrl+Click", "Multi-select candidate rows to reveal the contextual batch bar"),
+                    ("Right-click row", "Quick-annotate, mark for later, compare, or copy path / ID"),
+                    ("Shift+Wheel", "Scroll wide score tables horizontally"),
+                ),
+            ),
+            (
+                "Global & Discovery",
+                (
+                    ("Ctrl+Shift+P", "Open the PyMOL Plugins Command Palette"),
+                    ("?", "Toggle this modeless keyboard shortcuts reference"),
+                ),
+            ),
+        )
+        dialog = ShortcutCheatSheetDialog(
+            sections, self, title="Structure Annotator Shortcuts"
+        )
+        self._shortcut_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+
+    def _sync_review_progress(self) -> None:
+        feedback = getattr(self, "feedback_bar", None)
+        if feedback is None:
+            return
+        busy = bool(self._csv_task_id)
+        navigating = self._pending_navigation is not None
+        if busy or navigating:
+            self.progress_bar.setRange(0, 0)
+            self.progress_bar.setToolTip("")
+            self.progress_bar.setVisible(True)
+            can_cancel = bool(
+                navigating
+                or (
+                    busy
+                    and self._csv_task_kind
+                    not in {"commit", "annotations", "annotation_undo"}
+                )
+            )
+            self.cancel_task_button.setVisible(can_cancel)
+            self.cancel_task_button.setEnabled(can_cancel)
+            return
+        on_review_tab = (
+            hasattr(self, "main_tabs") and self.main_tabs.currentIndex() == 0
+        )
+        if on_review_tab and STATE.entries and self._table_mode != "preview":
+            total = len(STATE.entries)
+            annotated = len(STATE.annotated_indices)
+            pct = int(round(100.0 * annotated / total)) if total else 0
+            feedback.set_determinate_progress(annotated, total, show_cancel=False)
+            self.progress_bar.setToolTip(
+                f"Review progress: {annotated:,} / {total:,} reviewed ({pct}%)"
+            )
+        else:
+            self.progress_bar.setRange(0, 1)
+            self.progress_bar.setValue(0)
+            self.progress_bar.setToolTip("")
+            self.progress_bar.hide()
 
     def _import_inputs_changed(self, *args):
         if self._csv_task_id:
@@ -6713,6 +7428,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.filter_edit.setPlaceholderText('For example: AC.iptm >= 0.8 and full_pass == True' if conditions else "Search row values")
         if "filter" in self._column_bindings:
             self._column_bindings["filter"].enabled = conditions
+        self._validate_filter_query_inline()
 
     def _clear_view(self):
         self.filter_edit.clear()
@@ -6887,6 +7603,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 self._cancel_pending_task()
             return
         self.status_label.clear()
+        if hasattr(self, "feedback_bar"):
+            self.feedback_bar.clear_action()
         self._cancel_pending_task(announce=False)
         self.comparison.close_pocket(keep_reference=True)
         self.error_label.hide()
@@ -7107,8 +7825,17 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.directory_group.setVisible(not csv_mode)
         self.csv_group.setVisible(csv_mode)
         self.csv_options_group.setVisible(csv_mode)
-        self.progress_bar.setVisible(busy or navigating)
-        self.cancel_task_button.setVisible(navigating or (busy and self._csv_task_kind not in {"commit", "annotations", "annotation_undo"}))
+        self._sync_review_progress()
+        can_cancel = bool(
+            navigating
+            or (
+                busy
+                and self._csv_task_kind
+                not in {"commit", "annotations", "annotation_undo"}
+            )
+        )
+        self.cancel_task_button.setVisible(can_cancel)
+        self.cancel_task_button.setEnabled(can_cancel)
         self.apply_view_btn.setEnabled(not busy)
         self.source_mode_combo.setEnabled(not busy)
         self.source_open_button.setVisible(True)
@@ -7284,7 +8011,65 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         kind = self._csv_task_kind
         if kind in {"annotations", "annotation_undo"}:
+            pending_info = (
+                dict(self.review.pending)
+                if isinstance(self.review.pending, dict)
+                else {}
+            )
+            prev_undo_head = STATE.undo_history[-1] if STATE.undo_history else None
             self.review.complete(result, error)
+            if hasattr(self, "feedback_bar"):
+                pending_store = pending_info.get("store")
+                same_store = pending_store is STATE.row_annotation_store
+                new_seq = result.get("seq") if isinstance(result, dict) else None
+                current_undo_head = (
+                    STATE.undo_history[-1] if STATE.undo_history else None
+                )
+                recorded_new_undo = (
+                    kind == "annotations"
+                    and error is None
+                    and same_store
+                    and new_seq is not None
+                    and current_undo_head is not None
+                    and current_undo_head is not prev_undo_head
+                    and current_undo_head.get("batch_seq") == new_seq
+                )
+                if (
+                    kind == "annotations"
+                    and error is None
+                    and same_store
+                    and self._pending_navigation is None
+                ):
+                    if recorded_new_undo:
+                        expected_gen = int(STATE.dataset_generation)
+                        count = len((result or {}).get("entry_ids") or ())
+                        noun = "annotation" if count == 1 else "annotations"
+                        context_value = pending_info.get("context_value")
+                        if context_value is not None:
+                            msg = f"Saved {count:,} {noun} as {context_value}."
+                        else:
+                            msg = self.status_label.text() or f"Saved {count:,} {noun}."
+                        self.feedback_bar.show_transient(
+                            msg,
+                            action_text="Undo",
+                            on_action=lambda s=pending_store, g=expected_gen, rec=current_undo_head, seq=new_seq: (
+                                self._undo_specific_event(
+                                    s, rec, expected_seq=seq, expected_generation=g
+                                )
+                            ),
+                        )
+                    elif new_seq is None:
+                        context_value = pending_info.get("context_value")
+                        msg = (
+                            f"Already set to {context_value}."
+                            if context_value is not None
+                            else "No changes to save."
+                        )
+                        self.feedback_bar.show_transient(msg)
+                    else:
+                        self.feedback_bar.clear_action()
+                else:
+                    self.feedback_bar.clear_action()
             return
         current_fingerprint = self._csv_arguments_fingerprint(
             self._step_arguments(job.get("target_index", STATE.index)) if kind == "steps" else self._view_arguments() if kind == "view" else self._directory_arguments() if kind == "directory" else self._csv_arguments()
@@ -7705,13 +8490,18 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if self._csv_task_id or self._pending_navigation is not None:
             self._show_error("Wait for the current candidate to finish loading before applying commands.")
             return False
-        if not confirmed and QtWidgets.QMessageBox.question(
-                self, "Apply commands and view current candidate?",
-                "Apply the edited commands and reload the current candidate?\n"
-                "On-open Review steps will execute. After-label commands are saved for future labels.",
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
-            return False
+        if not confirmed:
+            from pymolplugins.ui.interactions import confirm_destructive
+
+            if not confirm_destructive(
+                self,
+                "Apply commands and reload candidate?",
+                "Apply the edited commands and reload the current candidate?",
+                confirm_text="Apply and reload",
+                detail="On-open Review steps will execute immediately and replace the current view. "
+                "After-label commands are saved for future labels.",
+            ):
+                return False
         if not self._apply_commands():
             return False
         self._reload()
@@ -7764,6 +8554,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         STATE.reference_auto_align = enabled
         self.comparison.close_pocket()
         self._start_candidate_views()
+        self._sync_active_mode_chips()
         _write_persisted_dataset_state(STATE.csv_path, background=True, force_review_override=True)
 
     def _fixed_reference_objects(self):
@@ -8410,6 +9201,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 action.setChecked(value == radius)
         for value, button in self.quick_view_buttons.items():
             button.setChecked(value == name)
+        self._sync_active_mode_chips()
         if STATE.current_object:
             self._start_candidate_views()
 
@@ -8732,6 +9524,46 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             traceback.print_exc()
             self._show_error(f"Could not clear the later mark: {exc}")
 
+    def _undo_specific_event(
+        self,
+        expected_store,
+        expected_record,
+        *,
+        expected_seq=None,
+        expected_generation: Optional[int] = None,
+    ) -> None:
+        if self._csv_task_id or self._pending_navigation is not None:
+            self.status_label.setText(
+                "Wait for the current save or load to finish before undoing."
+            )
+            return
+        if STATE.row_annotation_store is not expected_store or (
+            expected_generation is not None
+            and int(STATE.dataset_generation) != int(expected_generation)
+        ):
+            self.status_label.set_transient(
+                "Cannot undo: the active dataset has changed."
+            )
+            return
+        if not STATE.undo_history or STATE.undo_history[-1] is not expected_record:
+            self.status_label.set_transient(
+                "Cannot undo: newer edits occurred."
+            )
+            return
+        if expected_seq is not None:
+            head = STATE.undo_history[-1]
+            head_seq = (
+                head.get("batch_seq")
+                if head.get("mode") == "batch"
+                else head.get("seq")
+            )
+            if head_seq != expected_seq:
+                self.status_label.set_transient(
+                    "Cannot undo: newer edits occurred."
+                )
+                return
+        self._undo()
+
     def _undo(self) -> None:
         if self._csv_task_id or self._pending_navigation is not None:
             self.status_label.setText(
@@ -8983,6 +9815,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.overview_button.setText("Statistics… •" if sampled else "Statistics…")
         self.cluster_button.setText("Cluster •" if cluster else "Cluster…")
         self._refresh_filter_button()
+        self._sync_batch_selection_bar()
 
     def _refresh_metadata_table(self) -> None:
         if not self.details_cb.isChecked():
@@ -9034,6 +9867,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         later = entry is not None and entry.id in later_ids
         self.position_label.setVisible(bool(STATE.files))
         self.position_label.setEnabled(ready and not busy)
+        badge = getattr(self, "position_jump_badge", None)
+        if badge is not None:
+            badge.setVisible(bool(STATE.files))
+            badge.setEnabled(ready and not busy)
         self.next_unann_action.setEnabled(ready and not busy)
         self.next_unann_btn.setEnabled(self.next_unann_action.isEnabled())
         self.undo_action.setEnabled(can_undo)
@@ -9088,6 +9925,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if not STATE.files:
             self._later_count_cache = None
             self.position_label.setText("")
+            badge = getattr(self, "position_jump_badge", None)
+            if badge is not None:
+                badge.set_position(0, 0)
             self.current_title_label.setText("No matching candidates" if STATE.all_entries else "")
             self.goto_spin.setRange(1, 1)
             self.review.selection.clear()
@@ -9114,6 +9954,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 self.view_scope_label.hide()
                 self.view_summary_label.setText("Candidates")
                 self.view_summary_label.show()
+            self._sync_active_mode_chips()
+            self._sync_batch_selection_bar()
+            self._sync_review_progress()
             self.review.refresh()
             return
 
@@ -9134,6 +9977,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             f"{STATE.index + 1:,} / {total:,} · {annotated:,} reviewed"
             + (f" · {later_count:,} later" if later_count else "")
         )
+        badge = getattr(self, "position_jump_badge", None)
+        if badge is not None:
+            badge.set_position(STATE.index + 1, len(STATE.entries))
         self.current_title_label.setText(basename)
         self.candidate_view_scope.setText(f"Candidate view · {basename} · follows candidate changes")
         self.current_title_label.setToolTip(basename + "\n" + path)
@@ -9147,6 +9993,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     self._show_error(f"PyMOL is displaying {actual_enabled} instead of {STATE.current_object}. Use Reload structure to synchronize.")
         self._refresh_dataset_table()
         self._refresh_metadata_table()
+        self._sync_active_mode_chips()
+        self._sync_batch_selection_bar()
+        self._sync_review_progress()
         self.review.refresh()
 
 

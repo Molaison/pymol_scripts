@@ -10,7 +10,7 @@ import zipfile
 from pymol import cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
-from pymolplugins.ui.interactions import install_wheel_guard
+from pymolplugins.ui.interactions import confirm_destructive, install_wheel_guard
 from pymolplugins.ui.panel_style import apply_style, thin_scrollbars
 
 from .bridge import DisplayBridge
@@ -891,10 +891,14 @@ class WorkflowPanel(QtWidgets.QWidget):
         def failed(error):
             detail = getattr(error, "detail", None)
             if isinstance(detail, dict) and detail.get("code") == "target_discard_confirmation_required":
-                answer = QtWidgets.QMessageBox.question(
-                    self, "此修改会清除已有目标", str(error) + "\n是否继续？",
-                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
-                if answer == QtWidgets.QMessageBox.Yes:
+                if confirm_destructive(
+                    self,
+                    "此修改会清除已有目标",
+                    str(error),
+                    confirm_text="清除目标并继续",
+                    cancel_text="取消",
+                    detail="确认后将放弃已有目标设置并应用当前修改。",
+                ):
                     confirmed = dict(payload, allow_target_discard=True, expected_revision=detail["revision"])
                     self.edit_operation(operation, confirmed)
                     return

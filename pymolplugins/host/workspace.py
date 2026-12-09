@@ -6,6 +6,8 @@ import traceback
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from pymolplugins.ui.interactions import close_non_modal_info, show_non_modal_info
+
 from .ui_icons import set_tool_icon
 
 
@@ -15,6 +17,7 @@ _DEFAULT_DOCK_WIDTH = 760
 _MINIMUM_DOCK_WIDTH = 640
 _MINIMUM_VIEWPORT_WIDTH = 320
 _DEFAULT_FLOATING_SIZE = (960, 720)
+_ORPHAN_NOTICES = set()
 
 
 def window_settings():
@@ -370,6 +373,30 @@ class PanelWindow(QtWidgets.QDockWidget):
         self.settings.sync()
         _check_settings(self.settings)
 
+    def _notice_parent(self):
+        """Return a surviving parent widget so notices outlive PanelWindow.closeEvent."""
+        candidate = getattr(self, "main_window", None)
+        if candidate is not None and candidate is not self:
+            try:
+                candidate.objectName()
+                if isinstance(candidate, QtWidgets.QWidget):
+                    return candidate
+            except RuntimeError:
+                pass
+        try:
+            from pymol.gui import get_qtwindow
+
+            host_window = get_qtwindow()
+            if (
+                host_window is not None
+                and host_window is not self
+                and isinstance(host_window, QtWidgets.QWidget)
+            ):
+                return host_window
+        except Exception:
+            pass
+        return None
+
     def _persist(self, capture=True):
         if self._closed:
             return
@@ -377,7 +404,17 @@ class PanelWindow(QtWidgets.QDockWidget):
             self.save_preferences(capture)
         except Exception as exc:
             traceback.print_exc()
-            QtWidgets.QMessageBox.critical(self, "Window settings", str(exc))
+            notice_parent = self._notice_parent()
+            box = show_non_modal_info(
+                notice_parent,
+                "Window settings",
+                f"Could not save window settings: {exc}",
+            )
+            if notice_parent is None and box is not None:
+                _ORPHAN_NOTICES.add(box)
+                box.destroyed.connect(
+                    lambda _obj=None, _b=box: _ORPHAN_NOTICES.discard(_b)
+                )
 
     def closeEvent(self, event):
         if not self._content_closed:
@@ -390,6 +427,7 @@ class PanelWindow(QtWidgets.QDockWidget):
                 event.ignore()
                 return
         self._persist()
+        close_non_modal_info(self)
         self._closed = True
         self.main_window.removeDockWidget(self)
         _reserve_viewport(self.main_window)

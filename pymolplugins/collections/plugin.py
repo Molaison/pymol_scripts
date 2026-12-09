@@ -12,7 +12,7 @@ import traceback
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from itertools import chain
 
-from pymolplugins.ui.interactions import install_wheel_guard
+from pymolplugins.ui.interactions import install_wheel_guard, set_inline_validity
 from pymolplugins.ui.panel_style import ErrorBanner, InlineFeedbackBar, apply_style
 from pymolplugins.ui.tokens import SPACING
 from . import core
@@ -173,6 +173,49 @@ class SamplingForm(QtWidgets.QGroupBox):
             options.addRow(label, widget)
         options.addRow(self.allow_unverified)
         layout.addLayout(options)
+        for field in (self.scores, self.root, self.output):
+            field.textChanged.connect(self.validate_inputs)
+        self.path_column.currentTextChanged.connect(self.validate_inputs)
+        self.table.itemChanged.connect(self.validate_inputs)
+        self.count.valueChanged.connect(self.validate_inputs)
+        self.rmsd.valueChanged.connect(self.validate_inputs)
+        self.coverage.valueChanged.connect(self.validate_inputs)
+        self.validate_inputs()
+
+    def validate_inputs(self, *_args):
+        # Strictly in-memory syntactic/numeric checks; never call os.stat/exists on the GUI thread.
+        scores_text = self.scores.text().strip()
+        set_inline_validity(self.scores, bool(scores_text), "请选择或输入打分文件路径")
+        set_inline_validity(self.root, True)
+
+        out_text = self.output.text().strip()
+        set_inline_validity(self.output, bool(out_text), "请填写 collection 保存目录")
+
+        if scores_text and not self.path_column.currentText().strip():
+            set_inline_validity(self.path_column, False, "请先读取并选择结构路径列")
+        else:
+            set_inline_validity(self.path_column, True)
+
+        table_error = ""
+        for row in range(self.table.rowCount()):
+            name_item = self.table.item(row, 0)
+            min_item = self.table.item(row, 2)
+            max_item = self.table.item(row, 3)
+            if name_item is None or min_item is None or max_item is None:
+                continue
+            min_raw = min_item.text().strip() or None
+            max_raw = max_item.text().strip() or None
+            if min_raw is None and max_raw is None:
+                continue
+            try:
+                core.metric_bounds({"name": name_item.text(), "min": min_raw, "max": max_raw})
+            except ValueError as err:
+                table_error = str(err)
+                break
+        set_inline_validity(self.table, not table_error, table_error)
+        set_inline_validity(self.count, self.count.value() >= 1, "样本数必须大于 0")
+        set_inline_validity(self.rmsd, self.rmsd.value() > 0, "最小结构差异必须大于 0")
+        set_inline_validity(self.coverage, 0.1 <= self.coverage.value() <= 1.0, "覆盖率必须在 0.1 到 1.0 之间")
 
     def load_columns(self):
         rows = core.read_scores(self.scores.text().strip())
@@ -188,6 +231,7 @@ class SamplingForm(QtWidgets.QGroupBox):
             score_parent = Path(self.scores.text().strip()).resolve().parent
             stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             self.output.setText(str(score_parent / "collections" / f"collection_{stamp}"))
+        self.validate_inputs()
 
     def configuration(self):
         return {"scores": str(Path(self.scores.text().strip()).resolve()),
@@ -217,6 +261,7 @@ class SamplingForm(QtWidgets.QGroupBox):
         self.diversity.setCurrentIndex(self.diversity.findData(config.get("diversity", "shape")))
         self.diversity_selection.setText(config.get("diversity_selection", ""))
         self.allow_unverified.setChecked(config.get("allow_unverified", False))
+        self.validate_inputs()
 
 
 class RenderForm(QtWidgets.QGroupBox):
@@ -256,6 +301,49 @@ class RenderForm(QtWidgets.QGroupBox):
         note.setWordWrap(True)
         form.addRow(note)
         form.addRow(QtWidgets.QLabel("转动样本后可「保存当前朝向」；预览与导出按宽高比例自动取景。"))
+        for field in (self.target, self.binder, self.reference, self.frame_selection, self.axis, self.python):
+            field.textChanged.connect(self.validate_inputs)
+        self.orientation.currentIndexChanged.connect(self.validate_inputs)
+        self.validate_inputs()
+
+    def validate_inputs(self, *_args):
+        # Strictly in-memory syntactic checks; never probe CWD/disk with Path.is_file() on the GUI thread.
+        axis_text = self.axis.text().strip()
+        if not axis_text:
+            set_inline_validity(self.axis, True)
+        else:
+            try:
+                values = [float(value.strip()) for value in axis_text.split(",")]
+                if len(values) != 3 or not all(math.isfinite(v) for v in values) or not any(values):
+                    raise ValueError("对称轴请输入三个有限的非零数值，例如 0,0,1。")
+            except ValueError:
+                set_inline_validity(self.axis, False, "对称轴请输入三个有限的非零数值，例如 0,0,1。")
+            else:
+                set_inline_validity(self.axis, True)
+
+        # Relative reference paths from older manifests are resolved against manifest["reference"]
+        # in core.reorient_samples(); do not flag them via CWD filesystem checks here.
+        set_inline_validity(self.reference, True)
+
+        py_text = self.python.text().strip()
+        set_inline_validity(self.python, bool(py_text), "请填写渲染 Python 可执行文件路径")
+
+        mode = self.orientation.currentData()
+        set_inline_validity(
+            self.target,
+            mode != "target" or bool(self.target.text().strip()),
+            "统一 target 朝向需要填写 Target 选择",
+        )
+        set_inline_validity(
+            self.binder,
+            mode != "binder" or bool(self.binder.text().strip()),
+            "统一 binder 朝向需要填写 Binder 选择",
+        )
+        set_inline_validity(
+            self.frame_selection,
+            mode not in ("pca", "symmetry") or bool(self.frame_selection.text().strip()),
+            "PCA / 对称轴模式需要填写选择表达式",
+        )
 
     def configuration(self):
         text = self.axis.text().strip()
@@ -280,6 +368,7 @@ class RenderForm(QtWidgets.QGroupBox):
         for name in ("width", "height", "workers"):
             if name in config:
                 getattr(self, name).setValue(config[name])
+        self.validate_inputs()
 
 class CollectionTask(QtCore.QObject):
     def __init__(self, panel):
@@ -307,10 +396,29 @@ class CollectionTask(QtCore.QObject):
 
     def poll(self):
         phase, completed, total = self.control.snapshot()
-        if not self.control.cancelled.is_set():
-            self.panel.status.setText(f"{phase}：{completed} / {total}" if total else f"{phase}…")
-        self.panel.progress.setRange(0, total)
-        self.panel.progress.setValue(completed)
+        cancelled = self.control.cancelled.is_set()
+        feedback_bar = getattr(self.panel, "feedback_bar", None)
+        if feedback_bar is not None:
+            if total and total > 0:
+                feedback_bar.set_determinate_progress(
+                    completed,
+                    total,
+                    text=None if cancelled else f"{phase}：{completed} / {total}",
+                    show_cancel=True,
+                )
+            else:
+                feedback_bar.set_busy(
+                    True,
+                    text=None if cancelled else f"{phase}…",
+                    indeterminate=True,
+                )
+            if cancelled:
+                feedback_bar.cancel_button.setEnabled(False)
+        else:
+            if not cancelled:
+                self.panel.status.setText(f"{phase}：{completed} / {total}" if total else f"{phase}…")
+            self.panel.progress.setRange(0, total)
+            self.panel.progress.setValue(completed)
         if not self.future.done():
             return
         future, callback = self.future, self.callback

@@ -554,10 +554,19 @@ class AnnotationShortcuts(QtCore.QObject):
     def eventFilter(self, widget, event):
         if event.type() not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
             return False
-        if event.modifiers() or event.key() not in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right):
-            return False
         panel = self.panel
         if self.app.activeModalWidget() or self.app.activePopupWidget():
+            return False
+        non_shift = QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier | QtCore.Qt.MetaModifier
+        if event.key() == QtCore.Qt.Key_Question and not (event.modifiers() & non_shift):
+            show_help = getattr(panel, "_show_shortcut_cheatsheet", None)
+            if callable(show_help) and panel.isVisible() and self._shortcut_help_target(widget):
+                event.accept()
+                if event.type() == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
+                    show_help()
+                return True
+            return False
+        if event.modifiers() or event.key() not in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right):
             return False
         button = panel.prev_btn if event.key() == QtCore.Qt.Key_Left else panel.next_btn
         if not button.isEnabled():
@@ -569,6 +578,53 @@ class AnnotationShortcuts(QtCore.QObject):
         if event.type() == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
             # Use the existing action without transferring mouse or keyboard focus.
             button.click()
+        return True
+
+    def _shortcut_help_target(self, widget):
+        from pymol.gui import get_qtwindow
+
+        if not isinstance(widget, QtWidgets.QWidget):
+            return False
+        panel = self.panel
+        window = widget.window()
+        shortcut_dialog = getattr(panel, "_shortcut_dialog", None)
+        if shortcut_dialog is not None and window is shortcut_dialog:
+            return False
+        main = get_qtwindow()
+        inside_review = widget is panel or panel.isAncestorOf(widget) or window.property("annotationNavigation")
+        in_host = main is not None and window is main
+        if not (inside_review or in_host):
+            return False
+        editors = (
+            QtWidgets.QLineEdit,
+            QtWidgets.QTextEdit,
+            QtWidgets.QPlainTextEdit,
+            QtWidgets.QAbstractSpinBox,
+        )
+        cli_lineedit = getattr(main, "lineedit", None) if in_host else None
+
+        def _is_text_input(target, stop_at):
+            current = target
+            while current is not None:
+                if (
+                    (cli_lineedit is not None and current is cli_lineedit)
+                    or isinstance(current, editors)
+                ):
+                    return True
+                if current in stop_at:
+                    break
+                current = current.parentWidget()
+            return False
+
+        if _is_text_input(widget, (panel, main)):
+            return False
+        focused = self.app.focusWidget()
+        if (
+            isinstance(focused, QtWidgets.QWidget)
+            and (focused is widget or widget.isAncestorOf(focused))
+            and _is_text_input(focused, (widget, panel, main))
+        ):
+            return False
         return True
 
     def _cluster_viewer_target(self, widget):

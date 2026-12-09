@@ -176,6 +176,61 @@ QLineEdit, QPlainTextEdit {{
 }}
 QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {t.accent_focus_input}; }}
 QLineEdit:disabled, QPlainTextEdit:disabled {{ background: {t.surface_input_disabled}; color: {t.text_disabled}; }}
+QLineEdit[invalid='true'], QPlainTextEdit[invalid='true'], QComboBox[invalid='true'] {{
+    border-color: {t.status_error_fg}; background: {t.status_error_bg};
+}}
+QFrame#activeModeChipBar {{
+    background: transparent; border: 0;
+}}
+QPushButton[role='modeChip'] {{
+    min-height: 20px; padding: 1px 8px; border-radius: {r_sm}px;
+    font-size: {f_cap}pt; font-weight: 600;
+    background: {t.surface_selected}; color: {t.text_accent}; border: 1px solid {t.border_selected};
+}}
+QPushButton[role='modeChip'][tone='caution'] {{
+    background: {t.status_warn_bg}; color: {t.status_warn_fg}; border-color: {t.status_warn_fg};
+}}
+QPushButton[role='modeChip'][tone='neutral'] {{
+    background: {t.status_neutral_bg}; color: {t.status_neutral_fg}; border-color: {t.border_subtle};
+}}
+QPushButton[role='modeChip']:hover {{
+    background: {t.surface_control_hover};
+}}
+QPushButton[role='jumpBadge'] {{
+    min-height: 22px; padding: 1px 8px; border-radius: {r_sm}px;
+    background: {t.surface_subtle}; border: 1px solid {t.border_subtle};
+    color: {t.text_primary}; font-weight: 600; font-size: {f_cap}pt;
+}}
+QPushButton[role='jumpBadge']:hover {{
+    background: {t.surface_selected}; border-color: {t.border_selected}; color: {t.text_accent};
+}}
+QLineEdit[role='jumpInput'] {{
+    min-height: 22px; padding: 1px 6px; font-size: {f_cap}pt;
+}}
+QFrame#contextualBatchBar {{
+    background: {t.surface_selected}; border: 1px solid {t.border_selected};
+    border-radius: {r_md}px;
+}}
+QPushButton[role='actionLink'] {{
+    min-height: {HIT_TARGET['compact_min_height']}px; padding: 1px 8px;
+    background: transparent; border: 1px solid {t.border_selected};
+    border-radius: {r_sm}px; color: {t.text_accent}; font-weight: 600; font-size: {f_cap}pt;
+}}
+QPushButton[role='actionLink']:hover {{
+    background: {t.surface_selected};
+}}
+QDialog#commandPalette {{
+    background: {t.surface_canvas};
+}}
+QLineEdit#commandPaletteSearch {{
+    min-height: 32px; font-size: {f_title}pt; padding: 6px 10px;
+}}
+QListWidget#commandPaletteList {{
+    background: {t.surface_control}; border: 1px solid {t.border_subtle}; border-radius: {r_md}px;
+}}
+QListWidget#commandPaletteList::item {{
+    padding: 6px 10px; border-bottom: 1px solid {t.border_row};
+}}
 QLabel[role='error'], QPlainTextEdit[role='error'] {{
     color: {t.status_error_fg}; background: {t.status_error_bg}; border: 0; padding: 10px; border-radius: {r_lg}px;
 }}
@@ -331,9 +386,18 @@ class ErrorBanner(QtWidgets.QFrame):
 class StatusLabel(QtWidgets.QLabel):
     """Show operation feedback; supports optional fixed-slot visibility without layout shift."""
 
-    def __init__(self, parent=None, *, collapse_when_empty: bool = True):
+    def __init__(
+        self,
+        parent=None,
+        *,
+        collapse_when_empty: bool = True,
+        elide_single_line: bool = False,
+    ):
         super().__init__(parent)
         self._collapse_when_empty = collapse_when_empty
+        self._elide_single_line = elide_single_line
+        self._full_text = ""
+        self._on_text_changed = None
         self.transient_timer = QtCore.QTimer(self)
         self.transient_timer.setSingleShot(True)
         self.transient_timer.setInterval(7000)
@@ -341,9 +405,16 @@ class StatusLabel(QtWidgets.QLabel):
 
     def setText(self, text):
         self.transient_timer.stop()
-        super().setText(str(text))
+        message = str(text)
+        self._full_text = message
+        super().setText(message)
+        if getattr(self, "_elide_single_line", False):
+            self.setToolTip(message if message.strip() else "")
         if getattr(self, "_collapse_when_empty", True):
-            self.setVisible(bool(text))
+            self.setVisible(bool(message))
+        on_text_changed = getattr(self, "_on_text_changed", None)
+        if callable(on_text_changed):
+            on_text_changed()
 
     def clear(self):
         self.setText("")
@@ -356,6 +427,25 @@ class StatusLabel(QtWidgets.QLabel):
     def clear_regular(self):
         if not self.transient_timer.isActive():
             self.clear()
+
+    def paintEvent(self, event):
+        if not getattr(self, "_elide_single_line", False):
+            super().paintEvent(event)
+            return
+        painter = QtGui.QPainter(self)
+        try:
+            rect = self.contentsRect()
+            display = self.text().replace("\n", " · ")
+            elided = self.fontMetrics().elidedText(
+                display, QtCore.Qt.ElideRight, max(0, rect.width())
+            )
+            group = QtGui.QPalette.Active if self.isEnabled() else QtGui.QPalette.Disabled
+            color = self.palette().color(group, self.foregroundRole())
+            painter.setPen(color)
+            alignment = self.alignment() or (QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft)
+            painter.drawText(rect, alignment, elided)
+        finally:
+            painter.end()
 
 
 class ScopeBadge(QtWidgets.QLabel):
@@ -410,15 +500,27 @@ class InlineFeedbackBar(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(SPACING["sm"])
-        self.status = StatusLabel(self, collapse_when_empty=collapse_status)
+        self.status = StatusLabel(
+            self, collapse_when_empty=collapse_status, elide_single_line=True
+        )
         self.status.setProperty("role", "muted")
-        self.status.setWordWrap(True)
-        status_policy = self.status.sizePolicy()
+        self.status.setWordWrap(False)
+        status_policy = QtWidgets.QSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed
+        )
         status_policy.setRetainSizeWhenHidden(True)
         self.status.setSizePolicy(status_policy)
         if collapse_status:
             self.status.hide()
         row.addWidget(self.status, 1)
+
+        self._action_callback = None
+        self.action_button = QtWidgets.QPushButton("", self)
+        self.action_button.setAutoDefault(False)
+        self.action_button.setProperty("role", "actionLink")
+        self.action_button.hide()
+        self.action_button.clicked.connect(self._invoke_action)
+        row.addWidget(self.action_button, 0)
 
         self.cancel_button = QtWidgets.QPushButton(cancel_text, self)
         self.cancel_button.setAutoDefault(False)
@@ -431,7 +533,65 @@ class InlineFeedbackBar(QtWidgets.QWidget):
             self.cancel_button.clicked.connect(on_cancel)
         row.addWidget(self.cancel_button, 0)
         root.addLayout(row)
+        self.status._on_text_changed = self.clear_action
+        self.status.transient_timer.timeout.connect(self.clear_action)
         self._sync_reserved_metrics()
+
+    def _invoke_action(self) -> None:
+        callback = getattr(self, "_action_callback", None)
+        self.clear_action()
+        if callable(callback):
+            callback()
+
+    def set_action(self, text: str, callback) -> None:
+        action_button = getattr(self, "action_button", None)
+        if action_button is None:
+            self._action_callback = None
+            return
+        label = str(text or "").strip()
+        if not label or not callable(callback):
+            self.clear_action()
+            return
+        self._action_callback = callback
+        action_button.setText(label)
+        action_button.setEnabled(True)
+        action_button.show()
+
+    def clear_action(self) -> None:
+        self._action_callback = None
+        action_button = getattr(self, "action_button", None)
+        if action_button is not None:
+            action_button.setText("")
+            action_button.setEnabled(False)
+            action_button.hide()
+
+    def show_transient(self, text: str, *, action_text: str = "", on_action=None) -> None:
+        """Display transient microinteraction feedback with an optional reversible action."""
+        self.status.set_transient(text)
+        if action_text and callable(on_action):
+            self.set_action(action_text, on_action)
+        else:
+            self.clear_action()
+
+    def set_determinate_progress(
+        self,
+        value: int,
+        maximum: int,
+        *,
+        text: Optional[str] = None,
+        show_cancel: bool = False,
+    ) -> None:
+        """Display known-total progress without causing vertical layout shift."""
+        self.clear_action()
+        total = max(1, int(maximum))
+        current = max(0, min(total, int(value)))
+        self.progress.setRange(0, total)
+        self.progress.setValue(current)
+        self.progress.show()
+        self.cancel_button.setEnabled(bool(show_cancel))
+        self.cancel_button.setVisible(bool(show_cancel))
+        if text is not None:
+            self.status.setText(text)
 
     def _sync_reserved_metrics(self) -> None:
         # Reserve one full font-scaled line height even when StatusLabel text is
@@ -440,6 +600,9 @@ class InlineFeedbackBar(QtWidgets.QWidget):
         line_h = max(self.status.fontMetrics().height() + 4, HIT_TARGET["compact_min_height"])
         self.status.setMinimumHeight(line_h)
         row_h = max(line_h, self.cancel_button.sizeHint().height())
+        action_button = getattr(self, "action_button", None)
+        if action_button is not None:
+            row_h = max(row_h, action_button.sizeHint().height())
         self.setMinimumHeight(max(HIT_TARGET["feedback_bar_min_height"], 4 + 3 + 2 + row_h))
 
     def changeEvent(self, event) -> None:
@@ -449,6 +612,7 @@ class InlineFeedbackBar(QtWidgets.QWidget):
 
     def set_busy(self, busy: bool, *, text: Optional[str] = None, indeterminate: bool = True) -> None:
         if busy:
+            self.clear_action()
             if indeterminate:
                 self.progress.setRange(0, 0)
             self.progress.show()

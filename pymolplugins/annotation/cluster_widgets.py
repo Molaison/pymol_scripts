@@ -7,6 +7,8 @@ import time
 
 from pymol.Qt import QtCore, QtWidgets
 
+from pymolplugins.ui.interactions import confirm_destructive
+
 from .cluster_review import cluster_dependencies, cluster_on_source, compile_cluster_score, rank_clusters
 from .filtering import column_expression
 from .panel_style import apply_style
@@ -184,11 +186,13 @@ class ClusterDialog(QtWidgets.QDialog):
         method = self.method.currentData()
         need_file = method != "sequence" or not self.sequence.currentData()
         self.run_where = self.location.currentText()
-        if install and QtWidgets.QMessageBox.question(
-            self, "Install clustering dependencies",
+        if install and not confirm_destructive(
+            self,
+            "Install clustering dependencies",
             f"Download the clustering tools into your user directory on {self.run_where}?",
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Cancel,
-        ) != QtWidgets.QMessageBox.Yes:
+            confirm_text="Install tools",
+            detail="Existing clustering tool files in your user directory may be updated or replaced.",
+        ):
             return
         self.operation = "Installing dependencies" if install else "Checking dependencies"
         self.cancel_event = threading.Event()

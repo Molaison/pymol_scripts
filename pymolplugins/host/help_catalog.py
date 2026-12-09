@@ -533,6 +533,15 @@ _COMMAND_ROWS = {
         ("pp_help pp_nav_start", "pp_help surface", "pp_help publication"),
         ("usage", "examples", "search"),
     ),
+    "pp_palette": (
+        "Open the global Command Palette to search and launch tools, presets, and commands (Ctrl+Shift+P).",
+        "pp_palette [QUERY]",
+        "pp_palette interface",
+        False,
+        None,
+        ("pp_help", "pp_wizard", "pp_view"),
+        ("palette", "command palette", "search", "shortcut", "命令面板", "搜索命令"),
+    ),
     "pp_wizard": (
         "Open a modeless introduction to loading data, reviewing, saving, and toolkit commands.",
         "pp_wizard [welcome|data|review|tools|finish]",
@@ -1030,6 +1039,7 @@ _READ_ONLY_COMMANDS = {
     "pp_capabilities",
     "pp_doctor",
     "pp_help",
+    "pp_palette",
     "pp_target_resolve",
     "pp_nav_context",
     "pp_nav_status",
@@ -1265,6 +1275,24 @@ def default_tasks():
     keys = ("view", "annotation", "navigate", "align", "interactions",
             "style", "surface", "orient", "worker metrics", "diagnose")
     return [deepcopy(by_name[key]) for key in keys]
+
+
+def all_help_entries():
+    """Return detached task, canonical command, and preset entries in stable order."""
+
+    entries = default_tasks()
+    seen_tasks = {item["name"] for item in entries}
+    for task in _TASKS:
+        if task["name"] not in seen_tasks:
+            entries.append(deepcopy(task))
+            seen_tasks.add(task["name"])
+    for commands in CANONICAL_COMMANDS.values():
+        for name in commands:
+            entry = command_help(name)
+            if entry is not None:
+                entries.append(entry)
+    entries.extend(_preset_entries())
+    return entries
 
 
 def help_topics():

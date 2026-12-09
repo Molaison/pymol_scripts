@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
+from pymolplugins.ui.interactions import confirm_destructive
+
 from .ai_commands import build_prompt, output_schema, parse_draft
 from .command_templates import CORE_VIEW_PRESETS, VIEW_PRESETS, viewing_preset
 from .panel_style import workspace_style
@@ -550,9 +552,13 @@ class AICommandDialog(QtWidgets.QDialog):
             if not ok or not name.strip():
                 return
             name = name.strip()
-            if name in self.saved_presets and QtWidgets.QMessageBox.question(
-                    self, "Replace saved preset?", name, QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                    QtWidgets.QMessageBox.No) != QtWidgets.QMessageBox.Yes:
+            if name in self.saved_presets and not confirm_destructive(
+                    self,
+                    "Replace saved preset?",
+                    f'Replace the saved preset "{name}"?',
+                    confirm_text="Replace preset",
+                    detail="Its previously saved commands will be overwritten.",
+            ):
                 return
             self.saved_presets[name] = drafts
             settings = window_settings()
@@ -678,15 +684,17 @@ class AICommandDialog(QtWidgets.QDialog):
         except Exception as exc:
             self.feedback("Not inserted — " + str(exc), True)
             return
-        answer = QtWidgets.QMessageBox.question(self,
-            "Apply commands and view current candidate?" if execute else "Replace selected command drafts?",
-            ("Apply these commands and reload the current candidate?\n"
-             "On-open Review steps will execute. After-label commands are saved for future labels."
-             if execute else
-             "Replace drafts for %d selected triggers? Other editors are unchanged.\n"
-             "Nothing will execute. Use Save commands in Saved review commands when ready." % len(drafts)),
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
-        if answer != QtWidgets.QMessageBox.Yes:
+        if not confirm_destructive(
+                self,
+                "Apply commands and view current candidate?" if execute else "Replace selected command drafts?",
+                ("Apply these commands and reload the current candidate?"
+                 if execute else
+                 "Replace drafts for %d selected triggers?" % len(drafts)),
+                confirm_text="Apply and reload" if execute else "Replace drafts",
+                detail=("On-open Review steps will execute. After-label commands are saved for future labels."
+                        if execute else
+                        "Other editors are unchanged. Nothing will execute. Use Save commands in Saved review commands when ready."),
+        ):
             return
         for key, text in drafts.items():
             editors[key].setPlainText(text)

@@ -4,6 +4,9 @@ from ntpath import basename
 
 from pymol.Qt import QtWidgets
 
+from pymolplugins.ui.interactions import set_inline_validity
+from pymolplugins.ui.panel_style import ErrorBanner
+
 from .reference_track import parse_pdb_reference, validate_reference_track, validate_reference_tracks
 
 
@@ -61,12 +64,18 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
             form.addRow(label, widget)
         form.insertRow(3, self.show_in_table)
         self.source_widgets = {"pdb": self.pdb, "row": self.row, "file": file_row}
+        self.error_banner = ErrorBanner(self)
+        self.error_banner.label.setAccessibleName("Reference track error")
+        form.addRow(self.error_banner)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Apply")
         buttons.accepted.connect(self._apply)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
         self.source.currentIndexChanged.connect(self._source_changed)
+        self.pdb.textChanged.connect(self._on_input_changed)
+        self.file.textChanged.connect(self._on_input_changed)
+        self.row.currentIndexChanged.connect(self._on_input_changed)
         self._source_changed()
 
     @staticmethod
@@ -77,12 +86,39 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
         combo.setCurrentIndex(combo.findData(value))
         return combo
 
+    def _on_input_changed(self, *_args):
+        self.error_banner.clear()
+        self._validate_inputs()
+
+    def _validate_inputs(self):
+        set_inline_validity(self.pdb, True)
+        set_inline_validity(self.file, True)
+        set_inline_validity(self.row, True)
+        source = self.source.currentData()
+        if source == "pdb":
+            text = self.pdb.text().strip()
+            if not text:
+                set_inline_validity(self.pdb, False, "Enter a PDB ID or a selection such as 6FZN and resn 9UY")
+            else:
+                try:
+                    parse_pdb_reference(text)
+                except ValueError as err:
+                    set_inline_validity(self.pdb, False, str(err))
+        elif source == "file":
+            if not self.file.text().strip():
+                set_inline_validity(self.file, False, "Choose or enter a reference structure file path")
+        elif source == "row":
+            if not (self.row.currentData() or ""):
+                set_inline_validity(self.row, False, "Choose a CSV row reference")
+
     def _source_changed(self):
         source = self.source.currentData()
         for key, widget in self.source_widgets.items():
             self._show_field(widget, source == key)
         self._show_field(self.reference_selection, source != "pdb")
         self._show_field(self.show_in_table, source == "row")
+        self.error_banner.clear()
+        self._validate_inputs()
 
     def _show_field(self, widget, visible):
         widget.setVisible(visible)
@@ -119,8 +155,10 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
                 config["show_in_table"] = self.show_in_table.isChecked()
             self.config = validate_reference_track(config)
         except ValueError as error:
-            QtWidgets.QMessageBox.warning(self, "Reference track", str(error))
+            self._validate_inputs()
+            self.error_banner.show_message(str(error))
             return
+        self.error_banner.clear()
         self.accept()
 
 class ReferenceTracksDialog(QtWidgets.QDialog):
@@ -146,6 +184,9 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
             actions.addWidget(button)
         actions.addStretch()
         layout.addLayout(actions)
+        self.error_banner = ErrorBanner(self)
+        self.error_banner.label.setAccessibleName("References error")
+        layout.addWidget(self.error_banner)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Apply")
         buttons.accepted.connect(self.accept)
@@ -178,6 +219,7 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
         self._sync_buttons()
 
     def _change(self, index):
+        self.error_banner.clear()
         draft = self.configs.copy()
         config = draft[index] if index < len(draft) else {}
         saved = self.rows.get(config["value"]) if config.get("source") == "row" else None
@@ -187,8 +229,10 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
             try:
                 self.configs = validate_reference_tracks(self._sync_row_visibility(draft, dialog.config))
             except ValueError as error:
-                QtWidgets.QMessageBox.warning(self, "References", str(error))
+                dialog.error_banner.show_message(str(error))
+                self.error_banner.show_message(str(error))
             else:
+                self.error_banner.clear()
                 self._refresh(index)
                 return
 
@@ -214,6 +258,7 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
             self._change(row)
 
     def _remove(self):
+        self.error_banner.clear()
         row = self.references.currentRow()
         if row >= 0:
             del self.configs[row]

@@ -3,20 +3,29 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
+import re
 import threading
 import traceback
+import uuid
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
-from pymolplugins.ui.collapsible import CollapsibleSection
+from pymolplugins.core.windows_paths import windows_long_path
 from pymolplugins.dataset.mapping_store import read_mapping_store_readonly
 from pymolplugins.dataset.sources.csv_source import read_csv_header
+from pymolplugins.presentation.command_templates import format_commands
+from pymolplugins.ui.collapsible import CollapsibleSection
 from pymolplugins.ui.icons import set_tool_icon
-from pymolplugins.ui.interactions import install_wheel_guard, safe_restore_focus
+from pymolplugins.ui.interactions import install_wheel_guard, safe_restore_focus, set_inline_validity
+from pymolplugins.ui.panel_style import InlineFeedbackBar
+from .batch_plan import id_pattern_glob
 from .batch_review import ComparisonReview, prepare_comparison_review, write_comparison_review
 from .batch_runner import BatchRunner
-from .batch_sources import BatchConfig, native_path, prepare_batch
+from .batch_sources import BatchConfig, BatchItem, BatchPlan, file_stamp, native_path, prepare_batch
+
+_STALE_RETRY_MESSAGE = "Source inputs changed since the last run — click Preview to refresh."
 
 
 _PRESETS = {
@@ -273,21 +282,18 @@ def _command_page(dialog):
 
 
 def _footer(dialog, layout):
-    dialog.summary = QtWidgets.QLabel("Choose inputs, then preview the pairs.")
+    dialog.feedback_bar = InlineFeedbackBar(
+        dialog,
+        cancel_text="Stop",
+        on_cancel=dialog.stop,
+        collapse_status=False,
+    )
+    dialog.summary = dialog.feedback_bar.status
     dialog.summary.setAccessibleName("Batch status")
-    dialog.summary.setProperty("role", "muted")
-    dialog.summary.setWordWrap(True)
-    dialog.progress = QtWidgets.QProgressBar()
-    dialog.progress.setRange(0, 1)
-    dialog.progress.setValue(0)
-    dialog.progress.setTextVisible(False)
-    dialog.progress.setFixedHeight(4)
-    prog_policy = dialog.progress.sizePolicy()
-    prog_policy.setRetainSizeWhenHidden(True)
-    dialog.progress.setSizePolicy(prog_policy)
-    dialog.progress.hide()
-    layout.addWidget(dialog.summary)
-    layout.addWidget(dialog.progress)
+    dialog.summary.setText("Choose inputs, then preview the pairs.")
+    dialog.progress = dialog.feedback_bar.progress
+    dialog.stop_button = dialog.feedback_bar.cancel_button
+    layout.addWidget(dialog.feedback_bar)
     dialog.error_box = QtWidgets.QPlainTextEdit()
     dialog.error_box.setAccessibleName("Batch error")
     dialog.error_box.setProperty("role", "error")
@@ -298,7 +304,6 @@ def _footer(dialog, layout):
     row = QtWidgets.QHBoxLayout()
     for name, title, callback in (
         ("preview_button", "Preview pairs", dialog.preview),
-        ("stop_button", "Stop", dialog.stop),
         ("export_button", "Export results", dialog.export_results),
         ("run_button", "Run batch", dialog.run_batch),
     ):
@@ -306,10 +311,6 @@ def _footer(dialog, layout):
         button.setAutoDefault(False)
         button.clicked.connect(callback)
         setattr(dialog, name, button)
-        if name == "stop_button":
-            stop_policy = button.sizePolicy()
-            stop_policy.setRetainSizeWhenHidden(True)
-            button.setSizePolicy(stop_policy)
         if name == "run_button":
             row.addStretch()
             button.setProperty("role", "primary")
@@ -331,6 +332,9 @@ class BatchPage(QtWidgets.QWidget):
         self.cmd, self.execute = command_api, execute
         self.plan, self.runner, self.future = None, None, None
         self.cancel_event, self.future_kind = None, ""
+        self._last_failed_items = []
+        self._last_failed_indices = []
+        self._plan_item_indices = ()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pymol-batch-input")
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -569,11 +573,121 @@ class BatchPage(QtWidgets.QWidget):
         self.location_section.set_expanded(self.location_toggle.isChecked())
         self.invalidate()
 
+    def _validate_inputs(self):
+        # Strictly in-memory syntactic checks only; never call os.stat/exists on the GUI thread.
+        review = self.workflow.currentData() == "review"
+        csv = self.source.currentData() == "csv"
+        paired = self.mode.currentData() == "paired"
+        match_mode = self.match.currentData()
+        regex = paired and not csv and match_mode == "regex"
+        pattern_mode = paired and not csv and match_mode in ("template", "glob")
+
+        a_text = self.a_edit.text().strip()
+        if not a_text:
+            set_inline_validity(
+                self.a_edit, False,
+                "Choose a CSV table file" if csv
+                else "Choose a candidate folder" if regex
+                else "Choose a candidate pattern" if paired
+                else "Choose a candidate folder or file pattern",
+            )
+        elif pattern_mode:
+            try:
+                id_pattern_glob(a_text, match_mode)
+            except ValueError as err:
+                set_inline_validity(self.a_edit, False, str(err))
+            else:
+                set_inline_validity(self.a_edit, True)
+        else:
+            set_inline_validity(self.a_edit, True)
+
+        if csv and paired:
+            set_inline_validity(self.b_edit, True)
+            set_inline_validity(
+                self.b_column,
+                bool(self.b_column.currentText().strip()),
+                "Choose or enter a reference column",
+            )
+        else:
+            set_inline_validity(self.b_column, True)
+            b_text = self.b_edit.text().strip()
+            if not b_text:
+                set_inline_validity(
+                    self.b_edit, False,
+                    "Choose a reference folder" if regex
+                    else "Choose a reference pattern" if paired
+                    else "Choose a reference structure file",
+                )
+            elif pattern_mode:
+                try:
+                    id_pattern_glob(b_text, match_mode)
+                except ValueError as err:
+                    set_inline_validity(self.b_edit, False, str(err))
+                else:
+                    set_inline_validity(self.b_edit, True)
+            else:
+                set_inline_validity(self.b_edit, True)
+
+        if review:
+            set_inline_validity(self.output, True)
+        else:
+            out_text = self.output.text().strip()
+            set_inline_validity(
+                self.output,
+                bool(out_text),
+                "Choose an output directory for processed structures",
+            )
+
+        if csv:
+            set_inline_validity(
+                self.a_column,
+                bool(self.a_column.currentText().strip()),
+                "Choose or enter the candidate path column",
+            )
+            if paired:
+                set_inline_validity(
+                    self.id_column,
+                    bool(self.id_column.currentText().strip()),
+                    "Paired CSV processing requires an ID column",
+                )
+            else:
+                set_inline_validity(self.id_column, True)
+        else:
+            set_inline_validity(self.a_column, True)
+            set_inline_validity(self.id_column, True)
+
+        for edit, label in ((self.a_pattern, "A expression"), (self.b_pattern, "B expression")):
+            if not regex:
+                set_inline_validity(edit, True)
+            else:
+                pattern = edit.text().strip()
+                if not pattern:
+                    set_inline_validity(edit, False, f"Enter a regular expression for {label}")
+                else:
+                    try:
+                        compiled = re.compile(pattern)
+                    except re.error as err:
+                        set_inline_validity(edit, False, f"Invalid {label}: {err}")
+                    else:
+                        if "id" not in compiled.groupindex and compiled.groups != 1:
+                            set_inline_validity(
+                                edit, False,
+                                f"{label} needs an (?P<id>...) group or exactly one capture group",
+                            )
+                        else:
+                            set_inline_validity(edit, True)
+
     def invalidate(self, *args):
         if self.future is not None or (self.runner is not None and self.runner.running):
             return
         self._pristine = False
         self.plan = self.runner = None
+        self._last_failed_items = []
+        self._last_failed_indices = []
+        self._plan_item_indices = ()
+        feedback_bar = getattr(self, "feedback_bar", None)
+        if feedback_bar is not None:
+            feedback_bar.clear_action()
         if self.model.rows:
             self.model.set_rows([])
         self.run_button.setEnabled(False)
@@ -584,6 +698,7 @@ class BatchPage(QtWidgets.QWidget):
         self.summary.setText("Preview the current inputs.")
         self.summary.setToolTip("")
         self._refresh_annotator_source()
+        self._validate_inputs()
 
     @property
     def busy(self):
@@ -597,9 +712,16 @@ class BatchPage(QtWidgets.QWidget):
         self.scope_choice.setEnabled(not busy)
         self.preview_button.setEnabled(not busy)
         self.run_button.setEnabled(not busy and self.plan is not None and self.runner is None)
-        self.stop_button.setEnabled(busy)
-        self.stop_button.setVisible(busy)
-        self.progress.setVisible(busy)
+        feedback_bar = getattr(self, "feedback_bar", None)
+        if feedback_bar is not None:
+            feedback_bar.set_busy(busy, indeterminate=True)
+        else:
+            self.stop_button.setEnabled(busy)
+            self.stop_button.setVisible(busy)
+            self.progress.setVisible(busy)
+            if not busy:
+                self.progress.setRange(0, 1)
+                self.progress.setValue(0)
         self.use_annotator_source.setEnabled(not busy)
         if busy:
             footer = (self.preview_button, self.run_button, self.export_button)
@@ -654,6 +776,12 @@ class BatchPage(QtWidgets.QWidget):
             return
         self.runner = None
         self.plan = None
+        self._last_failed_items = []
+        self._last_failed_indices = []
+        self._plan_item_indices = ()
+        feedback_bar = getattr(self, "feedback_bar", None)
+        if feedback_bar is not None:
+            feedback_bar.clear_action()
         self.model.set_rows([])
         self.table.hide()
         self.progress.setRange(0, 1)
@@ -693,6 +821,7 @@ class BatchPage(QtWidgets.QWidget):
                 self.summary.setText("%d columns" % len(result["columns"]))
             elif isinstance(result, ComparisonReview):
                 self.plan = result
+                self._plan_item_indices = ()
                 rows = [dict(id=pair.identifier, A=pair.left, B=pair.right,
                              status=f"Round {result.rounds[i]}" if result.rounds else "Ready",
                              steps=[], error="") for i, pair in enumerate(result.pairs)]
@@ -700,6 +829,7 @@ class BatchPage(QtWidgets.QWidget):
                 self.summary.setText(f"{len(rows):,} pairs ready to review")
             else:
                 self.plan = result
+                self._plan_item_indices = tuple(range(1, len(result.items) + 1))
                 rows = [dict(id=item.pair.identifier, A=item.pair.left, B=item.pair.right,
                              status="ready", steps=[command for _, command in item.commands], error="",
                              planned_outputs=[path for path in (item.output_a, item.output_b) if path])
@@ -721,27 +851,93 @@ class BatchPage(QtWidgets.QWidget):
             self.cancel_event = threading.Event()
             self._prepare("write review", write_comparison_review, self.plan, folder, self.cancel_event)
 
+    def _item_original_index(self, item, position):
+        plan = getattr(self, "plan", None)
+        plan_items = getattr(plan, "items", ()) if plan is not None else ()
+        plan_indices = getattr(self, "_plan_item_indices", ())
+        if len(plan_indices) == len(plan_items) and 0 <= position < len(plan_indices):
+            return plan_indices[position]
+        match = re.match(r"^pp_batch_[0-9a-f]+_(\d+)_A$", getattr(item, "object_a", "") or "")
+        if match:
+            return int(match.group(1))
+        return position + 1
+
+    def _resolve_failed_indices(self, failed_items):
+        recorded = tuple(getattr(self, "_last_failed_indices", ()))
+        if len(recorded) == len(failed_items):
+            return recorded
+        plan = getattr(self, "plan", None)
+        plan_items = getattr(plan, "items", ()) if plan is not None else ()
+        resolved = []
+        for fallback_pos, item in enumerate(failed_items, 1):
+            found = None
+            for pos, plan_item in enumerate(plan_items):
+                if plan_item is item:
+                    found = self._item_original_index(plan_item, pos)
+                    break
+            if found is None:
+                match = re.match(r"^pp_batch_[0-9a-f]+_(\d+)_A$", getattr(item, "object_a", "") or "")
+                found = int(match.group(1)) if match else fallback_pos
+            resolved.append(found)
+        return tuple(resolved)
+
+    def _restore_retry_action(self):
+        failed = getattr(self, "_last_failed_items", ())
+        feedback_bar = getattr(self, "feedback_bar", None)
+        if failed and feedback_bar is not None:
+            feedback_bar.set_action(
+                f"Retry {len(failed)} failed",
+                self._retry_failed_items,
+            )
+
+    def _start_plan(self, plan, item_indices=()):
+        self.error_box.hide()
+        runner = BatchRunner(plan, self.cmd, self.execute)
+        try:
+            runner.start()
+        except Exception as exc:
+            runner.abort(exc)
+            self._error(exc)
+            self.summary.setText("Batch did not start")
+            return False
+        self.plan = plan
+        self._plan_item_indices = (
+            tuple(item_indices)
+            if len(item_indices) == len(plan.items)
+            else tuple(self._item_original_index(item, idx) for idx, item in enumerate(plan.items))
+        )
+        self.runner = runner
+        self._last_failed_items = []
+        self._last_failed_indices = []
+        feedback_bar = getattr(self, "feedback_bar", None)
+        if feedback_bar is not None:
+            feedback_bar.clear_action()
+        self.model.set_rows(self.runner.results)
+        self.export_button.setEnabled(False)
+        self._busy(True)
+        total = len(self.plan.items)
+        status_text = "running: 0 / %d completed, 0 failed" % total
+        if feedback_bar is not None:
+            feedback_bar.set_determinate_progress(
+                0,
+                total,
+                text=status_text,
+                show_cancel=True,
+            )
+        else:
+            self.progress.setRange(0, total)
+            self.progress.setValue(0)
+            self.progress.show()
+            self.summary.setText(status_text)
+        self.run_timer.start()
+        return True
+
     def run_batch(self):
         if self.plan is None or self.future is not None or self.runner is not None:
             return
         if isinstance(self.plan, ComparisonReview):
             return self._create_comparison_review()
-        self.error_box.hide()
-        self.runner = BatchRunner(self.plan, self.cmd, self.execute)
-        try:
-            self.runner.start()
-        except Exception as exc:
-            self.runner.abort(exc)
-            self._error(exc)
-            self.summary.setText("Batch did not start")
-            self.runner = None
-            return
-        self.model.set_rows(self.runner.results)
-        self.progress.setRange(0, len(self.plan.items))
-        self.progress.setValue(0)
-        self.export_button.setEnabled(False)
-        self._busy(True)
-        self.run_timer.start()
+        self._start_plan(self.plan, getattr(self, "_plan_item_indices", ()))
 
     def _advance(self):
         before = self.runner.index
@@ -756,22 +952,121 @@ class BatchPage(QtWidgets.QWidget):
             self.summary.setText("Batch/report failure")
             return
         self.model.refresh_rows(before, self.runner.index)
-        self.progress.setValue(self.runner.completed + self.runner.failed)
-        self.summary.setText("%s: %d / %d completed, %d failed" %
-                             (self.runner.status, self.runner.completed, len(self.plan.items), self.runner.failed))
-        if not running:
-            report = self.runner.report()
-            self.run_timer.stop()
-            self._busy(False)
-            self.export_button.setEnabled(True)
-            errors = [row for row in report["results"] if row["status"] == "failed"]
-            if report["error"]:
-                self.error_box.setPlainText(report["error"])
-                self.error_box.show()
-            elif errors:
-                self.error_box.setPlainText("ID %s: %s\n%s" %
-                                           (errors[0]["id"], errors[0]["failed_step"], errors[0]["error"]))
-                self.error_box.show()
+        total = len(self.plan.items)
+        done = self.runner.completed + self.runner.failed
+        status_text = "%s: %d / %d completed, %d failed" % (
+            self.runner.status, self.runner.completed, total, self.runner.failed
+        )
+        feedback_bar = getattr(self, "feedback_bar", None)
+        if running:
+            if feedback_bar is not None:
+                feedback_bar.set_determinate_progress(
+                    done, total, text=status_text, show_cancel=True
+                )
+            else:
+                self.progress.setRange(0, total)
+                self.progress.setValue(done)
+                self.summary.setText(status_text)
+            return
+        report = self.runner.report()
+        self.run_timer.stop()
+        self._busy(False)
+        self.summary.setText(status_text)
+        self.export_button.setEnabled(True)
+        failed_indices = [
+            idx for idx, row in enumerate(report["results"])
+            if row["status"] == "failed" and idx < len(self.plan.items)
+        ]
+        self._last_failed_items = [self.plan.items[idx] for idx in failed_indices]
+        self._last_failed_indices = [
+            self._item_original_index(self.plan.items[idx], idx)
+            for idx in failed_indices
+        ]
+        errors = [row for row in report["results"] if row["status"] == "failed"]
+        if report["error"]:
+            self.error_box.setPlainText(report["error"])
+            self.error_box.show()
+        elif errors:
+            self.error_box.setPlainText("ID %s: %s\n%s" %
+                                       (errors[0]["id"], errors[0]["failed_step"], errors[0]["error"]))
+            self.error_box.show()
+        if self._last_failed_items and not report["error"]:
+            self._restore_retry_action()
+
+    def _retry_failed_items(self):
+        failed_items = list(getattr(self, "_last_failed_items", ()))
+        if self.busy or not failed_items or self.plan is None or isinstance(self.plan, ComparisonReview):
+            return
+        config = self.plan.config
+        try:
+            original_stamps = {}
+            original_stamps_norm = {}
+            for stamp in getattr(self.plan, "stamps", ()):
+                original_stamps[stamp[0]] = stamp
+                original_stamps_norm[os.path.normcase(native_path(stamp[0]))] = stamp
+            required_sources = dict.fromkeys(
+                path for item in failed_items for path in (item.pair.left, item.pair.right)
+            )
+            if config.source == "csv" and config.a.strip():
+                required_sources[native_path(config.a)] = None
+            validated_stamps = []
+            for path in required_sources:
+                expected = original_stamps.get(path)
+                if expected is None:
+                    expected = original_stamps_norm.get(os.path.normcase(native_path(path)))
+                if expected is None:
+                    raise ValueError(_STALE_RETRY_MESSAGE)
+                current = file_stamp(expected[0])
+                if current != expected:
+                    raise ValueError(_STALE_RETRY_MESSAGE)
+                validated_stamps.append(expected)
+
+            output = Path(native_path(config.output))
+            token = uuid.uuid4().hex[:12]
+            retry_indices = self._resolve_failed_indices(failed_items)
+            retry_items = []
+            for orig_index, prev in zip(retry_indices, failed_items):
+                object_a, object_b, reference = (
+                    "pp_batch_%s_%d_%s" % (token, orig_index, suffix)
+                    for suffix in ("A", "B", "ref")
+                )
+                path_a = prev.output_a
+                if path_a and os.path.lexists(path_a):
+                    path_a = windows_long_path(
+                        str(output / ("%06d_retry_%s_A_%s" % (orig_index, token[:6], Path(prev.pair.left).name)))
+                    )
+                path_b = prev.output_b
+                if path_b and os.path.lexists(path_b):
+                    path_b = windows_long_path(
+                        str(output / ("%06d_retry_%s_B_%s" % (orig_index, token[:6], Path(prev.pair.right).name)))
+                    )
+                context = {
+                    "A": object_a, "B": object_b, "id": prev.pair.identifier, "index": orig_index,
+                    "A_source": prev.pair.left, "B_source": prev.pair.right,
+                    "output": path_a, "output_A": path_a, "output_dir": str(output),
+                }
+                if path_b:
+                    context["output_B"] = path_b
+                commands = tuple(format_commands(config.commands, context))
+                if not commands:
+                    raise ValueError("At least one command is required")
+                retry_items.append(
+                    BatchItem(prev.pair, path_a, path_b, commands, object_a, object_b, reference)
+                )
+            retry_plan = BatchPlan(
+                config,
+                tuple(retry_items),
+                tuple(validated_stamps),
+                windows_long_path(str(output / ("batch-%s.json" % token))),
+                windows_long_path(str(output / ("batch-%s.jsonl" % token))),
+            )
+        except Exception as exc:
+            self._error(exc)
+            self.summary.setText("Retry failed to prepare")
+            self._restore_retry_action()
+            return
+        if not self._start_plan(retry_plan, retry_indices):
+            self._restore_retry_action()
 
     def stop(self):
         if self.future is not None:

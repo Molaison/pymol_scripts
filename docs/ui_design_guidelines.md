@@ -65,3 +65,16 @@ Every one of the 14 UI anti-patterns maps to a concrete engineering mechanism in
 | 12 | **Focus Stealing** | Call `safe_restore_focus(owner, target, fallback)` after async jobs complete; never call unconditional `.setFocus()` when another window or PyMOL's 3D viewport is active. |
 | 13 | **State Loss** | Persist splitter geometry and form state cleanly (`QSettings`), and disable only mutating controls during background work so read-only inspection remains intact. |
 | 14 | **Notification Overload** | Consolidate transient status in `InlineFeedbackBar.status` (`StatusLabel.set_transient`) and errors in a single `ErrorBanner`; never stack blocking alerts. |
+
+---
+
+## 4. Phase 8 UX Interaction Principles
+
+Phase 8 elevates visual consistency into end-to-end user-centered interaction engineering across all workspaces. See `docs/ux_evaluation_playbook.md` for the full 6-pillar HCI mapping, 5 structural-biology evaluation tasks, and quantitative usability targets; automated invariants live in `tests/architecture/test_ux_interactions.py`.
+
+1. **Anti-Mode-Error Chips (`pymolplugins/ui/ux_widgets.py::ActiveModeChipBar`)** — Render active filters, triage modes, and non-default constraints as removable semantic chips (`role="modeChip"`) that hide cleanly when empty and clear in one click.
+2. **In-Place Navigation (`pymolplugins/ui/ux_widgets.py::InlineJumpBadge`)** — Replace modal "Go to..." dialogs with clickable `current / total` badges that switch in place to an inline-validated jump field (`Enter` commits, `Esc` or `FocusOut` cancels).
+3. **Modeless Discoverability (`pymolplugins/ui/ux_widgets.py::ShortcutCheatSheetDialog`, `Ctrl+Shift+P` / `pp_palette`)** — Pair keyboard-first accelerators with a strictly non-modal (`isModal() == False`) `?` shortcut reference and fuzzy Command Palette so users recognize commands without freezing PyMOL's 3D viewport.
+4. **Reversible Microinteractions & Determinate Progress (`pymolplugins/ui/panel_style.py::InlineFeedbackBar`)** — Acknowledge quick actions via `show_transient(..., action_text="Undo", on_action=cb)` and report known-length tasks with `set_determinate_progress(value, maximum)` while maintaining **0 px vertical layout shift** across idle, transient, determinate, and indeterminate states.
+5. **Non-Blocking Validation & Safe Destructive Gates (`pymolplugins/ui/interactions.py`)** — Mark invalid inputs live via `set_inline_validity(widget, valid, message)` (preserving and restoring the widget's original tooltip), and guard irreversible deletions with `confirm_destructive(...)` using an explicit destructive verb button while keeping `Cancel` as both the default and escape button.
+

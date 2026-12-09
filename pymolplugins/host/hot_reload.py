@@ -77,6 +77,8 @@ _KEEP = {
     "ui.interactions": ("_WheelGuardFilter",),
     "ui.panel_style": ("ErrorBanner", "StatusLabel", "ScopeBadge", "InlineFeedbackBar", "ElidedLabel"),
     "ui.tokens": ("ThemeTokens",),
+    "ui.ux_widgets": ("ActiveModeChipBar", "InlineJumpBadge", "ShortcutCheatSheetDialog"),
+    "host.command_palette": ("_palette_dialog", "CommandPaletteDialog"),
     "host.updater_widgets": ("_controller",),
     "host.compare_structures": ("_dialog",),
     "host.show_presets": ("_dialog", "_SHARED_SCENE", "_SHARED_RECONCILER"),
