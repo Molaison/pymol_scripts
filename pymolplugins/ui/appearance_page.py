@@ -6,8 +6,8 @@ import traceback
 
 from pymolplugins.residues import presentation
 from pymolplugins.residues.panel import COLOR_CHOICES as RESIDUE_COLORS, ResidueColorControls
-from . import registry
-from .presets import COLOR_CHOICES, LIGHTING_CHOICES, MACARON_VARIANTS
+from pymolplugins.styles import registry
+from pymolplugins.styles.presets import COLOR_CHOICES, LIGHTING_CHOICES, MACARON_VARIANTS
 
 
 class AppearancePage(QtWidgets.QWidget):

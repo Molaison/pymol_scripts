@@ -17,6 +17,7 @@ def _install_default_hooks() -> None:
     _installing_default_hooks = True
     try:
         from pymolplugins.core import parameters as _parameters
+        from pymolplugins.core import remote_hooks as _remote_hooks
         from pymolplugins.core import ui_actions as _ui_actions
 
         def _lazy_show_presets(*args, **kwargs):
@@ -31,6 +32,14 @@ def _install_default_hooks() -> None:
 
             return register_completion(api, name, function)
 
+        def _lazy_commit_plip(cmd_api, submission, result, *, expected_current=True):
+            import importlib
+
+            controller_mod = importlib.import_module("pymolplugins.interactions.controller")
+            return controller_mod.get_controller(cmd_api).commit_remote_result(
+                submission, result, expected_current=expected_current
+            )
+
         if hasattr(_ui_actions, "has_ui_action") and not _ui_actions.has_ui_action("show_presets"):
             _ui_actions.register_ui_action("show_presets", _lazy_show_presets)
         if (
@@ -38,6 +47,11 @@ def _install_default_hooks() -> None:
             and getattr(_parameters, "_completion_registrar", None) is None
         ):
             _parameters.set_completion_registrar(_lazy_register_completion)
+        if (
+            hasattr(_remote_hooks, "register_plip_commit_handler")
+            and getattr(_remote_hooks, "_plip_commit_handler", None) is None
+        ):
+            _remote_hooks.register_plip_commit_handler(_lazy_commit_plip)
     finally:
         _installing_default_hooks = False
 

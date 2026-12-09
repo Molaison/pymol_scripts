@@ -17,8 +17,14 @@ running = False
 _KEEP = {
     "core.exec_checked": ("_PENDING_EXECUTIONS", "ForeachCommandError"),
     "core.parameters": ("_completion_registrar", "_pending_completions"),
+    "core.remote_hooks": ("RemoteStaleResultError", "_plip_commit_handler"),
     "core.ui_actions": ("_ACTIONS",),
     "annotation.plugin": ("STATE", "_panel"),
+    "annotation.state": (
+        "AnnotatorState",
+        "_CsvPreparationCancelled",
+        "_StagedPathResolution",
+    ),
     "styles.registry": ("_REGISTRY",),
     "scene.roles": (
         "SceneRole",

@@ -29,7 +29,7 @@ from pymolplugins.scene import (
     SceneRole,
     molecule_identity,
 )
-from pymolplugins.styles.widgets import AppearancePage
+from pymolplugins.ui.appearance_page import AppearancePage
 
 _SHARED_SCENE = SceneRegistry()
 _SHARED_RECONCILER = register_builtin_view_handlers(SceneReconciler(_SHARED_SCENE))

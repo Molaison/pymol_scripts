@@ -1123,7 +1123,7 @@ def _render_interface(
     state = result.run.source.state
     receptor, ligand = parameters.get("receptor_selection"), parameters.get("ligand_selection")
     if receptor and ligand and hasattr(cmd_api, "load_cgo"):
-        from pymolplugins.presentation.interface_atoms import (
+        from .interface_atoms import (
             assembly_details, atom_selection, draw_buried_unsatisfied, interface_atom_sticks,
         )
 
@@ -1422,10 +1422,30 @@ def _emit_interaction_completion(
     return event
 
 
-class RemoteInteractionStaleError(RuntimeError):
+try:
+    from pymolplugins.core.remote_hooks import (
+        RemoteStaleResultError as _RemoteStaleBase,
+        register_plip_commit_handler as _register_plip_commit_handler,
+    )
+except ImportError:
+    _RemoteStaleBase = RuntimeError  # type: ignore[misc, assignment]
+    _register_plip_commit_handler = None
+
+
+class RemoteInteractionStaleError(_RemoteStaleBase):
     """Raised when an asynchronous result no longer matches its source."""
 
     status = "stale"
+
+
+def _commit_plip_via_controller(cmd_api, submission, result, *, expected_current=True):
+    return get_controller(cmd_api).commit_remote_result(
+        submission, result, expected_current=expected_current
+    )
+
+
+if _register_plip_commit_handler is not None:
+    _register_plip_commit_handler(_commit_plip_via_controller)
 
 
 @dataclass(frozen=True)

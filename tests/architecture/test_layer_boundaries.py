@@ -48,7 +48,7 @@ KNOWN_PACKAGES = LAYER_0_KERNEL | LAYER_1_ENGINES | SHARED_UI_PACKAGES | LAYER_2
 
 # Pure non-UI packages that must NEVER import Qt.
 STRICT_NO_QT_PACKAGES = frozenset(
-    {"core", "scene", "alignment", "geometry", "presentation", "dataset"}
+    {"core", "scene", "alignment", "geometry", "presentation", "dataset", "styles"}
 )
 
 # Frozen legacy cross-layer edges at (src_file, dst_module, kind) granularity.
@@ -65,13 +65,8 @@ LEGACY_CROSS_LAYER_RATCHET = frozenset(
 )
 
 # Package-level strongly connected components after excluding the frozen legacy
-# cross-layer ratchet edges. Must strictly shrink toward empty over time.
-LEGACY_CLEAN_PACKAGE_CYCLES = frozenset(
-    {
-        ("interactions", "presentation", "remote"),
-        ("residues", "styles"),
-    }
-)
+# cross-layer ratchet edges. Zero cycles across all 21 packages!
+LEGACY_CLEAN_PACKAGE_CYCLES: frozenset = frozenset()
 
 
 def _file_module(path: Path) -> str:
@@ -401,13 +396,13 @@ class LayerBoundaryTests(unittest.TestCase):
 
     def test_portable_bundle_acceptance_interface_matches_layer1_and_imports_standalone(self):
         portable = PKG_ROOT / "annotation" / "_bundle_skill" / "acceptance_interface.py"
-        canonical = PKG_ROOT / "presentation" / "interface_atoms.py"
+        canonical = PKG_ROOT / "interactions" / "interface_atoms.py"
         self.assertTrue(portable.is_file())
         self.assertTrue(canonical.is_file())
         self.assertEqual(
             _normalized_ast_dump(portable),
             _normalized_ast_dump(canonical),
-            "Portable acceptance_interface.py drifted from presentation/interface_atoms.py",
+            "Portable acceptance_interface.py drifted from interactions/interface_atoms.py",
         )
         # Verify the portable script imports cleanly without pymolplugins on sys.path.
         probe = (

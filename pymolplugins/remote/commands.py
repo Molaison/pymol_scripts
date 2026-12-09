@@ -1011,9 +1011,9 @@ def _complete_async_job(job_id: str, result, error) -> Dict[str, object]:
             )
             return _terminal_job_result(job_id, job, "failed", error=error)
         if is_plip:
-            from pymolplugins.interactions.controller import (
-                RemoteInteractionStaleError,
-                get_controller,
+            from pymolplugins.core.remote_hooks import (
+                RemoteStaleResultError,
+                commit_plip_result,
             )
 
             if not _plip_job_is_current(job_id, job):
@@ -1032,10 +1032,10 @@ def _complete_async_job(job_id: str, result, error) -> Dict[str, object]:
                     },
                 )
             try:
-                record = get_controller(cmd).commit_remote_result(
-                    job["submission"], result, expected_current=True
+                record = commit_plip_result(
+                    cmd, job["submission"], result, expected_current=True
                 )
-            except RemoteInteractionStaleError as exc:
+            except RemoteStaleResultError as exc:
                 print(f"Worker job {job_id} result suppressed as stale: {exc}")
                 return _terminal_job_result(
                     job_id,

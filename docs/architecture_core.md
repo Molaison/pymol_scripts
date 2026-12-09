@@ -127,6 +127,28 @@ Stage 3: FINISH      — Style presets, fixed color overrides, Role context fini
   (`panel_style`, `icons`, `view_controls`, `view_jobs`, `compare_scene`,
   `collapsible`); eliminated the 4-package `("host", "rfd4", "targets", "tasks")`
   cycle and shrank the cross-layer ratchet from 28 to 3 edges.
-- **Phase 6 (Next)**: Break the remaining 2 Layer-1 package cycles
-  (`interactions/presentation/remote`, `residues/styles`) and continue decomposing
-  `annotation/plugin.py` into thin workflow controllers.
+- **Phase 6 (Implemented)**: Established the unified Qt UI Design System
+  (`docs/ui_design_guidelines.md`), pure-Python Primitive & Semantic design
+  tokens (`ui/tokens.py`), token-rendered QSS and shared chrome components
+  (`ui/panel_style.py`: `InlineFeedbackBar`, `ScopeBadge`, `ErrorBanner`,
+  `StatusLabel`, `ElidedLabel`), anti-pattern interaction guards
+  (`ui/interactions.py`: `install_wheel_guard`, `safe_restore_focus`,
+  non-modal info dialog lifecycle), and architecture guard suite
+  (`tests/architecture/test_ui_design_system.py`).
+- **Phase 7 (Implemented)**: Closed the final 2 Layer-1 package cycles to reach
+  **0 package cycles across all 21 subpackages** (`LEGACY_CLEAN_PACKAGE_CYCLES =
+  frozenset()`):
+  - Moved `AppearancePage` from `styles/widgets.py` to `ui/appearance_page.py`,
+    breaking the `("residues", "styles")` cycle and making `styles/` 100%
+    Qt-free (`STRICT_NO_QT_PACKAGES`).
+  - Inverted `remote -> interactions` via Layer-0 `core/remote_hooks.py`
+    (`RemoteStaleResultError` + PLIP commit handler hook wired by
+    `pymolplugins.__init__._install_default_hooks()`), and moved canonical
+    `interface_atoms.py` from `presentation/` to `interactions/` (with an
+    identity-preserving shim in `presentation/interface_atoms.py`), breaking the
+    `("interactions", "presentation", "remote")` cycle into a strict DAG
+    (`core -> remote -> interactions -> presentation`).
+  - Extracted pure-Python `annotation/state.py` (`AnnotatorState`,
+    `ensure_state_fields`, immutable load/staging records, persisted-config
+    validators, and completion token helpers) from `annotation/plugin.py` with
+    zero PyMOL/Qt imports and hot-reload identity preservation.

@@ -76,7 +76,7 @@ def hydrogen_bond_specs(
 def salt_bridge_specs(
     partner1: str, partner2: str, cutoff: float
 ) -> Tuple[Tuple[str, str, float, int, str, str, str, str], ...]:
-    from pymolplugins.presentation.interface_atoms import NEGATIVE_ATOMS, POSITIVE_ATOMS
+    from .interface_atoms import NEGATIVE_ATOMS, POSITIVE_ATOMS
 
     return (
         (

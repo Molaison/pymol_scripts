@@ -14,7 +14,7 @@ from pymol.Qt import QtGui, QtWidgets
 from pymol import cmd
 from pymolplugins.annotation.review_controller import SelectionState
 from pymolplugins.host.show_presets import ShowPresetsDialog
-from pymolplugins.styles.widgets import AppearancePage
+from pymolplugins.ui.appearance_page import AppearancePage
 
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
