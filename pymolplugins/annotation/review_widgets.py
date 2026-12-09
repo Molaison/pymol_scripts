@@ -158,9 +158,9 @@ class AnnotationForm(QtWidgets.QWidget):
         self.save_button.setAutoDefault(False)
         self.save_button.clicked.connect(self.saveRequested)
         self.options_button = QtWidgets.QToolButton(self)
-        self.options_button.setText("Options")
+        self.options_button.setText("Fields")
         self.options_button.setAccessibleName("Annotation options")
-        self.options_button.setToolTip("Annotation options")
+        self.options_button.setToolTip("Annotation fields & review options")
         self.options_button.setProperty("role", "compact")
         self.options_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         self.hint_label = ElidedLabel()
@@ -480,9 +480,14 @@ class ScoreFooter(QtWidgets.QWidget):
         self.more_scores.setText("Show fewer scores" if expanded else f"Show {extra} more scores")
 
     def _show_help(self):
-        QtWidgets.QMessageBox.information(self, "About scores",
+        from pymolplugins.ui.interactions import show_non_modal_info
+
+        show_non_modal_info(
+            self,
+            "About scores",
             "Relative rank compares the current filtered set, not just a sample; it is not pass/fail.\n\n"
-            "Target and CSV pass/fail badges use configured rules or table values.")
+            "Target and CSV pass/fail badges use configured rules or table values.",
+        )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

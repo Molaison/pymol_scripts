@@ -207,9 +207,11 @@ class MappingProfileDialog(QtWidgets.QDialog):
         self.profile_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.profile_scroll.setWidget(content)
         layout.addWidget(self.profile_scroll, 1)
+        from pymolplugins.ui.tokens import get_theme
+
         self.error_label = StatusLabel()
         self.error_label.setText("")
-        self.error_label.setStyleSheet("color: #a32020")
+        self.error_label.setStyleSheet(f"color: {get_theme().status_error_fg};")
         self.error_label.setWordWrap(True)
         layout.addWidget(self.error_label)
         footer = QtWidgets.QHBoxLayout()
@@ -387,7 +389,7 @@ class MappingPreviewDialog(QtWidgets.QDialog):
                                           (len(payload.get("rows", [])), payload.get("row_count", 0), counts)))
         columns = payload.get("display_columns", ())
         column_kinds = column_kinds or {}
-        self.table = _table(["Status", *columns, "Raw CSV path", "Computer path", "Details"])
+        self.table = _table(["Status", *columns, "Raw CSV path", "Computer path", "Resolution note"])
         rows = payload.get("rows", [])
         path_start = 1 + len(columns)
         for index, value in enumerate(rows):

@@ -4,17 +4,13 @@ from collections import Counter
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from pymolplugins.ui.tokens import LIGHT_THEME, get_theme
+
 from .model import COLUMN_INTEGER, COLUMN_NUMBER
 from .sampling import _number, _sample_details, summarize_distribution
 
 
-GROUP_COLORS = (
-    ("#eaf0ff", "#2854ab"),
-    ("#dcefdc", "#195724"),
-    ("#fff0ce", "#71520b"),
-    ("#fbe1de", "#8d2424"),
-    ("#eceff2", "#46515c"),
-)
+GROUP_COLORS = LIGHT_THEME.viz_group_tones
 
 
 def _qt_enum(group, name):
@@ -284,7 +280,8 @@ def _show_groups(dialog, group):
         for column, value in enumerate(values):
             item = _read_only_item(value)
             if column == 0:
-                background, foreground = GROUP_COLORS[row % len(GROUP_COLORS)]
+                tones = get_theme().viz_group_tones
+                background, foreground = tones[row % len(tones)]
                 item.setBackground(QtGui.QColor(background))
                 item.setForeground(QtGui.QColor(foreground))
             dialog.group_table.setItem(row, column, item)

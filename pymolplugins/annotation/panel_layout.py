@@ -3,10 +3,11 @@
 from pymol.Qt import QtCore, QtWidgets
 
 from pymolplugins.ui.icons import set_tool_icon
+from pymolplugins.ui.interactions import install_wheel_guard
 
 from .qt_widgets import CollapsibleSection, ColumnPicker, qt_enum
 from .review_widgets import ScoreFooter
-from .panel_style import ErrorBanner, ElidedLabel, StatusLabel, apply_style, card
+from .panel_style import ErrorBanner, ElidedLabel, InlineFeedbackBar, StatusLabel, apply_style, card
 
 
 def _row(*widgets):
@@ -62,23 +63,19 @@ def build_panel(panel):
     panel.main_tabs.addWidget(_scroll(panel.settings_tab))
     panel.main_tabs.currentChanged.connect(panel._page_changed)
     layout.addWidget(panel.main_tabs, 1)
-    panel.progress_bar = QtWidgets.QProgressBar()
+    panel.feedback_bar = InlineFeedbackBar(
+        panel,
+        cancel_text="Cancel",
+        on_cancel=panel._cancel_pending_task,
+    )
+    panel.progress_bar = panel.feedback_bar.progress
     panel.progress_bar.setRange(0, 0)
-    panel.progress_bar.setMaximumHeight(8)
-    panel.progress_bar.setTextVisible(False)
-    panel.progress_bar.hide()
-    layout.addWidget(panel.progress_bar)
-    panel.status_label = StatusLabel()
+    panel.status_label = panel.feedback_bar.status
     panel.status_label.setAccessibleName("Structure Annotator status")
-    panel.status_label.setProperty("role", "muted")
-    panel.status_label.setWordWrap(True)
-    panel.status_label.hide()
-    feedback = QtWidgets.QHBoxLayout()
-    feedback.addWidget(panel.status_label, 1)
-    panel.cancel_task_button = _button("Cancel", panel._cancel_pending_task, "quiet")
-    panel.cancel_task_button.hide()
-    feedback.addWidget(panel.cancel_task_button)
-    layout.addLayout(feedback)
+    panel.cancel_task_button = panel.feedback_bar.cancel_button
+    layout.addWidget(panel.feedback_bar)
+    install_wheel_guard(panel.source_tab)
+    install_wheel_guard(panel.settings_tab)
 
 
 def _header(panel, layout):
@@ -539,7 +536,8 @@ def _review_page(panel):
 def _filter_dialog(panel):
     panel.filter_dialog = QtWidgets.QDialog(panel)
     panel.filter_dialog.setWindowTitle("Filter candidates")
-    panel.filter_dialog.setModal(True)
+    # Non-modal tool dialog so users can inspect the 3D viewport and table while filtering.
+    panel.filter_dialog.setModal(False)
     panel.filter_dialog.resize(460, 250)
     form = QtWidgets.QFormLayout(panel.filter_dialog)
     form.setSizeConstraint(QtWidgets.QLayout.SetFixedSize)
@@ -598,6 +596,7 @@ def _candidate_card(panel):
     title_row.addWidget(panel.current_title_label, 1)
     panel.position_label = _button("", panel._choose_position, "position")
     panel.position_label.setObjectName("position")
+    panel.position_label.setCursor(QtCore.Qt.PointingHandCursor)
     panel.position_label.setToolTip("Go to candidate…")
     title_row.addWidget(panel.position_label)
     panel.review_status_label = QtWidgets.QLabel()

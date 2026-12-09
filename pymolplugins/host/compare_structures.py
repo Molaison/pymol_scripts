@@ -16,6 +16,7 @@ from pymolplugins.alignment import (
     style_comparison_overlay,
 )
 from pymolplugins.ui.compare_scene import CompareScene
+from pymolplugins.ui.interactions import install_wheel_guard
 from pymolplugins.ui.panel_style import apply_style
 from pymolplugins.core.pymol_display import display_updates
 from pymolplugins.presentation.presets import loaded_molecules
@@ -155,10 +156,14 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self.pending_settings = QtWidgets.QLabel("Settings changed · Click Overlay or Align to apply.")
         self.pending_settings.setProperty("role", "muted")
         self.pending_settings.setWordWrap(True)
+        pending_policy = self.pending_settings.sizePolicy()
+        pending_policy.setRetainSizeWhenHidden(True)
+        self.pending_settings.setSizePolicy(pending_policy)
         self.pending_settings.hide()
         layout.addWidget(self.pending_settings)
         actions = QtWidgets.QHBoxLayout()
         self.clear_button = QtWidgets.QPushButton("Return to Default mode")
+        self.clear_button.setProperty("role", "quiet")
         self.overlay_button = QtWidgets.QPushButton("Overlay")
         self.align_button = QtWidgets.QPushButton("Align")
         self.align_button.setProperty("role", "primary")
@@ -178,6 +183,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
             scope.chain.currentIndexChanged.connect(self._update_pending_settings)
             scope.residues.textChanged.connect(self._update_pending_settings)
         apply_style(self, "compareStructures")
+        install_wheel_guard(self)
 
     def selected(self):
         return [self.objects.item(i).text() for i in range(self.objects.count())

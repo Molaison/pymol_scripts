@@ -10,6 +10,7 @@ import zipfile
 from pymol import cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from pymolplugins.ui.interactions import install_wheel_guard
 from pymolplugins.ui.panel_style import apply_style, thin_scrollbars
 
 from .bridge import DisplayBridge
@@ -77,6 +78,7 @@ class WorkflowPanel(QtWidgets.QWidget):
         self.timer.timeout.connect(self.poll_job)
         self._build()
         apply_style(self, "rfd4Workspace")
+        install_wheel_guard(self)
         self._set_ready()
         QtCore.QTimer.singleShot(0, self._restore_connection)
 

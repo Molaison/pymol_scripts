@@ -13,6 +13,7 @@ from pymolplugins.ui.collapsible import CollapsibleSection
 from pymolplugins.dataset.mapping_store import read_mapping_store_readonly
 from pymolplugins.dataset.sources.csv_source import read_csv_header
 from pymolplugins.ui.icons import set_tool_icon
+from pymolplugins.ui.interactions import install_wheel_guard, safe_restore_focus
 from .batch_review import ComparisonReview, prepare_comparison_review, write_comparison_review
 from .batch_runner import BatchRunner
 from .batch_sources import BatchConfig, native_path, prepare_batch
@@ -58,7 +59,9 @@ class PairTableModel(QtCore.QAbstractTableModel):
                       row.get("failed_step") or (row["steps"][-1] if row["steps"] else ""), row.get("error", ""))
             return str(values[index.column()])
         if role == QtCore.Qt.ForegroundRole and row["status"] == "failed":
-            return QtGui.QBrush(QtGui.QColor("#982e36"))
+            from pymolplugins.ui.tokens import get_theme
+
+            return QtGui.QBrush(QtGui.QColor(get_theme().status_error_fg))
 
     def set_rows(self, rows):
         self.beginResetModel()
@@ -278,7 +281,10 @@ def _footer(dialog, layout):
     dialog.progress.setRange(0, 1)
     dialog.progress.setValue(0)
     dialog.progress.setTextVisible(False)
-    dialog.progress.setFixedHeight(3)
+    dialog.progress.setFixedHeight(4)
+    prog_policy = dialog.progress.sizePolicy()
+    prog_policy.setRetainSizeWhenHidden(True)
+    dialog.progress.setSizePolicy(prog_policy)
     dialog.progress.hide()
     layout.addWidget(dialog.summary)
     layout.addWidget(dialog.progress)
@@ -300,6 +306,10 @@ def _footer(dialog, layout):
         button.setAutoDefault(False)
         button.clicked.connect(callback)
         setattr(dialog, name, button)
+        if name == "stop_button":
+            stop_policy = button.sizePolicy()
+            stop_policy.setRetainSizeWhenHidden(True)
+            button.setSizePolicy(stop_policy)
         if name == "run_button":
             row.addStretch()
             button.setProperty("role", "primary")
@@ -403,6 +413,7 @@ class BatchPage(QtWidgets.QWidget):
         self.commands.textChanged.connect(self._commands_changed)
         self._mode_changed()
         self._commands_changed()
+        install_wheel_guard(self)
         self._pristine = True
 
     def _reveal_recipe(self, expanded):
@@ -593,19 +604,23 @@ class BatchPage(QtWidgets.QWidget):
         if busy:
             footer = (self.preview_button, self.run_button, self.export_button)
             # Disabling the form or a footer button would otherwise drop
-            # keyboard focus on the floor while Stop is the only live action.
+            # keyboard focus (or eject it to a host sibling when docked) while
+            # Stop is the only live action, without stealing focus if the user
+            # already moved back to PyMOL's viewport.
             if (focused is None or focused in footer or focused is self.stop_button
                     or focused is self.setup_area
                     or self.setup_area.isAncestorOf(focused)):
-                self.stop_button.setFocus()
+                safe_restore_focus(self, self.stop_button, previous_focus=focused)
         else:
             restore = getattr(self, "_focus_before_busy", None)
             self._focus_before_busy = None
             if focused is None or focused is self.stop_button:
-                target = (restore if restore is not None
-                          and restore.isVisible() and restore.isEnabled()
-                          else self.preview_button)
-                target.setFocus()
+                safe_restore_focus(
+                    self,
+                    restore,
+                    fallback=self.preview_button,
+                    previous_focus=focused,
+                )
         self.busy_changed.emit()
 
     def _error(self, exc):

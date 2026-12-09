@@ -5800,13 +5800,16 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
             return self._comparison_icons.get(self._entry_id(index.row()))
         if self._mode == "active" and role == _qt_enum("ItemDataRole", "ForegroundRole"):
             from pymol.Qt import QtGui
+            from pymolplugins.ui.tokens import get_theme
+
+            theme = get_theme()
             entry = self._rows[index.row()]
             if index.column() == 4 and STATE.reference_column:
-                return QtGui.QColor("#9b5414")
+                return QtGui.QColor(theme.status_caution_fg)
             if index.column() == 3 and self._annotation_values.get(entry.id):
-                return QtGui.QColor("#2854ab")
+                return QtGui.QColor(theme.status_info_fg)
             if index.column() == 1 and (entry.error or entry.id in STATE.materialization_errors):
-                return QtGui.QColor("#982e36")
+                return QtGui.QColor(theme.status_error_fg)
         if role not in (display_role, _qt_enum("ItemDataRole", "ToolTipRole")):
             return None
         raw = self._rows[index.row()]
@@ -6082,6 +6085,17 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if self._block_dirty_close(event):
             return
         self._closed = True
+        for dialog_attr in ("filter_dialog", "score_dialog"):
+            dlg = getattr(self, dialog_attr, None)
+            if dlg is not None:
+                try:
+                    dlg.close()
+                except RuntimeError:
+                    pass
+        from pymolplugins.ui.interactions import close_non_modal_info
+
+        close_non_modal_info(self)
+        close_non_modal_info(getattr(self, "score_footer", None))
         if getattr(self, "_cluster_dialog", None) is not None:
             self._cluster_dialog.dispose()
         self._view_jobs.close()

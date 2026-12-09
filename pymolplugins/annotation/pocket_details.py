@@ -226,7 +226,9 @@ def rmsd_page(geometry, ligand_limit, backbone_limit, limits_changed, show_previ
                 table.setItem(row, column, item)
             item = QtWidgets.QTableWidgetItem(status)
             if status != "Within tolerances":
-                item.setForeground(QtGui.QBrush(QtGui.QColor("#9a4122")))
+                from pymolplugins.ui.tokens import get_theme
+
+                item.setForeground(QtGui.QBrush(QtGui.QColor(get_theme().status_caution_fg)))
             table.setItem(row, 3, item)
             if record.entry_id == entry_id:
                 table.setCurrentCell(row, 0)

@@ -1,244 +1,277 @@
-"""Shared visual hierarchy for annotation and batch workspaces."""
+"""Token-driven visual hierarchy and shared chrome widgets for PymolPlugins Qt UIs."""
+
+from __future__ import annotations
 
 from pathlib import Path
-import re
 import sys
+from typing import Optional
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from .tokens import (
+    FONT_SIZE_MAC_PX,
+    FONT_SIZE_PT,
+    HIT_TARGET,
+    LIGHT_THEME,
+    RADIUS,
+    SPACING,
+    ThemeTokens,
+    get_theme,
+    is_dark_palette,
+)
 
-SCROLLBAR_STYLE = """
-QScrollBar { background: transparent; margin: 0; border: 0; }
+
+def _dark_palette() -> bool:
+    return is_dark_palette()
+
+
+def scrollbar_style(dark: Optional[bool] = None) -> str:
+    """Return theme-aware thin scrollbar stylesheet."""
+    t = get_theme(dark)
+    return f"""
+QScrollBar {{ background: transparent; margin: 0; border: 0; }}
 QScrollBar:vertical, QTableView QScrollBar:vertical, QTreeWidget QScrollBar:vertical,
-QScrollArea QScrollBar:vertical { width: 6px; }
+QScrollArea QScrollBar:vertical {{ width: 6px; }}
 QScrollBar:horizontal, QTableView QScrollBar:horizontal, QTreeWidget QScrollBar:horizontal,
-QScrollArea QScrollBar:horizontal { height: 6px; }
-QScrollBar::handle { background: #9ba5af; border-radius: 3px; }
-QScrollBar::handle:vertical { min-height: 24px; }
-QScrollBar::handle:horizontal { min-width: 24px; }
-QScrollBar::handle:hover, QScrollBar::handle:pressed { background: #637280; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QScrollArea QScrollBar:horizontal {{ height: 6px; }}
+QScrollBar::handle {{ background: {t.scrollbar_thumb}; border-radius: {RADIUS['sm']}px; }}
+QScrollBar::handle:vertical {{ min-height: 24px; }}
+QScrollBar::handle:horizontal {{ min-width: 24px; }}
+QScrollBar::handle:hover, QScrollBar::handle:pressed {{ background: {t.scrollbar_thumb_hover}; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 """
 
-STYLE = """
-QWidget { font-family: 'Segoe UI'; font-size: 10pt; color: #292d32; }
-QDialog, QWidget#annotationWorkspace, QWidget#batchWorkspace, QWidget#rfd4Workspace { background: white; }
-QLabel { background: transparent; }
-QLabel[role='muted'] { color: #687078; font-size: 9pt; }
-QLabel#datasetTitle { font-size: 12pt; font-weight: 600; }
-QLabel#currentTitle { font-size: 15pt; font-weight: 600; }
-QLabel#selectionCount { color: #2854ab; font-size: 10pt; }
-QLabel[role='scoreValue'] { font-size: 13pt; font-weight: 600; }
-QLabel[role='scoreRelative'] { color: #46515c; }
-QLabel[role='scoreBadge'], QLabel[role='reviewBadge'] { padding: 2px 6px; border-radius: 4px; }
-QLabel[tone='good'] { background: #dcefdc; color: #195724; }
-QLabel[tone='bad'] { background: #fbe1de; color: #8d2424; }
-QLabel[tone='middle'], QPushButton[role='laterToggle']:checked:enabled {
-    background: #fff0ce; color: #71520b;
-}
-QLabel[tone='neutral'] { background: #eceff2; color: #46515c; }
-QFrame#candidateCard { background: #f6f7f8; border: 0; }
-QFrame#reviewCard, QFrame#sourceCard { background: white; border: 0; }
-QPushButton, QToolButton {
-    background: #fff; border: 1px solid #d8dce0; border-radius: 4px;
-    padding: 6px 11px; min-height: 20px;
-}
-QPushButton[role='compact'], QToolButton[role='compact'], QPushButton[role='laterToggle'] { padding: 4px 8px; }
-QPushButton#position {
-    background: transparent; border-color: transparent; color: #2854ab;
-    font-size: 9pt; text-decoration: underline; padding: 2px 5px;
-}
-QPushButton#position:hover { background: #eaf0fa; }
-QPushButton#position:focus { border-color: #356ae6; }
-QPushButton:hover, QToolButton:hover { background: #f0f4fc; border-color: #aabddd; }
-QPushButton:focus, QToolButton:focus { border-color: #356ae6; }
+
+def _render_workspace_qss(t: ThemeTokens, dropdown_icon: str, dropdown_disabled_icon: str) -> str:
+    r_sm, r_md, r_lg, r_pill = RADIUS["sm"], RADIUS["md"], RADIUS["lg"], RADIUS["pill"]
+    f_cap = FONT_SIZE_PT["caption"]
+    f_body = FONT_SIZE_PT["body"]
+    f_sec = FONT_SIZE_PT["section"]
+    f_met = FONT_SIZE_PT["metric"]
+    f_title = FONT_SIZE_PT["title"]
+    icon_sz = HIT_TARGET["icon_button"]
+    ctrl_h = HIT_TARGET["control_min_height"]
+    return f"""
+QWidget {{ font-family: 'Segoe UI'; font-size: {f_body}pt; color: {t.text_primary}; }}
+QDialog, QWidget[workspace='true'], QWidget#annotationWorkspace, QWidget#batchWorkspace, QWidget#rfd4Workspace,
+QWidget#collectionsWorkspace, QWidget#showPresets, QWidget#compareStructures {{
+    background: {t.surface_canvas};
+}}
+QLabel {{ background: transparent; }}
+QLabel[role='muted'] {{ color: {t.text_muted}; font-size: {f_cap}pt; }}
+QLabel#datasetTitle {{ font-size: {f_sec}pt; font-weight: 600; }}
+QLabel#currentTitle {{ font-size: {f_title}pt; font-weight: 600; }}
+QLabel#selectionCount {{ color: {t.text_accent}; font-size: {f_body}pt; }}
+QLabel[role='scoreValue'] {{ font-size: {f_met}pt; font-weight: 600; }}
+QLabel[role='scoreRelative'] {{ color: {t.text_secondary}; }}
+QLabel[role='scoreBadge'], QLabel[role='reviewBadge'] {{ padding: 2px 6px; border-radius: {r_md}px; }}
+QLabel[role='scopeBadge'] {{
+    padding: 2px 8px; border-radius: {r_pill}px; font-size: {f_cap}pt; font-weight: 600;
+}}
+QLabel[role='scopeBadge'][tone='object'] {{ background: {t.scope_object_bg}; color: {t.scope_object_fg}; }}
+QLabel[role='scopeBadge'][tone='multi'] {{ background: {t.scope_multi_bg}; color: {t.scope_multi_fg}; }}
+QLabel[role='scopeBadge'][tone='scene'] {{ background: {t.scope_scene_bg}; color: {t.scope_scene_fg}; }}
+QLabel[tone='good'] {{ background: {t.status_good_bg}; color: {t.status_good_fg}; }}
+QLabel[tone='bad'] {{ background: {t.status_bad_bg}; color: {t.status_bad_fg}; }}
+QLabel[tone='middle'], QPushButton[role='laterToggle']:checked:enabled {{
+    background: {t.status_warn_bg}; color: {t.status_warn_fg};
+}}
+QLabel[tone='neutral'] {{ background: {t.status_neutral_bg}; color: {t.status_neutral_fg}; }}
+QFrame#candidateCard {{ background: {t.surface_subtle}; border: 0; border-radius: {r_md}px; }}
+QFrame#reviewCard, QFrame#sourceCard {{ background: {t.surface_canvas}; border: 0; }}
+QPushButton, QToolButton {{
+    background: {t.surface_control}; border: 1px solid {t.border_default}; border-radius: {r_md}px;
+    padding: 6px 11px; min-height: 20px; color: {t.text_primary};
+}}
+QPushButton[role='compact'], QToolButton[role='compact'], QPushButton[role='laterToggle'] {{ padding: 4px 8px; }}
+QPushButton#position {{
+    background: transparent; border-color: transparent; color: {t.text_accent};
+    font-size: {f_cap}pt; text-decoration: underline; padding: 2px 5px;
+}}
+QPushButton#position:hover {{ background: {t.surface_hover_quiet}; }}
+QPushButton#position:focus {{ border-color: {t.accent_focus}; }}
+QPushButton:hover, QToolButton:hover {{ background: {t.surface_control_hover}; border-color: {t.border_hover}; }}
+QPushButton:focus, QToolButton:focus {{ border-color: {t.accent_focus}; }}
 QPushButton[role='quiet']:focus, QToolButton[role='quiet']:focus,
-QToolButton[role='view']:focus { border-color: #356ae6; }
-QPushButton[role='primary']:focus { border-color: #203a78; }
-QPushButton:disabled, QToolButton:disabled { color: #9ba1a8; background: #f5f6f7; border-color: #e5e7e9; }
-QPushButton[role='primary'] { background: #356ae6; border-color: #356ae6; color: white; font-weight: 600; padding: 9px 20px; }
-QPushButton[role='primary']:hover { background: #2858cb; }
-QPushButton[role='primary']:disabled { background: #dce5f7; border-color: #dce5f7; color: #849bc6; }
-QPushButton[role='choice'] { padding: 9px 12px; border: 2px solid #d8dce0; min-width: 42px; font-weight: 500; }
-QPushButton[role='choice']:checked { background: #eaf0ff; border-color: #356ae6; color: #2854ab; }
-QWidget#annotationForm QPushButton[role='choice'] { padding: 5px 9px; }
-QWidget#annotationForm QPushButton[role='primary'] { padding: 5px 7px; }
-QPushButton[role='quiet'], QToolButton[role='quiet'] { background: transparent; border-color: transparent; color: #626a73; }
-QPushButton[role='quiet']:hover, QToolButton[role='quiet']:hover { background: #eaf0fa; color: #274a8b; }
-QToolButton[role='view'] { background: transparent; border-color: transparent; color: #4d5968; }
-QToolButton[role='view']:hover { background: #edf2fa; }
-QToolButton[role='view']:checked { background: #eaf0ff; border-color: #9db4e5; color: #2854ab; }
-QToolButton[role='view']:disabled { color: #9ba1a8; }
-QToolButton[popupMode='1'], QToolButton[popupMode='2'] { padding-right: 28px; }
-QWidget#annotationForm QToolButton[role='compact'] { padding: 4px 20px 4px 6px; }
-QToolButton[role='icon'] {
+QToolButton[role='view']:focus {{ border-color: {t.accent_focus}; }}
+QPushButton[role='primary']:focus {{ border: 2px solid {t.accent_focus_primary}; }}
+QPushButton:disabled, QToolButton:disabled {{
+    color: {t.text_disabled}; background: {t.surface_control_disabled}; border-color: {t.border_disabled};
+}}
+QPushButton[role='primary'] {{
+    background: {t.accent_primary}; border-color: {t.accent_primary};
+    color: {t.text_on_accent}; font-weight: 600; padding: 9px 20px;
+}}
+QPushButton[role='primary']:hover {{ background: {t.accent_hover}; border-color: {t.accent_hover}; }}
+QPushButton[role='primary']:disabled {{
+    background: {t.accent_disabled_bg}; border-color: {t.accent_disabled_bg}; color: {t.text_on_accent_disabled};
+}}
+QPushButton[role='danger'] {{
+    background: {t.danger_bg}; border-color: {t.danger_border}; color: {t.danger_fg}; font-weight: 500;
+}}
+QPushButton[role='danger']:hover {{ background: {t.danger_hover_bg}; border-color: {t.danger_fg}; }}
+QPushButton[role='danger']:focus {{ border: 2px solid {t.danger_fg}; }}
+QPushButton[role='choice'] {{
+    padding: 9px 12px; border: 2px solid {t.border_default}; min-width: 42px; font-weight: 500;
+}}
+QPushButton[role='choice']:checked {{
+    background: {t.surface_selected}; border-color: {t.accent_primary}; color: {t.text_accent};
+}}
+QWidget#annotationForm QPushButton[role='choice'] {{ padding: 5px 9px; }}
+QWidget#annotationForm QPushButton[role='primary'] {{ padding: 5px 7px; }}
+QPushButton[role='quiet'], QToolButton[role='quiet'] {{
+    background: transparent; border-color: transparent; color: {t.text_quiet};
+}}
+QPushButton[role='quiet']:hover, QToolButton[role='quiet']:hover {{
+    background: {t.surface_hover_quiet}; color: {t.text_accent_hover};
+}}
+QToolButton[role='view'] {{ background: transparent; border-color: transparent; color: {t.text_view}; }}
+QToolButton[role='view']:hover {{ background: {t.surface_hover_view}; }}
+QToolButton[role='view']:checked {{
+    background: {t.surface_selected}; border-color: {t.border_selected}; color: {t.text_accent};
+}}
+QToolButton[role='view']:disabled {{ color: {t.text_disabled}; }}
+QToolButton[popupMode='1'], QToolButton[popupMode='2'] {{ padding-right: 28px; }}
+QWidget#annotationForm QToolButton[role='compact'] {{ padding: 4px 20px 4px 6px; }}
+QToolButton[role='icon'] {{
     background: transparent; border: 0; padding: 0;
-    min-width: 34px; max-width: 34px; min-height: 34px; max-height: 34px;
-}
-QToolButton[role='icon']:hover { background: #eef1f4; }
-QToolButton[role='icon']:focus { border: 2px solid #356ae6; border-radius: 4px; }
-QComboBox {
-    min-height: 28px; padding: 0 27px 0 7px;
-    background: white; border: 1px solid #d8dce0; border-radius: 4px;
-}
-QComboBox:focus { border-color: #356ae6; }
-QComboBox:disabled { background: #f5f7fa; color: #9ba6b6; }
-QComboBox::drop-down {
+    min-width: {icon_sz}px; max-width: {icon_sz}px; min-height: {icon_sz}px; max-height: {icon_sz}px;
+}}
+QToolButton[role='icon']:hover {{ background: {t.surface_hover_icon}; }}
+QToolButton[role='icon']:focus {{ border: 2px solid {t.accent_focus}; border-radius: {r_md}px; }}
+QComboBox {{
+    min-height: {ctrl_h}px; padding: 0 27px 0 7px;
+    background: {t.surface_control}; border: 1px solid {t.border_default}; border-radius: {r_md}px;
+    color: {t.text_primary};
+}}
+QComboBox:focus {{ border-color: {t.accent_focus}; }}
+QComboBox:disabled {{ background: {t.surface_input_disabled}; color: {t.text_disabled}; }}
+QComboBox::drop-down {{
     subcontrol-origin: padding; subcontrol-position: top right;
     width: 26px; border: 0; background: transparent;
-}
-QToolButton::menu-button { background: transparent; border: 0; width: 24px; }
-QToolButton::menu-indicator, QPushButton::menu-indicator {
+}}
+QToolButton::menu-button {{ background: transparent; border: 0; width: 24px; }}
+QToolButton::menu-indicator, QPushButton::menu-indicator {{
     subcontrol-origin: padding; subcontrol-position: center right; right: 3px;
-}
+}}
 QComboBox::down-arrow, QToolButton::menu-arrow,
-QToolButton::menu-indicator, QPushButton::menu-indicator {
-    width: 16px; height: 16px; image: url("DROPDOWN_ICON");
-}
+QToolButton::menu-indicator, QPushButton::menu-indicator {{
+    width: 16px; height: 16px; image: url("{dropdown_icon}");
+}}
 QComboBox::down-arrow:disabled, QToolButton::menu-arrow:disabled,
-QToolButton::menu-indicator:disabled, QPushButton::menu-indicator:disabled {
-    image: url("DROPDOWN_DISABLED_ICON");
-}
-QToolButton[role='icon']::menu-indicator { image: none; width: 0; height: 0; }
-QPushButton[role='segment'] { padding: 8px 16px; }
-QPushButton[role='segment']:checked { background: #eaf0ff; border-color: #9db4e5; color: #2854ab; }
-QLineEdit, QPlainTextEdit {
-    background: white; border: 1px solid #d8dce0; border-radius: 4px;
-    padding: 6px 8px; selection-background-color: #dbe6fc; selection-color: #203456;
-}
-QLineEdit:focus, QPlainTextEdit:focus { border-color: #6c91e8; }
-QLineEdit:disabled { background: #f5f7fa; color: #9ba6b6; }
-QLabel[role='error'], QPlainTextEdit[role='error'] {
-    color: #982e36; background: #fff0f1; border: 0; padding: 10px; border-radius: 6px;
-}
-QFrame#errorBanner { background: #fff0f1; border-radius: 6px; }
-QFrame#errorBanner QLabel[role='error'] { background: transparent; padding: 0; }
-QPushButton[role='dismissError'] {
-    background: transparent; border-color: transparent; color: #982e36; padding: 0 5px;
-}
-QPushButton[role='dismissError']:hover { background: #fbe1de; }
-QSpinBox { min-height: 28px; }
-QTableWidget QComboBox, QTableWidget QSpinBox { min-height: 24px; }
-QTableWidget QLineEdit { padding: 2px 5px; }
-QPlainTextEdit#commandEditor { font-family: Consolas; font-size: 10pt; }
-QTableView { background: transparent; alternate-background-color: #f7f8f9; border: 0; gridline-color: transparent; }
-QTableView::item { padding: 6px; border-bottom: 1px solid #eaedef; }
-QTableView::item:selected { background: #eaf0ff; color: #23488d; }
-QTableView::item:hover { background: #f3f6fc; }
-QTableView#candidateScores::item { padding: 2px 6px; }
-QTableWidget::item { padding: 2px 5px; }
-QHeaderView::section { background: #f6f7f8; color: #687078; border: 0; border-bottom: 1px solid #e3e6e8; padding: 7px; font-weight: 400; }
-QHeaderView#candidateScoreHeader::section { padding: 3px 7px; }
-QHeaderView#sourceRowGutter::section {
-    padding: 0 4px; border: 0; background: #f1f3f5; color: #626b76; font-size: 9pt;
-}
-QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: 0; }
-QSplitter#reviewSplitter::handle { background: transparent; }
-QSplitter#reviewSplitter::handle:hover { background: #dce3ea; }
-QTableView::corner { background: transparent; border: 0; }
-QTableView#candidateScores QTableCornerButton::section { background: #f6f7f8; border: 0; }
-QTreeWidget#conditionPreview { background: white; border: 0; }
-QTreeWidget#conditionPreview::item { min-height: 22px; }
-QTreeWidget#conditionPreview::item:selected { background: #eaf0ff; color: #23488d; }
-QProgressBar { border: 0; background: #e8edf7; max-height: 3px; }
-QProgressBar::chunk { background: #6488da; }
-QGroupBox { border: 0; margin-top: 9px; padding-top: 14px; font-weight: 500; }
-QMenu { background: white; border: 1px solid #dce3ee; padding: 5px; }
-QMenu::item { padding: 7px 22px; }
-QMenu::item:selected { background: #eaf0ff; color: #23488d; }
-QCheckBox { spacing: 8px; }
-QTabWidget::pane { border: 0; border-top: 1px solid #e3e6e8; }
-QTabBar::tab { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 8px 14px; color: #687078; }
-QTabBar::tab:selected { border-bottom-color: #356ae6; color: #292d32; }
+QToolButton::menu-indicator:disabled, QPushButton::menu-indicator:disabled {{
+    image: url("{dropdown_disabled_icon}");
+}}
+QToolButton[role='icon']::menu-indicator {{ image: none; width: 0; height: 0; }}
+QPushButton[role='segment'] {{ padding: 8px 16px; }}
+QPushButton[role='segment']:checked {{
+    background: {t.surface_selected}; border-color: {t.border_selected}; color: {t.text_accent};
+}}
+QLineEdit, QPlainTextEdit {{
+    background: {t.surface_control}; border: 1px solid {t.border_default}; border-radius: {r_md}px;
+    padding: 6px 8px; color: {t.text_primary};
+    selection-background-color: {t.surface_selection_bg}; selection-color: {t.text_selection_fg};
+}}
+QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {t.accent_focus_input}; }}
+QLineEdit:disabled, QPlainTextEdit:disabled {{ background: {t.surface_input_disabled}; color: {t.text_disabled}; }}
+QLabel[role='error'], QPlainTextEdit[role='error'] {{
+    color: {t.status_error_fg}; background: {t.status_error_bg}; border: 0; padding: 10px; border-radius: {r_lg}px;
+}}
+QFrame#errorBanner {{ background: {t.status_error_bg}; border-radius: {r_lg}px; }}
+QFrame#errorBanner QLabel[role='error'] {{ background: transparent; padding: 0; }}
+QPushButton[role='dismissError'] {{
+    background: transparent; border-color: transparent; color: {t.status_error_fg}; padding: 0 5px;
+}}
+QPushButton[role='dismissError']:hover {{ background: {t.status_error_hover}; }}
+QSpinBox, QDoubleSpinBox {{
+    min-height: {ctrl_h}px; background: {t.surface_control};
+    border: 1px solid {t.border_default}; border-radius: {r_md}px; padding: 0 6px;
+}}
+QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {t.accent_focus}; }}
+QTableWidget QComboBox, QTableWidget QSpinBox {{ min-height: {HIT_TARGET['compact_min_height']}px; }}
+QTableWidget QLineEdit {{ padding: 2px 5px; }}
+QPlainTextEdit#commandEditor {{ font-family: Consolas; font-size: {f_body}pt; }}
+QTableView, QListWidget {{
+    background: transparent; alternate-background-color: {t.surface_table_alt};
+    border: 0; gridline-color: transparent; color: {t.text_primary};
+}}
+QTableView::item {{ padding: 6px; border-bottom: 1px solid {t.border_row}; }}
+QTableView::item:selected, QListWidget::item:selected {{ background: {t.surface_selected}; color: {t.text_selected}; }}
+QTableView::item:hover, QListWidget::item:hover {{ background: {t.surface_table_hover}; }}
+QTableView#candidateScores::item {{ padding: 2px 6px; }}
+QTableWidget::item {{ padding: 2px 5px; }}
+QHeaderView::section {{
+    background: {t.surface_subtle}; color: {t.text_muted}; border: 0;
+    border-bottom: 1px solid {t.border_subtle}; padding: 7px; font-weight: 400;
+}}
+QHeaderView#candidateScoreHeader::section {{ padding: 3px 7px; }}
+QHeaderView#sourceRowGutter::section {{
+    padding: 0 4px; border: 0; background: {t.surface_gutter}; color: {t.text_quiet}; font-size: {f_cap}pt;
+}}
+QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: 0; }}
+QSplitter::handle {{ background: {t.splitter_grip}; border-radius: {r_sm}px; }}
+QSplitter::handle:vertical {{ height: 4px; margin: 2px 48px; }}
+QSplitter::handle:horizontal {{ width: 4px; margin: 48px 2px; }}
+QSplitter::handle:hover {{ background: {t.splitter_hover}; }}
+QTableView::corner {{ background: transparent; border: 0; }}
+QTableView#candidateScores QTableCornerButton::section {{ background: {t.surface_subtle}; border: 0; }}
+QTreeWidget#conditionPreview {{ background: {t.surface_canvas}; border: 0; }}
+QTreeWidget#conditionPreview::item {{ min-height: 22px; }}
+QTreeWidget#conditionPreview::item:selected {{ background: {t.surface_selected}; color: {t.text_selected}; }}
+QProgressBar {{ border: 0; background: {t.accent_progress_track}; max-height: 4px; border-radius: 2px; }}
+QProgressBar::chunk {{ background: {t.accent_progress_fill}; border-radius: 2px; }}
+QGroupBox {{
+    border: 0; border-top: 1px solid {t.border_subtle};
+    margin-top: 10px; padding-top: 14px; font-weight: 600; color: {t.text_primary};
+}}
+QMenu {{ background: {t.surface_menu}; border: 1px solid {t.border_menu}; padding: 5px; color: {t.text_primary}; }}
+QMenu::item {{ padding: 7px 22px; }}
+QMenu::item:selected {{ background: {t.surface_selected}; color: {t.text_selected}; }}
+QCheckBox {{ spacing: {SPACING['sm']}px; }}
+QTabWidget::pane {{ border: 0; border-top: 1px solid {t.border_subtle}; }}
+QTabBar::tab {{
+    background: transparent; border: 0; border-bottom: 2px solid transparent;
+    padding: 8px 14px; color: {t.text_muted};
+}}
+QTabBar::tab:selected {{ border-bottom-color: {t.accent_primary}; color: {t.text_primary}; font-weight: 600; }}
 """
 
 
-_DARK_COLORS = {
-    "white": "#25272a",
-    "#fff": "#2e3034",
-    "#292d32": "#ecedf0",
-    "#687078": "#bfc5ce",
-    "#2854ab": "#aec8ff",
-    "#f6f7f8": "#303338",
-    "#d8dce0": "#60656e",
-    "#f0f4fc": "#3b465a",
-    "#aabddd": "#7b91b8",
-    "#9ba1a8": "#a3a9b1",
-    "#f5f6f7": "#303236",
-    "#e5e7e9": "#4b4f55",
-    "#dce5f7": "#35415a",
-    "#849bc6": "#acb8d2",
-    "#eaf0ff": "#303f5a",
-    "#626a73": "#bfc5ce",
-    "#eaf0fa": "#33435c",
-    "#274a8b": "#c1d3ff",
-    "#4d5968": "#c9d0db",
-    "#edf2fa": "#353c47",
-    "#9db4e5": "#7d99c7",
-    "#eef1f4": "#363940",
-    "#dbe6fc": "#3b5685",
-    "#203456": "#f0f4ff",
-    "#6c91e8": "#8aaafb",
-    "#f5f7fa": "#303236",
-    "#9ba6b6": "#a3a9b1",
-    "#982e36": "#ffb9bd",
-    "#fff0f1": "#502e32",
-    "#f7f8f9": "#2c2e32",
-    "#eaedef": "#42464e",
-    "#23488d": "#c7d8ff",
-    "#f3f6fc": "#383d47",
-    "#e3e6e8": "#454952",
-    "#f1f3f5": "#31343a",
-    "#626b76": "#bec5cf",
-    "#dce3ea": "#515967",
-    "#e8edf7": "#343e52",
-    "#dce3ee": "#535b68",
-    "#dcefdc": "#254437",
-    "#195724": "#a7e5bd",
-    "#fbe1de": "#512f33",
-    "#8d2424": "#ffc0bc",
-    "#fff0ce": "#4d3e27",
-    "#71520b": "#f2d085",
-    "#eceff2": "#3a3f47",
-    "#46515c": "#c6ced8",
-}
-_STYLE_COLORS = re.compile(r"#[0-9a-f]{6}\b|#fff\b|\bwhite\b")
+SCROLLBAR_STYLE = scrollbar_style(dark=False)
+STYLE = _render_workspace_qss(LIGHT_THEME, "DROPDOWN_ICON", "DROPDOWN_DISABLED_ICON")
 
 
-def _dark_palette():
-    return QtWidgets.QApplication.palette().color(QtGui.QPalette.Window).lightness() < 128
-
-
-def workspace_style():
-    """Return the workspace style using the application palette."""
+def workspace_style(dark: Optional[bool] = None) -> str:
+    """Return the semantic token-driven workspace stylesheet."""
     icons = Path(__file__).resolve().parents[1] / "host" / "icons"
-    style = STYLE.replace("DROPDOWN_ICON", (icons / "chevron-down.png").as_posix())
-    style = style.replace("DROPDOWN_DISABLED_ICON", (icons / "chevron-down-disabled.png").as_posix())
+    theme = get_theme(dark)
+    style = _render_workspace_qss(
+        theme,
+        (icons / "chevron-down.png").as_posix(),
+        (icons / "chevron-down-disabled.png").as_posix(),
+    )
     if sys.platform == "darwin":
         style = style.replace("font-family: 'Segoe UI'; ", "").replace("Consolas", "Menlo")
-        # Use the Windows logical font heights without relying on Cocoa's point DPI.
-        for points, pixels in ((9, 12), (10, 13), (12, 16), (13, 17), (15, 20)):
+        for points, pixels in FONT_SIZE_MAC_PX.items():
             style = style.replace(f"font-size: {points}pt", f"font-size: {pixels}px")
-    if _dark_palette():
-        style = _STYLE_COLORS.sub(lambda match: _DARK_COLORS.get(match[0], match[0]), style)
-        style += "QPushButton[role='primary']:enabled { color: white; }"
     return style
 
 
-def shortcut_keycap(digit):
-    colors = _DARK_COLORS if _dark_palette() else {}
+def shortcut_keycap(digit, dark: Optional[bool] = None):
+    """Render a crisp HiDPI shortcut keycap badge using semantic neutral tokens."""
+    theme = get_theme(dark)
     pixmap = QtGui.QPixmap(32, 32)
     pixmap.setDevicePixelRatio(2)
     pixmap.fill(QtCore.Qt.transparent)
     painter = QtGui.QPainter(pixmap)
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
     painter.setPen(QtCore.Qt.NoPen)
-    painter.setBrush(QtGui.QColor(colors.get("#eceff2", "#eceff2")))
+    painter.setBrush(QtGui.QColor(theme.status_neutral_bg))
     bounds = QtCore.QRect(0, 0, 16, 16)
-    painter.drawRoundedRect(bounds, 3, 3)
-    painter.setPen(QtGui.QColor(colors.get("#46515c", "#46515c")))
+    painter.drawRoundedRect(bounds, RADIUS["sm"], RADIUS["sm"])
+    painter.setPen(QtGui.QColor(theme.status_neutral_fg))
     font = painter.font()
     font.setPixelSize(11)
     font.setBold(True)
@@ -249,8 +282,10 @@ def shortcut_keycap(digit):
 
 
 class ErrorBanner(QtWidgets.QFrame):
-    def __init__(self):
-        super().__init__()
+    """Non-modal inline error banner replacing blocking modal QMessageBox warnings."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self.setObjectName("errorBanner")
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(10, 4, 4, 4)
@@ -264,9 +299,23 @@ class ErrorBanner(QtWidgets.QFrame):
         self.dismiss_button.setAccessibleName("Dismiss error")
         self.dismiss_button.setToolTip("Dismiss error")
         self.dismiss_button.setAutoDefault(False)
-        self.dismiss_button.clicked.connect(self.label.hide)
+        self.dismiss_button.clicked.connect(self.clear)
         layout.addWidget(self.dismiss_button, 0, QtCore.Qt.AlignTop)
         self.label.installEventFilter(self)
+        self.label.hide()
+        self.hide()
+
+    def show_message(self, text: str) -> None:
+        message = str(text or "").strip()
+        if not message:
+            self.clear()
+            return
+        self.label.setText(message)
+        self.label.show()
+        self.show()
+
+    def clear(self) -> None:
+        self.label.clear()
         self.label.hide()
         self.hide()
 
@@ -280,10 +329,11 @@ class ErrorBanner(QtWidgets.QFrame):
 
 
 class StatusLabel(QtWidgets.QLabel):
-    """Show operation feedback only while it contains a message."""
+    """Show operation feedback; supports optional fixed-slot visibility without layout shift."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, collapse_when_empty: bool = True):
         super().__init__(parent)
+        self._collapse_when_empty = collapse_when_empty
         self.transient_timer = QtCore.QTimer(self)
         self.transient_timer.setSingleShot(True)
         self.transient_timer.setInterval(7000)
@@ -292,7 +342,8 @@ class StatusLabel(QtWidgets.QLabel):
     def setText(self, text):
         self.transient_timer.stop()
         super().setText(str(text))
-        self.setVisible(bool(text))
+        if getattr(self, "_collapse_when_empty", True):
+            self.setVisible(bool(text))
 
     def clear(self):
         self.setText("")
@@ -307,26 +358,152 @@ class StatusLabel(QtWidgets.QLabel):
             self.clear()
 
 
-class ElidedLabel(QtWidgets.QLabel):
-    """Keep long file and field names within their layout track."""
+class ScopeBadge(QtWidgets.QLabel):
+    """High-salience scope indicator ('object' | 'multi' | 'scene') preventing Mode Error."""
 
-    def __init__(self, text="", parent=None):
+    def __init__(self, text: str = "", tone: str = "object", parent=None):
         super().__init__(text, parent)
+        self.setProperty("role", "scopeBadge")
+        self.set_scope(text, tone)
+
+    def set_scope(self, text: str, tone: str = "object") -> None:
+        self.setText(str(text))
+        if self.property("tone") != tone:
+            self.setProperty("tone", tone)
+            style = self.style()
+            if style is not None:
+                style.unpolish(self)
+                style.polish(self)
+
+
+class InlineFeedbackBar(QtWidgets.QWidget):
+    """Zero-layout-shift feedback bar reserving stable space for progress, status, and cancel."""
+
+    def __init__(
+        self,
+        parent=None,
+        *,
+        cancel_text: str = "Cancel",
+        on_cancel=None,
+        collapse_status: bool = True,
+    ):
+        super().__init__(parent)
+        self.setObjectName("inlineFeedbackBar")
+        self.setMinimumHeight(HIT_TARGET["feedback_bar_min_height"])
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(0, 2, 0, 0)
+        root.setSpacing(3)
+
+        # Progress bar keeps its height via sizePolicy.retainSizeWhenHidden so
+        # starting/stopping background tasks never causes vertical Layout Shift.
+        self.progress = QtWidgets.QProgressBar(self)
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(4)
+        policy = self.progress.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.progress.setSizePolicy(policy)
+        self.progress.hide()
+        root.addWidget(self.progress)
+
+        row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(SPACING["sm"])
+        self.status = StatusLabel(self, collapse_when_empty=collapse_status)
+        self.status.setProperty("role", "muted")
+        self.status.setWordWrap(True)
+        status_policy = self.status.sizePolicy()
+        status_policy.setRetainSizeWhenHidden(True)
+        self.status.setSizePolicy(status_policy)
+        if collapse_status:
+            self.status.hide()
+        row.addWidget(self.status, 1)
+
+        self.cancel_button = QtWidgets.QPushButton(cancel_text, self)
+        self.cancel_button.setAutoDefault(False)
+        self.cancel_button.setProperty("role", "quiet")
+        cancel_policy = self.cancel_button.sizePolicy()
+        cancel_policy.setRetainSizeWhenHidden(True)
+        self.cancel_button.setSizePolicy(cancel_policy)
+        self.cancel_button.hide()
+        if on_cancel is not None:
+            self.cancel_button.clicked.connect(on_cancel)
+        row.addWidget(self.cancel_button, 0)
+        root.addLayout(row)
+        self._sync_reserved_metrics()
+
+    def _sync_reserved_metrics(self) -> None:
+        # Reserve one full font-scaled line height even when StatusLabel text is
+        # empty (word-wrapped QLabels report heightForWidth()==0 when empty),
+        # preventing vertical Layout Shift at high DPI (e.g. 144 DPI / 150%).
+        line_h = max(self.status.fontMetrics().height() + 4, HIT_TARGET["compact_min_height"])
+        self.status.setMinimumHeight(line_h)
+        row_h = max(line_h, self.cancel_button.sizeHint().height())
+        self.setMinimumHeight(max(HIT_TARGET["feedback_bar_min_height"], 4 + 3 + 2 + row_h))
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QtCore.QEvent.FontChange, QtCore.QEvent.StyleChange):
+            self._sync_reserved_metrics()
+
+    def set_busy(self, busy: bool, *, text: Optional[str] = None, indeterminate: bool = True) -> None:
+        if busy:
+            if indeterminate:
+                self.progress.setRange(0, 0)
+            self.progress.show()
+            self.cancel_button.setEnabled(True)
+            self.cancel_button.show()
+            if text is not None:
+                self.status.setText(text)
+        else:
+            self.progress.setRange(0, 1)
+            self.progress.setValue(0)
+            self.progress.hide()
+            self.cancel_button.setEnabled(False)
+            self.cancel_button.hide()
+            if text is not None:
+                self.status.setText(text)
+
+
+class ElidedLabel(QtWidgets.QLabel):
+    """Keep long file and field names within their layout track without widening panels."""
+
+    def __init__(self, text="", parent=None, *, elide_mode=None):
+        super().__init__(text, parent)
+        self._elide_mode = QtCore.Qt.ElideMiddle if elide_mode is None else elide_mode
+        self._error = False
         self.setTextFormat(QtCore.Qt.PlainText)
         self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         self.setMinimumWidth(0)
 
+    def set_error(self, error: bool = True) -> None:
+        self._error = bool(error)
+        self.update()
+
+    def setText(self, text):
+        self._error = False
+        super().setText(str(text))
+
     def paintEvent(self, event):
         painter = QtGui.QPainter(self)
-        text = self.fontMetrics().elidedText(self.text(), QtCore.Qt.ElideMiddle, self.contentsRect().width())
-        painter.setPen(self.palette().color(QtGui.QPalette.WindowText))
-        painter.drawText(self.contentsRect(), self.alignment(), text)
+        elide_mode = getattr(self, "_elide_mode", QtCore.Qt.ElideMiddle)
+        display = self.text().replace("\n", " · ") if elide_mode == QtCore.Qt.ElideRight else self.text()
+        text = self.fontMetrics().elidedText(display, elide_mode, self.contentsRect().width())
+        if getattr(self, "_error", False):
+            color = QtGui.QColor(get_theme().status_error_fg)
+        else:
+            group = QtGui.QPalette.Active if self.isEnabled() else QtGui.QPalette.Disabled
+            color = self.palette().color(group, self.foregroundRole())
+        painter.setPen(color)
+        painter.drawText(self.contentsRect(), self.alignment() or (QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft), text)
 
 
 def apply_style(panel, name="annotationWorkspace"):
     panel.setObjectName(name)
+    panel.setProperty("workspace", "true")
     panel.setAttribute(QtCore.Qt.WA_StyledBackground, True)
-    panel.setStyleSheet(workspace_style() + SCROLLBAR_STYLE)
+    panel.setStyleSheet(workspace_style() + scrollbar_style())
 
 
 def card(name):
@@ -336,5 +513,23 @@ def card(name):
 
 
 def thin_scrollbars(area):
+    style = scrollbar_style()
     for bar in (area.verticalScrollBar(), area.horizontalScrollBar()):
-        bar.setStyleSheet(SCROLLBAR_STYLE)
+        bar.setStyleSheet(style)
+
+
+__all__ = [
+    "ElidedLabel",
+    "ErrorBanner",
+    "InlineFeedbackBar",
+    "SCROLLBAR_STYLE",
+    "STYLE",
+    "ScopeBadge",
+    "StatusLabel",
+    "apply_style",
+    "card",
+    "scrollbar_style",
+    "shortcut_keycap",
+    "thin_scrollbars",
+    "workspace_style",
+]

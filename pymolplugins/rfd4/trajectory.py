@@ -6,11 +6,28 @@ import uuid
 from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
+from pymolplugins.ui.tokens import LIGHT_THEME, get_theme
+
 from .bridge import DisplayBridge
 from .ui import CompactLabel, button, menu_button, primary
 
 STATUS = {"satisfied": "满足", "unsatisfied": "未满足", "unknown": "无法判断", "unsupported": "不支持"}
-COLORS = {"satisfied": "#d9eedf", "unsatisfied": "#ffe1dd", "unknown": "#fff0cc", "unsupported": "#e8e8ed"}
+COLORS = {
+    "satisfied": LIGHT_THEME.status_good_bg,
+    "unsatisfied": LIGHT_THEME.status_bad_bg,
+    "unknown": LIGHT_THEME.status_warn_bg,
+    "unsupported": LIGHT_THEME.status_neutral_bg,
+}
+
+
+def _status_tone_pair(status_key):
+    theme = get_theme()
+    return {
+        "satisfied": (theme.status_good_bg, theme.status_good_fg),
+        "unsatisfied": (theme.status_bad_bg, theme.status_bad_fg),
+        "unknown": (theme.status_warn_bg, theme.status_warn_fg),
+        "unsupported": (theme.status_neutral_bg, theme.status_neutral_fg),
+    }.get(status_key, (theme.surface_canvas, theme.text_primary))
 CONDITIONS = {"hbond": "氢键", "hydrophobic": "疏水", "pistack": "π 堆积",
               "pication": "π 阳离子", "saltbridge": "盐桥", "metal-coord": "金属配位"}
 ROLES = {"DONOR": "供体", "ACCEPTOR": "受体", "BOTH": "供体与受体"}
@@ -368,8 +385,9 @@ class TrajectoryDialog(QtWidgets.QDialog):
             if col == 1:
                 state = ("satisfied" if total and satisfied == total else
                          "unsatisfied" if counts.get("unsatisfied", 0) else "unknown")
-                item.setBackground(QtGui.QColor(COLORS[state]))
-                item.setForeground(QtGui.QColor("#202124"))
+                bg, fg = _status_tone_pair(state)
+                item.setBackground(QtGui.QColor(bg))
+                item.setForeground(QtGui.QColor(fg))
             self.timeline.setItem(row, col, item)
 
     def _show_report(self, report):
@@ -396,8 +414,9 @@ class TrajectoryDialog(QtWidgets.QDialog):
                 item.setToolTip("%s\n%s\n%s\n%s" % (
                     value, reason_label(reason), reason, details))
                 if col == 2:
-                    item.setBackground(QtGui.QColor(COLORS.get(condition["status"], "#ffffff")))
-                    item.setForeground(QtGui.QColor("#202124"))
+                    bg, fg = _status_tone_pair(condition["status"])
+                    item.setBackground(QtGui.QColor(bg))
+                    item.setForeground(QtGui.QColor(fg))
                 self.conditions.setItem(row, col, item)
 
     def timeline_selected(self, row, column):

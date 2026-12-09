@@ -9,6 +9,7 @@ from pymolplugins.presentation.bundle_view import prepare_candidate_cavity
 from pymolplugins.presentation.selections import CandidateCavity
 from pymolplugins.scene.signatures import molecule_signature
 from pymolplugins.ui.panel_style import apply_style
+from pymolplugins.ui.tokens import LIGHT_THEME
 from pymolplugins.ui.view_controls import CavityControls
 from pymolplugins.ui.view_jobs import CavityJobs
 from pymolplugins.core.pymol_display import display_updates
@@ -20,11 +21,11 @@ _DEFAULTS = {"radius": 5.0, "transparency": 0.7, "facing": True}
 _LAYERS = {"surface": "Pocket surface", "ligand": "Ligand surface", "voids": "Void points"}
 _SHOW_ALL_SETTING = "interactive_focus/show_all_pockets"
 _POCKETS = WeakKeyDictionary()
-_NATIVE_LAYER_STYLE = """
-QCheckBox, QLabel { color: #cecece; font-size: 12px; font-weight: normal; }
-QCheckBox { spacing: 6px; }
-QCheckBox:disabled { color: #a6a6a6; }
-"""
+_NATIVE_LAYER_STYLE = (
+    f"QCheckBox, QLabel {{ color: {LIGHT_THEME.overlay_text}; font-size: 12px; font-weight: normal; }}\n"
+    "QCheckBox { spacing: 6px; }\n"
+    f"QCheckBox:disabled {{ color: {LIGHT_THEME.overlay_text_disabled}; }}\n"
+)
 
 
 def pocket_for(wizard):

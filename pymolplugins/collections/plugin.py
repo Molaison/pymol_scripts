@@ -5,13 +5,16 @@ from pymol.Qt import QtCore, QtGui, QtWidgets
 import datetime
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import traceback
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from itertools import chain
 
-from pymolplugins.ui.panel_style import apply_style
+from pymolplugins.ui.interactions import install_wheel_guard
+from pymolplugins.ui.panel_style import ErrorBanner, InlineFeedbackBar, apply_style
+from pymolplugins.ui.tokens import SPACING
 from . import core
 
 _dialog = None
@@ -537,22 +540,29 @@ class CollectionDialog(QtWidgets.QDialog):
         self.manifest_path, self.manifest, self.previous_scene, self.pending_path = None, None, None, None
         self.task, self.actions, self.scene = CollectionTask(self), CollectionActions(self), CollectionPreview(self)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(SPACING["md"], SPACING["md"], SPACING["md"], SPACING["md"])
+        layout.setSpacing(SPACING["sm"])
+        self.error_banner = ErrorBanner(self)
+        self.error_banner.label.setAccessibleName("Collections error")
+        layout.addWidget(self.error_banner)
         self.buttons = []
         self.build_content(layout)
-        self.cancel_button = QtWidgets.QPushButton("取消任务")
-        self.cancel_button.clicked.connect(self.task.cancel)
+        self.feedback_bar = InlineFeedbackBar(
+            self,
+            cancel_text="取消任务",
+            on_cancel=self.task.cancel,
+            collapse_status=False,
+        )
+        self.status = self.feedback_bar.status
+        self.progress = self.feedback_bar.progress
+        self.cancel_button = self.feedback_bar.cancel_button
         self.cancel_button.setEnabled(False)
-        self.status = QtWidgets.QLabel("请选择打分文件并读取列；勾选关注的指标。")
-        self.status.setWordWrap(True)
-        self.progress = QtWidgets.QProgressBar()
-        self.progress.hide()
-        layout.addWidget(self.status)
-        layout.addWidget(self.progress)
-        layout.addWidget(self.cancel_button)
+        self.status.setText("请选择打分文件并读取列；勾选关注的指标。")
+        layout.addWidget(self.feedback_bar)
         self.sampling.load_button.clicked.connect(lambda: self.guarded(self.sampling.load_columns))
         self.samples.itemDoubleClicked.connect(lambda item: self.guarded(lambda: self.preview(self.samples.row(item))))
+        install_wheel_guard(self)
+        self._restore_splitter_state()
 
     def build_content(self, layout):
         self.body = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
@@ -562,34 +572,46 @@ class CollectionDialog(QtWidgets.QDialog):
         settings = QtWidgets.QWidget()
         settings_layout = QtWidgets.QVBoxLayout(settings)
         settings_layout.setContentsMargins(0, 0, 0, 0)
-        settings_layout.setSpacing(6)
+        settings_layout.setSpacing(SPACING["sm"])
         self.sampling, self.rendering = SamplingForm(), RenderForm()
         settings_layout.addWidget(self.sampling)
-        self.add_buttons(settings_layout, (("生成 Collection", self.actions.generate),
-                                           ("打开 Collection", self.open_manifest)))
+        self.add_buttons(settings_layout, (
+            ("生成 Collection", self.actions.generate, "primary"),
+            ("打开 Collection", self.open_manifest, ""),
+        ))
         settings_layout.addWidget(self.rendering)
-        self.add_buttons(settings_layout, (("应用朝向并刷新预览", lambda: self.actions.refresh(reapply=True)),
-                                           ("保存当前朝向", self.actions.capture)))
-        self.add_buttons(settings_layout, (("批量导出 PNG", lambda: self.actions.refresh(exporting=True)),
-                                           ("重试失败 / 未完成项", lambda: self.actions.refresh(exporting=True, retry=True))))
+        self.add_buttons(settings_layout, (
+            ("应用朝向并刷新预览", lambda: self.actions.refresh(reapply=True), ""),
+            ("保存当前朝向", self.actions.capture, ""),
+        ))
+        self.add_buttons(settings_layout, (
+            ("批量导出 PNG", lambda: self.actions.refresh(exporting=True), "primary"),
+            ("重试失败 / 未完成项", lambda: self.actions.refresh(exporting=True, retry=True), ""),
+        ))
         settings_layout.addStretch()
         self.settings_scroll.setWidget(settings)
         sample_box = QtWidgets.QGroupBox("样本预览")
         sample_layout = QtWidgets.QVBoxLayout(sample_box)
-        sample_layout.setContentsMargins(10, 10, 10, 10)
-        sample_layout.setSpacing(6)
+        sample_layout.setContentsMargins(SPACING["md"], SPACING["md"], SPACING["md"], SPACING["md"])
+        sample_layout.setSpacing(SPACING["sm"])
         modifier = "Command" if sys.platform == "darwin" else "Ctrl"
         note = QtWidgets.QLabel(f"双击载入 PyMOL；{modifier} / Shift 多选。")
+        note.setProperty("role", "muted")
         note.setWordWrap(True)
         sample_layout.addWidget(note)
         self.samples = QtWidgets.QListWidget()
         self.samples.setIconSize(QtCore.QSize(180, 135))
         self.samples.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         sample_layout.addWidget(self.samples)
-        self.add_buttons(sample_layout, (("固定 / 解除固定", lambda: self.actions.edit("pin")),
-                                        ("删除", lambda: self.actions.edit("remove")),
-                                        ("替换", lambda: self.actions.edit("replace"))))
-        self.add_buttons(sample_layout, (("恢复原场景", self.restore_scene), ("打开展示页", self.open_gallery)))
+        self.add_buttons(sample_layout, (
+            ("固定 / 解除固定", lambda: self.actions.edit("pin"), ""),
+            ("替换", lambda: self.actions.edit("replace"), ""),
+            ("删除", lambda: self.actions.edit("remove"), "danger"),
+        ))
+        self.add_buttons(sample_layout, (
+            ("恢复原场景", self.restore_scene, "quiet"),
+            ("打开展示页", self.open_gallery, ""),
+        ))
         self.body.addWidget(self.settings_scroll)
         self.body.addWidget(sample_box)
         self.body.setChildrenCollapsible(False)
@@ -598,34 +620,90 @@ class CollectionDialog(QtWidgets.QDialog):
 
     def add_buttons(self, layout, items):
         row = QtWidgets.QHBoxLayout()
-        row.setSpacing(6)
-        for label, callback in items:
+        row.setSpacing(SPACING["sm"])
+        for entry in items:
+            if len(entry) == 3:
+                label, callback, role = entry
+            else:
+                label, callback = entry
+                role = ""
             button = QtWidgets.QPushButton(label)
+            button.setAutoDefault(False)
+            if role:
+                button.setProperty("role", role)
             button.clicked.connect(lambda checked=False, action=callback: self.guarded(action))
             row.addWidget(button)
             self.buttons.append(button)
         layout.addLayout(row)
 
+    @staticmethod
+    def _ui_settings():
+        path = os.environ.get("PYMOLPLUGINS_UI_SETTINGS")
+        if path:
+            return QtCore.QSettings(path, QtCore.QSettings.IniFormat)
+        return QtCore.QSettings(
+            QtCore.QSettings.IniFormat,
+            QtCore.QSettings.UserScope,
+            "PymolPlugins",
+            "Workspaces",
+        )
+
+    def _restore_splitter_state(self):
+        try:
+            settings = self._ui_settings()
+            raw = settings.value("collections/splitter_sizes")
+            if isinstance(raw, (list, tuple)) and len(raw) == 2:
+                sizes = [int(v) for v in raw]
+                if all(v > 100 for v in sizes):
+                    self.body.setSizes(sizes)
+        except Exception:
+            pass
+
+    def _save_splitter_state(self):
+        try:
+            body = getattr(self, "body", None)
+            if body is None:
+                return
+            sizes = body.sizes()
+            if len(sizes) == 2 and all(v > 100 for v in sizes):
+                settings = self._ui_settings()
+                settings.setValue("collections/splitter_sizes", sizes)
+                settings.sync()
+        except Exception:
+            pass
+
     def show_error(self, error):
         traceback.print_exception(type(error), error, error.__traceback__)
-        self.status.setText(str(error))
-        QtWidgets.QMessageBox.warning(self, "Collections", str(error))
+        message = str(error)
+        self.status.setText(message)
+        banner = getattr(self, "error_banner", None)
+        if banner is not None:
+            banner.show_message(message)
 
     def guarded(self, operation):
+        banner = getattr(self, "error_banner", None)
+        if banner is not None:
+            banner.clear()
         try:
             operation()
         except Exception as error:
             self.show_error(error)
 
     def set_busy(self, busy):
-        self.body.setEnabled(not busy)
+        # Disable mutating controls without freezing read-only scrolling/inspection.
+        self.sampling.setEnabled(not busy)
+        self.rendering.setEnabled(not busy)
         for button in self.buttons:
             button.setEnabled(not busy)
-        self.cancel_button.setEnabled(busy)
-        self.progress.setVisible(busy)
-        if busy:
-            self.status.setText("准备任务…")
-            self.progress.setRange(0, 0)
+        feedback_bar = getattr(self, "feedback_bar", None)
+        if feedback_bar is not None:
+            feedback_bar.set_busy(busy, text="准备任务…" if busy else None, indeterminate=True)
+        else:
+            self.cancel_button.setEnabled(busy)
+            self.progress.setVisible(busy)
+            if busy:
+                self.status.setText("准备任务…")
+                self.progress.setRange(0, 0)
 
     def finished(self, result):
         path, export = result
@@ -699,6 +777,7 @@ class CollectionDialog(QtWidgets.QDialog):
             self.task.cancel()
             event.ignore()
             return
+        self._save_splitter_state()
         self.restore_scene()
         super().closeEvent(event)
 

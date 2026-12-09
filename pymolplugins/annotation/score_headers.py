@@ -181,10 +181,13 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         title.setHeight(super().sizeHint().height())
         super().paintSection(painter, title, index)
         painter.save()
+        from pymolplugins.ui.tokens import get_theme
+
+        theme = get_theme()
         detail = rect.adjusted(0, title.height(), 0, 0)
         painter.setClipRect(detail)
-        painter.fillRect(detail, QtGui.QColor("#f6f7f8"))
-        painter.setPen(QtGui.QColor("#e3e6e8"))
+        painter.fillRect(detail, QtGui.QColor(theme.surface_subtle))
+        painter.setPen(QtGui.QColor(theme.border_subtle))
         painter.drawLine(detail.bottomLeft(), detail.bottomRight())
         painter.drawLine(detail.topRight(), detail.bottomRight())
         profile = self.profiles.get(index)
@@ -193,10 +196,13 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         painter.restore()
 
     def _paint_profile(self, painter, rect, profile, index):
+        from pymolplugins.ui.tokens import get_theme
+
+        theme = get_theme()
         painter.setFont(self._summary_font())
         metrics = painter.fontMetrics()
         line = metrics.height() + 1
-        painter.setPen(QtGui.QColor("#687078"))
+        painter.setPen(QtGui.QColor(theme.text_muted))
         if self.shows_missing(index, profile):
             missing = (f"Missing {profile.missing:,} ({format_proportion(profile.missing, profile.total)})"
                        if profile.missing else "Missing filter active")
@@ -219,6 +225,9 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
                                      self._other_state(index, profile))
 
     def _paint_checkbox(self, painter, row, title, value, state):
+        from pymolplugins.ui.tokens import get_theme
+
+        theme = get_theme()
         style = self.style()
         option = QtWidgets.QStyleOptionButton()
         width = style.pixelMetric(QtWidgets.QStyle.PM_IndicatorWidth, option, self)
@@ -231,7 +240,7 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         }[state]
         option.state |= QtWidgets.QStyle.State_Enabled
         if state != QtCore.Qt.Unchecked:
-            painter.fillRect(row, QtGui.QColor("#dbe6fc"))
+            painter.fillRect(row, QtGui.QColor(theme.viz_histogram_brush))
         style.drawPrimitive(QtWidgets.QStyle.PE_IndicatorCheckBox, option, painter, self)
         self._paint_pair(painter, row.adjusted(width + 4, 0, 0, 0), title, value)
 
@@ -246,6 +255,9 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
                          metrics.elidedText(left, QtCore.Qt.ElideRight, available))
 
     def _paint_histogram(self, painter, rect, line, profile, selection, active):
+        from pymolplugins.ui.tokens import get_theme
+
+        theme = get_theme()
         width = max(0, rect.width())
         height = _histogram_height(line)
         baseline = rect.y() + height
@@ -255,7 +267,7 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
             first, last = selection or active
             left = first * width // len(profile.bins)
             right = (last + 1) * width // len(profile.bins)
-            painter.fillRect(rect.x() + left, rect.y(), right - left, height, QtGui.QColor("#dbe6fc"))
+            painter.fillRect(rect.x() + left, rect.y(), right - left, height, QtGui.QColor(theme.viz_histogram_brush))
             if selection:
                 selected = profile.selected_range(first, last)
                 if selected:
@@ -266,7 +278,7 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
                 right = (index + 1) * width // len(profile.bins)
                 bar = max(1, count * height // peak)
                 painter.fillRect(rect.x() + left, baseline - bar, max(1, right - left - 1), bar,
-                                 QtGui.QColor("#356ae6"))
+                                 QtGui.QColor(theme.viz_histogram_bar))
         scale = QtCore.QRect(rect.x(), baseline + 2, width, line)
         self._paint_pair(painter, scale, _edge_label(minimum), _edge_label(maximum) if minimum != maximum else "")
 

@@ -3,6 +3,8 @@
 from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
+from .tokens import get_theme
+
 
 class ViewLayers(QtWidgets.QWidget):
     """Shared layer options for the view window and saved review recipes."""
@@ -40,13 +42,14 @@ class CavityControls(QtWidgets.QWidget):
         self.checks, self.volumes, self.objects = {}, {}, {}
         self.on_toggle = on_toggle
         toggle = on_toggle or self._set_layer
+        theme = get_theme()
         layout = QtWidgets.QGridLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
         layout.setVerticalSpacing(2)
         layout.setColumnStretch(3, 1)
         layers = (
-            ("recesses", "Cyan · Water-accessible recess", "Cyan recess", "#0385cc"),
-            ("enclosed", "Violet · Enclosed void", "Violet enclosed", "#a84dd1"),
+            ("recesses", "Cyan · Water-accessible recess", "Cyan recess", theme.viz_cavity_recess),
+            ("enclosed", "Violet · Enclosed void", "Violet enclosed", theme.viz_cavity_enclosed),
         )
         for row, (kind, caption, short_caption, color) in enumerate(layers):
             dot = QtWidgets.QLabel("●")

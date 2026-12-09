@@ -4,6 +4,8 @@ from functools import lru_cache
 
 from pymol.Qt import QtCore, QtGui
 
+from .tokens import get_theme, is_dark_palette
+
 
 _SIZE = 16
 # Each stroke is a polyline in the same 16-pixel grid.
@@ -32,11 +34,12 @@ _STROKES = {
 
 
 @lru_cache(maxsize=None)
-def _icon(name):
+def _icon(name, dark=False):
+    theme = get_theme(dark=dark)
     icon = QtGui.QIcon()
     for modes, color in (
-        ((QtGui.QIcon.Normal, QtGui.QIcon.Active, QtGui.QIcon.Selected), "#567da7"),
-        ((QtGui.QIcon.Disabled,), "#8894a0"),
+        ((QtGui.QIcon.Normal, QtGui.QIcon.Active, QtGui.QIcon.Selected), theme.icon_default),
+        ((QtGui.QIcon.Disabled,), theme.icon_disabled),
     ):
         for scale in (1, 2):
             pixmap = QtGui.QPixmap(_SIZE * scale, _SIZE * scale)
@@ -55,7 +58,8 @@ def _icon(name):
     return icon
 
 
-def set_tool_icon(button, name):
+def set_tool_icon(button, name, *, dark=None):
     """Use the same shape and logical size regardless of the host Qt style."""
+    use_dark = is_dark_palette() if dark is None else bool(dark)
     button.setIconSize(QtCore.QSize(_SIZE, _SIZE))
-    button.setIcon(_icon(name))
+    button.setIcon(_icon(name, use_dark))

@@ -110,7 +110,9 @@ def check_legacy_bounds_recovery(plugin, qt_widgets, application, manifest_path,
         view = plugin.cmd.get_view()
         with patch.object(qt_widgets.QMessageBox, "warning", return_value=qt_widgets.QMessageBox.Ok) as warning:
             panel.guarded(lambda: panel.preview(0))
-        assert "非有限坐标" in warning.call_args.args[2]
+        assert not warning.called, "Collections errors should render inline via ErrorBanner, not modal QMessageBox"
+        assert "非有限坐标" in panel.error_banner.label.text()
+        assert panel.error_banner.isVisibleTo(panel)
         np.testing.assert_array_equal(plugin.cmd.get_view(), view)
         assert legacy_path.read_bytes() == before
 
@@ -690,7 +692,8 @@ if args.stage in ("qt", "all") and (args.hidden_qt_child or os.name != "nt"):
             patch.object(QtWidgets.QMessageBox, "warning", return_value=QtWidgets.QMessageBox.Ok) as warning:
         panel.open_gallery()
         finish_ui_task()
-    message = warning.call_args.args[2]
+    assert not warning.called, "Collections gallery errors should render inline via ErrorBanner"
+    message = panel.error_banner.label.text()
     assert "无法打开展示页" in message and str(gallery) in message
     assert panel.status.text() == message and gallery.read_bytes() == published
     rejected = gallery.parent / current["samples"][0]["image"]

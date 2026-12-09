@@ -4,7 +4,8 @@ from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
 from pymolplugins.presentation.bundle_view import draw_candidate_cavity, prepare_candidate_cavity
-from pymolplugins.ui.panel_style import apply_style
+from pymolplugins.ui.interactions import install_wheel_guard
+from pymolplugins.ui.panel_style import ScopeBadge, apply_style
 from pymolplugins.ui.view_controls import CavityControls, ViewLayers
 from pymolplugins.ui.view_jobs import ViewJobs
 from pymolplugins.presentation import (
@@ -160,44 +161,78 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.finished.connect(lambda _result: self.jobs.close())
         self.refresh_objects()
 
+    def _set_scope_indicator(self, text: str, tone: str) -> None:
+        if hasattr(self.scope_label, "set_scope"):
+            self.scope_label.set_scope(text, tone)
+        else:
+            self.scope_label.setText(text)
+
     def _refresh_scope(self, *_):
         if self.tabs.currentIndex() == 2:
-            self.scope_label.setText("Applies to the whole scene")
+            self._set_scope_indicator("Whole scene · Applies to the whole scene", "scene")
         elif self.tabs.currentIndex() == 1:
             names = self.appearance_objects.checked_objects()
-            self.scope_label.setText(
-                f"Applies to {len(names)} object" + ("" if len(names) == 1 else "s")
-                if names else "Choose at least one object"
+            text = (
+                f"Color scope · Applies to {len(names)} object" + ("" if len(names) == 1 else "s")
+                if names else "Color scope · Choose at least one object"
             )
+            self._set_scope_indicator(text, "multi")
         else:
             target = self.objects.currentText()
-            self.scope_label.setText(f"Applies to {target}" if target else "Choose a loaded object")
+            text = f"Object scope · Applies to {target}" if target else "Object scope · Choose a loaded object"
+            self._set_scope_indicator(text, "object")
 
     def _build(self):
         layout = QtWidgets.QVBoxLayout(self)
-        object_picker = QtWidgets.QWidget(self)
-        form = QtWidgets.QFormLayout(object_picker)
-        form.setContentsMargins(0, 0, 0, 0)
+        # Fixed-height scope switcher prevents vertical Layout Shift across tabs.
+        self.scope_stack = QtWidgets.QStackedWidget(self)
+        self.scope_stack.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+
+        obj_page = QtWidgets.QWidget(self.scope_stack)
+        obj_form = QtWidgets.QFormLayout(obj_page)
+        obj_form.setContentsMargins(0, 0, 0, 0)
         self.objects = _combo((), "Object")
         self.objects.setMinimumContentsLength(16)
         self.objects.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         object_row = QtWidgets.QHBoxLayout()
+        object_row.setContentsMargins(0, 0, 0, 0)
         object_row.addWidget(self.objects, 1)
         refresh = QtWidgets.QPushButton("Refresh")
+        refresh.setAutoDefault(False)
         refresh.clicked.connect(self.refresh_objects)
         object_row.addWidget(refresh)
-        self.object_row = QtWidgets.QWidget(self)
+        self.object_row = QtWidgets.QWidget(obj_page)
         self.object_row.setLayout(object_row)
-        form.addRow("Object", self.object_row)
-        self.object_label = form.labelForField(self.object_row)
-        self.appearance_objects = MultiObjectButton(self)
-        form.addRow("Color objects", self.appearance_objects)
-        self.appearance_label = form.labelForField(self.appearance_objects)
-        layout.addWidget(object_picker)
-        self.scope_label = QtWidgets.QLabel()
-        self.scope_label.setProperty("role", "muted")
+        obj_form.addRow("Object", self.object_row)
+        self.object_label = obj_form.labelForField(self.object_row)
+
+        color_page_header = QtWidgets.QWidget(self.scope_stack)
+        color_form = QtWidgets.QFormLayout(color_page_header)
+        color_form.setContentsMargins(0, 0, 0, 0)
+        self.appearance_objects = MultiObjectButton(color_page_header)
+        color_form.addRow("Color objects", self.appearance_objects)
+        self.appearance_label = color_form.labelForField(self.appearance_objects)
+
+        scene_page_header = QtWidgets.QWidget(self.scope_stack)
+        scene_layout = QtWidgets.QHBoxLayout(scene_page_header)
+        scene_layout.setContentsMargins(0, 0, 0, 0)
+        scene_note = QtWidgets.QLabel("Global scene lighting and rendering parameters")
+        scene_note.setProperty("role", "muted")
+        scene_layout.addWidget(scene_note)
+        scene_layout.addStretch(1)
+
+        self.scope_stack.addWidget(obj_page)
+        self.scope_stack.addWidget(color_page_header)
+        self.scope_stack.addWidget(scene_page_header)
+        layout.addWidget(self.scope_stack)
+
+        scope_row = QtWidgets.QHBoxLayout()
+        scope_row.setContentsMargins(0, 0, 0, 0)
+        self.scope_label = ScopeBadge("", "object", self)
         self.scope_label.setWordWrap(True)
-        layout.addWidget(self.scope_label)
+        scope_row.addWidget(self.scope_label, 0)
+        scope_row.addStretch(1)
+        layout.addLayout(scope_row)
         self.tabs = QtWidgets.QTabWidget(self)
         layout.addWidget(self.tabs)
         structure = QtWidgets.QWidget(self.tabs)
@@ -258,6 +293,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.mode.currentIndexChanged.connect(self._update_options)
         self.first.currentIndexChanged.connect(self._update_options)
         apply_style(self, "showPresets")
+        install_wheel_guard(self)
         self._tab_changed(self.tabs.currentIndex())
 
     def _appearance_target(self):
@@ -275,10 +311,14 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.color_page.refresh()
 
     def _tab_changed(self, index):
-        self.object_row.setVisible(index == 0)
-        self.object_label.setVisible(index == 0)
-        self.appearance_objects.setVisible(index == 1)
-        self.appearance_label.setVisible(index == 1)
+        stack = getattr(self, "scope_stack", None)
+        if stack is not None:
+            stack.setCurrentIndex(index if 0 <= index < stack.count() else 0)
+        else:
+            self.object_row.setVisible(index == 0)
+            self.object_label.setVisible(index == 0)
+            self.appearance_objects.setVisible(index == 1)
+            self.appearance_label.setVisible(index == 1)
         self._refresh_scope()
 
     def _derived_names(self):

@@ -525,8 +525,11 @@ class AICommandDialog(QtWidgets.QDialog):
             self.feedback(str(exc), True)
 
     def feedback(self, text, error=False):
+        from pymolplugins.ui.tokens import get_theme
+
+        theme = get_theme()
         self.status.setText(text)
-        self.status.setStyleSheet("color: " + ("#982e36" if error else "#2854ab") + ";")
+        self.status.setStyleSheet("color: " + (theme.status_error_fg if error else theme.status_info_fg) + ";")
 
     def _parse_texts(self, texts, steps, context):
         from .ai_commands import SCHEMA

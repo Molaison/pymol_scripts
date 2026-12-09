@@ -13,6 +13,7 @@ from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
 from pymolplugins.ui.icons import set_tool_icon
+from pymolplugins.ui.interactions import show_non_modal_info
 from .centroid_marker import CentroidMarker
 from .ui import CompactLabel, collapsible
 
@@ -169,7 +170,7 @@ class _FormEditor(QtWidgets.QWidget):
             self._help_button.setAccessibleName("编辑说明")
             self._form.addRow(self._help_button)
             help_button = self._help_button
-            help_button.clicked.connect(lambda: QtWidgets.QMessageBox.information(
+            help_button.clicked.connect(lambda: show_non_modal_info(
                 self, "编辑说明", help_button.toolTip()))
         previous = self._help_button.toolTip()
         self._help_button.setToolTip((previous + "\n\n" if previous else "") + text)

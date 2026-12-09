@@ -69,7 +69,7 @@ class SourceLocationControls(QtWidgets.QWidget):
         self.program = QtWidgets.QLineEdit()
         self.program.setPlaceholderText("Use the configured SSH login program")
         self.program.setToolTip("Leave blank for automatic selection. Automatic OTP uses system OpenSSH directly.")
-        self.advanced_section = CollapsibleSection("Advanced")
+        self.advanced_section = CollapsibleSection("SSH login program")
         advanced_form = QtWidgets.QFormLayout(self.advanced_section.content)
         for title, editor, filters in (
             ("SSH config", self.config, "SSH config files (*);;All files (*)"),
