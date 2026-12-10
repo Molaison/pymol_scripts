@@ -80,7 +80,7 @@ def discover(method, need_file, *, private=None, default_python=None):
     prefixes = tuple(dict.fromkeys(_prefixes())) + (private / "environment",)
     common = [home / ".local/bin", home / "bin"]
     tools = {"sequence": ("mmseqs",), "structure": ("foldseek",), "both": ("mmseqs", "foldseek"),
-             "complex": ("foldseek",)}[method]
+             "complex": ("foldseek",), "pocket": ()}[method]
     env = os.environ.copy()
     exe = ".exe" if os.name == "nt" else ""
     for name in tools:
@@ -195,10 +195,12 @@ def install(method, need_file, check, run, cancel):
             return current
         with tempfile.TemporaryDirectory(prefix="setup-", dir=str(root())) as stage:
             executable, name = _manager(run, stage, cancel)
-            packages = ["python=3.11", "gemmi", "mmseqs2"]
+            packages = ["python=3.11", "gemmi"]
+            if method != "pocket":
+                packages.append("mmseqs2")
             # Include previously available tools in the private environment
             # only when required by the selected method.
-            if method != "sequence":
+            if method not in {"sequence", "pocket"}:
                 packages.append("foldseek")
             subcommand = "install" if (target / "conda-meta/history").is_file() else "create"
             options = ["--root-prefix", str(root() / "mamba"), "--no-rc"] if name == "micromamba" else []

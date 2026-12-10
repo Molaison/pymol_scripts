@@ -71,7 +71,8 @@ class ClusterDialog(QtWidgets.QDialog):
         form.setContentsMargins(0, 0, 0, 0)
         form.setVerticalSpacing(2)
         self.method = _combo((("Sequence", "sequence"), ("Structure", "structure"),
-                              ("Sequence and structure", "both"), ("Protein complexes", "complex")))
+                              ("Sequence and structure", "both"), ("Protein complexes", "complex"),
+                              ("Pocket sequence", "pocket")))
         local = (("Windows (native)", "windows"), ("WSL", "wsl")) if os.name == "nt" else (("This computer", "native"),)
         locations = ((f"SSH · {self.source.profile}", "ssh"), *local) if self.source else local
         self.location = _combo(locations)
@@ -80,7 +81,16 @@ class ClusterDialog(QtWidgets.QDialog):
         if "sequence" in self.columns and all(row.metadata.get("sequence") for row in self.rows):
             self.sequence.setCurrentIndex(self.sequence.findData("sequence"))
         self.chain = QtWidgets.QLineEdit()
-        self.chain.setPlaceholderText("Auto for one protein chain, or enter the exact chain ID")
+        self.ligand_names = QtWidgets.QLineEdit()
+        self.ligand_names.setPlaceholderText("Auto, or residue names separated by commas")
+        self.ligand_names.setToolTip("Auto uses carbon-containing non-polymer residues in each structure.")
+        self.radius = QtWidgets.QDoubleSpinBox()
+        self.radius.setRange(0.1, 99.9)
+        self.radius.setValue(5)
+        self.radius.setSuffix(" Å")
+        self.max_mismatches = QtWidgets.QSpinBox()
+        self.max_mismatches.setRange(0, 9999)
+        self.max_mismatches.setToolTip("0 groups identical pocket sequences. Higher thresholds link sequences by Hamming distance.")
         self.identity, self.tm, self.coverage = (_percentage(value) for value in (90, 70, 80))
         self.threads = QtWidgets.QSpinBox()
         self.threads.setRange(1, 32)
@@ -88,7 +98,8 @@ class ClusterDialog(QtWidgets.QDialog):
         for label, field in (("Cluster by", self.method), ("Run on", self.location), ("Sequence", self.sequence),
                              ("Protein chain", self.chain), ("Minimum sequence identity", self.identity),
                              ("Minimum TM-score", self.tm), ("Coverage on both sides", self.coverage),
-                             ("CPU threads", self.threads)):
+                             ("CPU threads", self.threads), ("Ligand residue names", self.ligand_names),
+                             ("Pocket radius", self.radius), ("Max. mismatches", self.max_mismatches)):
             form.addRow(label, field)
         self.method.currentIndexChanged.connect(lambda: self._fields(form))
         self.sequence.currentIndexChanged.connect(lambda: self._fields(form))
@@ -159,8 +170,13 @@ class ClusterDialog(QtWidgets.QDialog):
     def _fields(self, form):
         method = self.method.currentData()
         sequence = method in {"sequence", "both"}
+        pocket = method == "pocket"
+        self.chain.setPlaceholderText("All protein chains, or enter a chain ID" if pocket
+                                      else "Auto for one protein chain, or enter the exact chain ID")
         for field, visible in ((self.sequence, sequence), (self.identity, sequence),
-                               (self.tm, method != "sequence"),
+                               (self.tm, method in {"structure", "both", "complex"}),
+                               (self.coverage, not pocket), (self.threads, not pocket),
+                               (self.ligand_names, pocket), (self.radius, pocket), (self.max_mismatches, pocket),
                                (self.chain, method != "complex" and (method != "sequence" or not self.sequence.currentData()))):
             field.setVisible(visible)
             form.labelForField(field).setVisible(visible)
@@ -228,6 +244,9 @@ class ClusterDialog(QtWidgets.QDialog):
                    "sequence_column": self.sequence.currentData() if method in {"sequence", "both"} else "",
                    "identity": self.identity.value() / 100, "tm": self.tm.value() / 100,
                    "coverage": self.coverage.value() / 100, "threads": self.threads.value()}
+        if method == "pocket":
+            options.update(ligand_names=self.ligand_names.text().strip(), radius=self.radius.value(),
+                           max_mismatches=self.max_mismatches.value())
         self.cancel_event = threading.Event()
         self.started = time.monotonic()
         self.run_where = self.location.currentText()
@@ -285,7 +304,9 @@ class ClusterDialog(QtWidgets.QDialog):
         self.table.selectRow(0)
         skipped = self.result["skipped"]
         missing = sum(row.score is None for row in rows) if score else 0
+        positions = self.result.get("pocket_positions")
         self.status.setText(f"{len(rows):,} clusters · {len(self.result['groups']):,} members"
+                            + (f" · {len(positions):,} pocket positions" if positions is not None else "")
                             + (f" · {len(skipped):,} skipped" if skipped else "")
                             + (f" · {missing:,} representatives without a score" if missing else ""))
         labels = {row.id: row.display_name for row in self.rows if row.id in skipped}

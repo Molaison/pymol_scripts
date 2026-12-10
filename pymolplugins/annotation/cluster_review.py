@@ -82,6 +82,8 @@ def cluster_on_source(entries, options, *, remote=None, backend="auto", cancel_e
         request = {key: options[key] for key in ("method", "chain", "identity", "tm", "coverage", "threads")}
         if request["method"] == "complex":
             request["chain"] = ""
+        if request["method"] == "pocket":
+            request.update({key: options[key] for key in ("radius", "max_mismatches", "ligand_names")})
         request["records"] = records
         if remote is not None:
             result = SshClient(remote, timeout=3600).cluster(request, cancel_event=cancel_event)

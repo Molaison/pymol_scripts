@@ -1,7 +1,9 @@
 
-"""Cluster one protein chain or a whole protein complex per candidate."""
+"""Cluster candidates by protein sequence, structure, or pocket sequence."""
+from collections import defaultdict
 import gzip
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
@@ -24,7 +26,7 @@ def _tool(name):
 
 def required_tools(method):
     return {"sequence": ("mmseqs",), "structure": ("foldseek",), "both": ("mmseqs", "foldseek"),
-            "complex": ("foldseek",)}[method]
+            "complex": ("foldseek",), "pocket": ()}[method]
 
 
 FOLDSEEK_COMPLEX_HELP_TOKENS = (
@@ -119,6 +121,106 @@ def _protein_chain(path, selected, gemmi):
     if len(chains) != 1:
         raise ValueError("Select a protein chain; available: " + (", ".join(chains) or "none"))
     return next(iter(chains.values()))
+
+
+def _pocket_contacts(protein, ligand, radius):
+    if not ligand:
+        return set()
+    axes = [(pos.x, pos.y, pos.z) for pos in ligand]
+    bounds = [(min(axis) - radius, max(axis) + radius) for axis in zip(*axes)]
+
+    def touches(pos):
+        return (all(lo <= value <= hi for value, (lo, hi) in zip((pos.x, pos.y, pos.z), bounds))
+                and any(pos.dist(other) <= radius for other in ligand))
+
+    return {key for key, atoms in protein.items() if any(touches(pos) for pos in atoms)}
+
+
+def _pocket_record(path, chain_id, ligand_names, radius, gemmi):
+    structure = _read_model(path, gemmi)
+    if not len(structure):
+        raise ValueError("No coordinate model")
+    structure.setup_entities()
+    sequence, protein, ligand = {}, defaultdict(list), []
+    for chain in structure[0]:
+        for residue in chain:
+            if residue.entity_type == gemmi.EntityType.Polymer and (not chain_id or chain.name == chain_id):
+                info = gemmi.find_tabulated_residue(residue.name)
+                if not info.is_amino_acid():
+                    continue
+                atoms = [atom.pos for atom in residue if not atom.is_hydrogen()]
+                if not atoms:
+                    continue
+                key = (chain.name, residue.seqid.num, residue.seqid.icode.strip(" \x00"))
+                letter = info.one_letter_code.upper()
+                token = letter if letter in "ACDEFGHIKLMNPQRSTVWYBJOUZ" and letter else f"({residue.name})"
+                if sequence.setdefault(key, token) != token:
+                    raise ValueError(f"Conflicting residue identities at {chain.name}/{residue.seqid}")
+                protein[key].extend(atoms)
+            elif residue.entity_type == gemmi.EntityType.NonPolymer:
+                selected = (residue.name.upper() in ligand_names if ligand_names
+                            else any(atom.element.name == "C" for atom in residue))
+                if selected:
+                    ligand.extend(atom.pos for atom in residue if not atom.is_hydrogen())
+    if not sequence:
+        raise ValueError(f"No protein residues in chain {chain_id!r}" if chain_id else "No protein residues")
+    return sequence, _pocket_contacts(protein, ligand, radius)
+
+
+def _pocket_assignments(sequences, max_mismatches, check_cancel):
+    """Assign connected components of the Hamming threshold graph."""
+    unassigned = defaultdict(list)
+    for row_id, sequence in sequences.items():
+        unassigned[sequence].append(row_id)
+    assignments = {}
+    while unassigned:
+        check_cancel()
+        seed = next(iter(unassigned))
+        members = unassigned.pop(seed)
+        frontier = [seed]
+        while frontier and max_mismatches:
+            check_cancel()
+            sequence = frontier.pop()
+            matches = [other for other in unassigned
+                       if sum(a != b for a, b in zip(sequence, other)) <= max_mismatches]
+            for other in matches:
+                members.extend(unassigned.pop(other))
+            frontier.extend(matches)
+        assignments.update((row_id, members[0]) for row_id in members)
+    return assignments
+
+
+def _run_pocket_cluster(request, check_cancel):
+    radius = float(request.get("radius", 5))
+    max_mismatches = int(request.get("max_mismatches", 0))
+    if not isfinite(radius) or radius <= 0 or max_mismatches < 0:
+        raise ValueError("Use a positive pocket radius and a nonnegative mismatch threshold.")
+    try:
+        import gemmi
+    except ImportError as error:
+        raise RuntimeError("Install Gemmi on the clustering host to read pocket coordinates.") from error
+
+    ligand_names = set(re.findall(r"[^,\s]+", request.get("ligand_names", "").upper()))
+    positions, residues, skipped = set(), {}, {}
+    for record in request["records"]:
+        check_cancel()
+        row_id = record["id"]
+        try:
+            residues[row_id], contacts = _pocket_record(record["path"], request.get("chain", ""),
+                                                        ligand_names, radius, gemmi)
+        except (OSError, RuntimeError, ValueError) as error:
+            skipped[row_id] = str(error)[:240]
+        else:
+            positions.update(contacts)
+    if not residues:
+        raise ValueError("No eligible candidates: " + next(iter(skipped.values()), "the filter has no candidates"))
+    if not positions:
+        raise ValueError(f"No protein–ligand contacts within {radius:g} Å. Check the ligand names and protein chain.")
+    positions = sorted(positions)
+    sequences = {row_id: tuple(sequence.get(key, "-") for key in positions) for row_id, sequence in residues.items()}
+    return {"groups": _pocket_assignments(sequences, max_mismatches, check_cancel), "skipped": skipped,
+            "versions": {"gemmi": gemmi.__version__},
+            "pocket_positions": [f"{chain or '_'}/{number}{insertion}" for chain, number, insertion in positions]}
 
 
 def _write_chain(path, residues, gemmi):
@@ -323,6 +425,8 @@ def _cluster_sequences(executable, request, root, coverage, check_cancel):
 def run_cluster(request, check_cancel=lambda: None):
     """Return stable row assignments, skipped input reasons, and engine versions."""
     method = request["method"]
+    if method == "pocket":
+        return _run_pocket_cluster(request, check_cancel)
     tools = _versioned_tools(method)
     with tempfile.TemporaryDirectory(prefix="pymol_clustering_") as work:
         root = Path(work)

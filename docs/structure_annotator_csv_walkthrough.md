@@ -75,6 +75,10 @@ design_a,structures/model_a.pdb,0.82,典型模式
 
 在 **Review → Cluster…** 对当前 Filter 命中的候选聚类。选择 **Sequence**（MMseqs2）、**Structure**（Foldseek）或 **Sequence and structure**（同时属于同一序列簇和同一结构簇）。多链结构填要比较的蛋白链 ID，例如 binder 的链。序列也可从 CSV 的序列列读取。覆盖率要求比对覆盖两侧各自的长度。
 
+选择 **Pocket sequence** 对小分子口袋聚类。**Pocket radius** 默认 5 Å，**Ligand residue names** 留空时使用含碳的非聚合物残基，也可填结构文件中的配体残基名，如 `NVP, T27`。**Protein chain** 留空时检查所有蛋白链。此模式只需要 Gemmi。
+
+口袋位置来自当前候选中所有选中配体的重原子邻域并集。每个候选都在同一组位置取序列，链 ID、残基编号和插入码须能对应。缺失位置记为 `-`，与实际残基相差一位。**Max. mismatches** 为 `0` 时按相同序列分组，调高阈值后按 Hamming 距离连边，连通的候选归为同一簇。
+
 在 **Representative score** 选一列或填组合表达式，例如 `ipsae - 0.1 * rmsd`，再选分数越高或越低越好。列名有空格时用反引号。缺失与计算无效的分数排在末尾，同分按原始行序。改分数后点 **Representatives** 可重选代表，不会重跑聚类。选择簇后点 **Members** 查看该簇，**Full list** 返回完整筛选结果。状态栏显示跳过的行数，悬停可看原因。
 
 聚类后点击 PyMOL 的 3D viewer，按 **← / →** 切换当前显示的结构。选 **Representatives** 时逐个查看代表，选 **Members** 时查看该簇内的成员。聚类结果窗口也支持左右键，**↑ / ↓** 用于选择聚类结果行。
