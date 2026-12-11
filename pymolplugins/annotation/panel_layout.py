@@ -556,10 +556,14 @@ def _review_page(panel):
     panel.review_splitter.setChildrenCollapsible(False)
     panel.review_splitter.setSizes([350, 205])
     layout.addWidget(panel.review_splitter, 1)
+    install_score_footer(panel, page)
+    return page
+
+
+def install_score_footer(panel, page):
     panel.score_footer = ScoreFooter(page)
     panel.score_footer.hide()
-    layout.addWidget(panel.score_footer)
-    return page
+    page.layout().addWidget(panel.score_footer)
 
 
 def _filter_dialog(panel):

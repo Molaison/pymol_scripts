@@ -98,6 +98,9 @@ class ScoreController:
         self.timer.timeout.connect(self._ready)
 
     def refresh(self, selected_count=1):
+        if getattr(self.panel, "score_dialog", None) is not None:
+            self.panel.review.rebuild_form()
+            return
         state = self.owner.STATE
         has_scores = (state.source_mode == "csv" and state.dataset is not None
                       and bool(state.display_columns)
@@ -174,6 +177,7 @@ class ReviewController:
         self.scores = ScoreController(panel, owner)
 
     def rebuild_form(self):
+        self._migrate_score_dialog()
         scores_expanded = True
         if self.form is not None:
             if self.form.score_button.isCheckable():
@@ -198,6 +202,20 @@ class ReviewController:
         self.panel._value_buttons = self.form.primary_buttons
         self.form_signature = None
         self.refresh()
+
+    def _migrate_score_dialog(self):
+        dialog = getattr(self.panel, "score_dialog", None)
+        if dialog is None:
+            return
+        from .panel_layout import install_score_footer
+
+        install_score_footer(self.panel, self.panel.review_splitter.parentWidget())
+        del self.panel.score_dialog
+        dialog.close()
+        dialog.deleteLater()
+        self.scores.close()
+        self.scores.timer.deleteLater()
+        self.scores = ScoreController(self.panel, self.owner)
 
     def install_labeled_review_action(self):
         if getattr(self, "labeled_action", None) is not None:
@@ -241,6 +259,9 @@ class ReviewController:
 
     def refresh(self):
         if self.form is None:
+            return
+        if getattr(self.panel, "score_dialog", None) is not None:
+            self.rebuild_form()
             return
         state = self.owner.STATE
         if self.draft_store is not state.row_annotation_store:
