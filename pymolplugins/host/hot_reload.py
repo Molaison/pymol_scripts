@@ -19,7 +19,8 @@ _KEEP = {
     "core.parameters": ("_completion_registrar", "_pending_completions"),
     "core.remote_hooks": ("RemoteStaleResultError", "_plip_commit_handler"),
     "core.ui_actions": ("_ACTIONS",),
-    "annotation.plugin": ("STATE", "_panel"),
+    "annotation.plugin": ("STATE", "_panel", "StructureAnnotatorPanel"),
+    "annotation.review_controller": ("ReviewController",),
     "annotation.state": (
         "AnnotatorState",
         "_CsvFileFingerprint",

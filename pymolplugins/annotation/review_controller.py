@@ -198,10 +198,12 @@ class ReviewController:
     def install_labeled_review_action(self):
         if getattr(self, "labeled_action", None) is not None:
             return
+        callback = self.panel._review_labeled_rows
         menu = self.panel.annotation_options_menu
-        self.labeled_action = menu.addAction("Review labeled rows")
-        self.labeled_action.setCheckable(True)
-        self.labeled_action.triggered.connect(self.panel._review_labeled_rows)
+        action = menu.addAction("Review labeled rows")
+        action.setCheckable(True)
+        action.triggered.connect(callback)
+        self.labeled_action = action
 
     def targets(self):
         return self.selection.ids
