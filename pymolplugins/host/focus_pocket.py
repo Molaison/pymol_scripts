@@ -17,10 +17,11 @@ from pymolplugins.core.pymol_display import display_updates
 from .workspace import _check_settings, window_settings
 
 
-_DEFAULTS = {"radius": 5.0, "transparency": 0.7, "facing": True}
+_DEFAULTS = {"radius": 5.0, "transparency": 0.7, "facing": True, "neighbor_contacts": False}
 _LAYERS = {"surface": "Pocket surface", "ligand": "Ligand surface", "voids": "Void points"}
 _SHOW_ALL_SETTING = "interactive_focus/show_all_pockets"
-_POCKETS = WeakKeyDictionary()
+if "_POCKETS" not in globals():
+    _POCKETS = WeakKeyDictionary()
 _NATIVE_LAYER_STYLE = (
     f"QCheckBox, QLabel {{ color: {LIGHT_THEME.overlay_text}; font-size: 12px; font-weight: normal; }}\n"
     "QCheckBox { spacing: 6px; }\n"
@@ -74,6 +75,9 @@ class PocketLayers(QtWidgets.QWidget):
 
     def refresh(self):
         pocket = self.pocket
+        self._ensure_neighbor_toggle()
+        with QtCore.QSignalBlocker(self.neighbor_contacts):
+            self.neighbor_contacts.setChecked(pocket.options.get("neighbor_contacts", False))
         with QtCore.QSignalBlocker(self.show_all):
             self.show_all.setEnabled(pocket.can_show_all)
             self.show_all.setChecked(pocket.can_show_all and pocket.show_all)
@@ -100,6 +104,14 @@ class PocketLayers(QtWidgets.QWidget):
         self.status.setText("\n".join(notes))
         self.status.setVisible(bool(notes))
         self.updateGeometry()
+
+    def _ensure_neighbor_toggle(self):
+        if hasattr(self, "neighbor_contacts"):
+            return
+        check = self.neighbor_contacts = QtWidgets.QCheckBox("Contacts between neighbors")
+        check.setToolTip("Also show contacts between the surrounding protein residues inside the pocket radius.")
+        check.toggled.connect(self.pocket.set_neighbor_contacts)
+        self.layout().insertWidget(self.layout().indexOf(self.cavities), check)
 
 
 class FocusPocket:
@@ -219,6 +231,11 @@ class FocusPocket:
         for layer in self.displayed.values():
             self._show_void_layers(layer)
 
+    def set_neighbor_contacts(self, enabled):
+        self.set_option("neighbor_contacts", enabled)
+        self.update()
+        self.api.refresh_wizard()
+
     def set_option(self, key, value):
         self.options[key] = value
         self.session["pocket_options"] = dict(self.options)
@@ -239,6 +256,7 @@ class FocusPocket:
             self.notes = []
             for layer in layers.values():
                 self._draw_surfaces(layer)
+                self._draw_neighbor_contacts(layer)
                 self._show_void_layers(layer)
         self._next_void()
         self._refresh_layers()
@@ -248,6 +266,7 @@ class FocusPocket:
             if layers.get(source) is layer:
                 continue
             self.void_errors.pop(source, None)
+            layer.show_neighbor_contacts(self.api, self.options["radius"], ())
             for name in (layer.surface, layer.ligand_surface):
                 if name:
                     layer.set_product_visible(self.api, name, False)
@@ -272,6 +291,14 @@ class FocusPocket:
                 draw(self.api, *arguments)
             except Exception as error:
                 self.notes.append(f"{layer.source} · {title}: {error}")
+
+    def _draw_neighbor_contacts(self, layer):
+        wizard = self.wizard_ref()
+        kinds = wizard.contact_kinds() if wizard and self.options.get("neighbor_contacts") else ()
+        try:
+            layer.show_neighbor_contacts(self.api, self.options["radius"], kinds)
+        except Exception as error:
+            self.notes.append(f"{layer.source} · Contacts between neighbors: {error}")
 
     def _refresh_layers(self):
         if self.panel is not None:

@@ -87,6 +87,12 @@ SSH 数据源默认使用源服务器的结构路径执行聚类，分组结果�
 
 Windows 选择 **Windows (native)** 可直接运行 MMseqs2 序列聚类。要从结构提取序列，还需要 Gemmi。Foldseek 结构聚类可选 **WSL** 或源 **SSH** 服务器。 [MMseqs2](https://github.com/soedinglab/MMseqs2) · [Foldseek](https://github.com/steineggerlab/foldseek) · [Gemmi](https://gemmi.readthedocs.io/en/stable/mol.html)
 
+## 用当前选区找有相互作用的行
+
+在当前候选里选原子或残基，打开 **Compare → Find rows by interaction…**。选 **Polar**、**π stacking** 或任意一种，再点 **Find rows**。在 **Partner** 可限定小分子、蛋白残基，或只检查选区内不同残基之间的接触。极性判据包括供体–受体接触和盐桥。
+
+搜索扫描当前 Filter 命中的结构文件。按分段、链和残基编号对应位置，部分选中的残基再按原子名和元素匹配。勾选 **Expand picked atoms to whole residues** 可改为扫描这些位置的整个残基。π stacking 会拟合完整芳香环，原子级搜索要求环包含被选原子。点 **Clear matches** 或移除 **Interaction matches** 可回到筛选结果。
+
 ## 叠加与对齐结构
 
 打开 **Compare → Sequence differences…**，在 **Compare with** 选择 **CSV row** 或 **Reference**，再选择目标和两侧蛋白链。在表格里额外选中一行也可带入对照目标。差异表列出当前行相对于目标的替换、插入和缺失，并按结构中的残基号在 3D viewer 高亮。对话框跟随当前行，CSV 对照行的临时结构在关闭窗口后移除。 从 PyMOL 会话导入场景组时，选择 **Scene object**。同一组内的蛋白也能直接比较，左侧链列表会显示各自的对象名。

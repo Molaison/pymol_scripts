@@ -163,7 +163,13 @@ class InteractiveFocus(Wizard):
         self.contacts = self.session["contacts"] = level
         for layer in self.layers.values():
             layer.show_contacts(self.cmd, _CONTACT_LEVELS[level][1])
+        pocket = pocket_for(self)
+        if pocket.options.get("neighbor_contacts"):
+            pocket.update()
         self.cmd.refresh_wizard()
+
+    def contact_kinds(self):
+        return _CONTACT_LEVELS[self.contacts][1]
 
     def set_scope(self, scope):
         if scope not in _SCOPES:

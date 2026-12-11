@@ -452,14 +452,13 @@ def _indices(source, ids):
     return f"%{source} and index " + "+".join(str(i) for i in sorted(set(ids)))
 
 
-def _capture_interactions(api, first, second, state):
+def _typed_contact_pairs(api, first, second, state):
     from pymolplugins.interactions.contact_queries import (
         find_pairs,
         hydrogen_bond_specs,
         salt_bridge_specs,
     )
 
-    models = [api.get_model(selection, state) for selection in (first, second)]
     typed = {}
     for kind, specs in (
         ("salt_bridges", salt_bridge_specs(first, second, 4.0)),
@@ -471,7 +470,53 @@ def _capture_interactions(api, first, second, state):
             for a, b in find_pairs(api, sel1, sel2, cutoff, mode, state)
         }
     typed["polar_contacts"].difference_update(typed["salt_bridges"])
-    return typed, models
+    return typed
+
+
+def _capture_interactions(api, first, second, state):
+    models = [api.get_model(selection, state) for selection in (first, second)]
+    return _typed_contact_pairs(api, first, second, state), models
+
+
+def residue_interactions(api, source, model, first_ids, second_ids, state, *, polar=True, stacking=True):
+    """Find typed contacts between distinct residues in one coordinate model.
+
+    Args:
+        model: Heavy atoms and their bonds, as returned by ``get_model``.
+        first_ids: PyMOL atom indices allowed at the first endpoint.
+        second_ids: PyMOL atom indices allowed at the second endpoint.
+        polar: Check donor–acceptor contacts and salt bridges.
+        stacking: Fit complete rings and require an allowed atom in each ring.
+
+    Returns:
+        Atom coordinates, contact atom indices, polar pairs, salt pairs and π segments.
+    """
+    from .view_geometry import aromatic_rings, residue_key, stacking_pairs
+
+    by_index = {atom.index: atom for atom in model.atom}
+    first, second = first_ids & by_index.keys(), second_ids & by_index.keys()
+    coords = {index: atom.coord for index, atom in by_index.items()}
+    endpoints, hydrogen_bonds, salts, stacks = set(), set(), set(), {}
+    if not first or not second:
+        return coords, endpoints, hydrogen_bonds, salts, []
+    sites = {index: residue_key(atom)[:3] for index, atom in by_index.items()}
+    if polar:
+        bonded = {tuple(sorted(model.atom[i].index for i in bond.index)) for bond in model.bond}
+        typed = _typed_contact_pairs(api, _indices(source, first), _indices(source, second), state)
+        for kind, pairs in (("polar_contacts", hydrogen_bonds), ("salt_bridges", salts)):
+            pairs.update((a, b) for a, b in typed[kind] - bonded if sites[a] != sites[b])
+            endpoints.update(index for pair in pairs for index in pair)
+    if stacking:
+        rings = list(aromatic_rings(model))
+        left = [ring for ring in rings if first.intersection(ring[2])]
+        right = [ring for ring in rings if second.intersection(ring[2])]
+        for a, b, a_ids, b_ids in stacking_pairs(left, right):
+            if sites[a_ids[0]] == sites[b_ids[0]]:
+                continue
+            key = tuple(sorted((tuple(sorted(a_ids)), tuple(sorted(b_ids)))))
+            stacks.setdefault(key, (a, b))
+            endpoints.update(a_ids + b_ids)
+    return coords, endpoints, hydrogen_bonds, salts, list(stacks.values())
 
 
 def _cylinders(api, source, kind, pairs, color, radius, dash, *, zoom=-1):

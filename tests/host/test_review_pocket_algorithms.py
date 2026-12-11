@@ -15,6 +15,7 @@ from chempy.models import Indexed
 
 from pymolplugins.annotation import comparison, compare_scene, pocket_jobs
 from pymolplugins.annotation.antibody_cdrs import AntibodyCartoon, AntibodyRequest, capture_chains, number_chains
+from pymolplugins.annotation.interaction_search import capture_query, interactions_in_row
 from pymolplugins.annotation.pocket_analysis import PocketAnalysis, _atom_lookup, capture_snapshot
 from pymolplugins.annotation.pocket_reference_review import compare_ligand_pockets
 from pymolplugins.annotation.pocket_variants import PocketTally
@@ -45,6 +46,30 @@ def molecule(extra=None):
     return model
 
 
+def interaction_molecule():
+    model = Indexed()
+    for chain, resn, resi, z in (("A", "PHE", "270", 0), ("L", "LIG", "1", 4)):
+        start = len(model.atom)
+        names = ("CG", "CD1", "CE1", "CZ", "CE2", "CD2") if chain == "A" else tuple(f"C{i}" for i in range(6))
+        for name, angle in zip(names, np.arange(6) * np.pi / 3):
+            atom = Atom()
+            atom.chain, atom.resn, atom.resi, atom.name, atom.symbol = chain, resn, resi, name, "C"
+            atom.hetatm = int(chain == "L")
+            atom.coord = [1.4 * np.cos(angle), 1.4 * np.sin(angle), z]
+            model.add_atom(atom)
+        for index in range(6):
+            bond = Bond()
+            bond.index, bond.order = [start + index, start + (index + 1) % 6], 4
+            model.add_bond(bond)
+    for resn, resi, name, element, x in (("PHE", "270", "CA", "C", 4), ("GLU", "273", "OE1", "O", 10),
+                                       ("LYS", "274", "NZ", "N", 13)):
+        atom = Atom()
+        atom.chain, atom.resn, atom.resi, atom.name, atom.symbol = "A", resn, resi, name, element
+        atom.hetatm, atom.coord = 0, [x, 0, 0]
+        model.add_atom(atom)
+    return model
+
+
 class PocketBehavior(unittest.TestCase):
     def setUp(self):
         self.engine = pymol2.PyMOL()
@@ -59,6 +84,30 @@ class PocketBehavior(unittest.TestCase):
     def snapshot(self, name, atom_sites=False):
         return capture_snapshot(self.api, f'%{name} and chain A', f'%{name} and chain L',
                                 3.0, ligand_sites=atom_sites)
+
+    def test_interaction_search_maps_selected_atoms_and_complete_rings(self):
+        api = self.api
+        api.load_model(interaction_molecule(), "candidate", zoom=0)
+        settings = {"partner": "ligand", "polar": False, "stacking": True}
+        api.select("sele", "%candidate and chain A and resi 270 and name CG")
+        query = capture_query(api, "candidate", whole_residues=False, **settings)
+        self.assertEqual(interactions_in_row(api, "candidate", query), (0, 1))
+        api.select("sele", "%candidate and chain A and resi 270 and name CA")
+        query = capture_query(api, "candidate", whole_residues=False, **settings)
+        self.assertEqual(interactions_in_row(api, "candidate", query), (0, 0))
+        expanded = capture_query(api, "candidate", whole_residues=True, **settings)
+        self.assertEqual(interactions_in_row(api, "candidate", expanded), (0, 1))
+        api.alter("%candidate and chain A", 'chain="B"')
+        self.assertIsNone(interactions_in_row(api, "candidate", expanded))
+
+    def test_interaction_search_counts_internal_salt_bridge_once(self):
+        api = self.api
+        api.load_model(interaction_molecule(), "candidate", zoom=0)
+        api.select("sele", "%candidate and resi 273+274")
+        query = capture_query(api, "candidate", whole_residues=False, partner="selection", polar=True, stacking=True)
+        self.assertEqual(interactions_in_row(api, "candidate", query), (1, 0))
+        api.translate([8, 0, 0], "%candidate and resi 274", camera=0)
+        self.assertEqual(interactions_in_row(api, "candidate", query), (0, 0))
 
     def test_contacts_use_world_coordinates_in_first_state(self):
         self.load()

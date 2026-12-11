@@ -9,10 +9,12 @@ from uuid import uuid4
 from pymol import util
 
 from pymolplugins.scene.signatures import molecule_signature
+from pymolplugins.interactions.contact_queries import find_pairs
 from pymolplugins.interactions.interface_atoms import draw_buried_unsatisfied, interface_atom_sticks
 from pymolplugins.presentation.interface_polar import capture_interface_polar, find_buried_unsatisfied
 from pymolplugins.presentation.presets import (
     _capture_interactions, _compute_interface, _indices, draw_interface_contacts, interface_partners,
+    residue_interactions,
 )
 from pymolplugins.presentation.view_geometry import residue_key
 
@@ -80,6 +82,59 @@ class FocusLayer:
     def show_contacts(self, api, kinds):
         for kind, name in self.contact_layers.items():
             self.set_product_visible(api, name, kind in kinds)
+
+    def show_neighbor_contacts(self, api, radius, kinds):
+        kinds = set(kinds) - {"buried_unsatisfied_polar"}
+        cache = getattr(self, "_neighbor_contacts", None)
+        if kinds and (cache is None or cache[0] != radius):
+            layers = self._draw_neighbor_contacts(api, radius, cache[1].get("atoms") if cache else None)
+            if cache is not None:
+                for name in cache[1].values():
+                    self.set_product_visible(api, name, False)
+                    api.delete(name)
+                    self.copy_indices.pop(name, None)
+                    self.names.remove(name)
+            self._neighbor_contacts = cache = radius, layers
+        if cache is not None:
+            layers = cache[1]
+            visible = bool(kinds.intersection(layers))
+            existing = set(api.get_names("objects"))
+            for kind, name in layers.items():
+                if name in existing:
+                    self.set_product_visible(api, name, kind in kinds or (kind == "atoms" and visible))
+
+    def _draw_neighbor_contacts(self, api, radius, replacing):
+        nearby = f"%{self.source} and polymer.protein and not hydro and not (byres ({self.focus_selection}))"
+        pairs = find_pairs(api, nearby, self.focus_selection, radius, 0, self.state)
+        indices = {first[1] for first, _ in pairs}
+        if not indices:
+            return {}
+        neighbors = f"(byres ({_indices(self.source, indices)})) and not hydro and alt ''+A"
+        model = api.get_model(neighbors, self.state)
+        ids = {atom.index for atom in model.atom}
+        coords, endpoints, polar, salts, pi = residue_interactions(api, self.source, model, ids, ids, self.state)
+        names, copies = [], {}
+        prefix = f"{self.copies[0]}_neighbor"
+        try:
+            layers = draw_interface_contacts(api, prefix, coords, polar, salts, pi, names)
+            shown = {index for name, mapping in self.copy_indices.items()
+                     if name != replacing for index in mapping.values()}
+            extra = endpoints - shown
+            if extra:
+                name = api.get_unused_name(f"{prefix}_contact_atoms")
+                names.append(name)
+                copies[name] = _copy_residues(api, name, _indices(self.source, extra), self.state, 0.15)
+                api.show("nonbonded", f"%{name}")
+                util.cbc(f"%{name}", _self=api)
+                util.cnc(f"%{name}", _self=api)
+                layers["atoms"] = name
+        except Exception:
+            for name in names:
+                api.delete(name)
+            raise
+        self.names.extend(names)
+        self.copy_indices.update(copies)
+        return layers
 
     def move_camera(self, api, camera):
         if camera == "center":

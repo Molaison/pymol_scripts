@@ -5704,6 +5704,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if self._block_dirty_close(event):
             return
         self._closed = True
+        if getattr(self.comparison, "_interaction_dialog", None) is not None:
+            self.comparison._interaction_dialog.close()
         for dialog_attr in ("filter_dialog", "score_dialog", "_shortcut_dialog"):
             dlg = getattr(self, dialog_attr, None)
             if dlg is not None:
@@ -6364,6 +6366,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 "caution",
                 self._clear_filter_chip,
             ))
+        if STATE.cluster_scope.get("kind") == "interactions":
+            specs.append(("interactions", "Interaction matches", "info", self._clear_interaction_matches))
         quick_view = getattr(self, "_quick_view", "")
         if quick_view:
             specs.append((
@@ -6395,6 +6399,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 self._disable_skip_annotated_chip,
             ))
         chips.set_chips(specs)
+
+    def _clear_interaction_matches(self):
+        if STATE.cluster_scope.get("kind") == "interactions" and not self._csv_task_id:
+            self._apply_view(cluster_scope={})
 
     def _clear_filter_chip(self) -> None:
         if hasattr(self, "filter_edit"):
@@ -9813,7 +9821,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             if ranking else f"{title}: {len(STATE.entries):,} shown · {STATE.filtered_count:,} matched filters · "
             f"{len(STATE.all_entries):,} total")
         self.overview_button.setText("Statistics… •" if sampled else "Statistics…")
-        self.cluster_button.setText("Cluster •" if cluster else "Cluster…")
+        self.cluster_button.setText("Cluster •" if cluster and STATE.cluster_scope.get("kind") != "interactions"
+                                    else "Cluster…")
         self._refresh_filter_button()
         self._sync_batch_selection_bar()
 

@@ -336,6 +336,34 @@ class ReviewComparison:
         dialog.raise_()
         dialog.activateWindow()
 
+    def install_interaction_search(self):
+        """Attach the search action to a new or already-open Review panel."""
+        if getattr(self, "_interaction_action", None) is not None:
+            return
+        menu = self.panel.compare_toggle.menu()
+        action = self._interaction_action = QtWidgets.QAction("Find rows by interaction…", menu)
+        menu.insertAction(self.panel.pocket_summary_action, action)
+        action.triggered.connect(self.show_interaction_search)
+        menu.aboutToShow.connect(self._update_interaction_action)
+        self._update_interaction_action()
+
+    def _update_interaction_action(self):
+        state, panel = self.owner.STATE, self.panel
+        self._interaction_action.setEnabled(bool(state.current_object and state.all_entries
+            and state.source_mode != "groups" and not panel._csv_task_id and panel._pending_navigation is None
+            and not panel._batch_is_busy() and panel._table_mode != "preview"))
+
+    def show_interaction_search(self):
+        from .interaction_search_widgets import InteractionSearchDialog
+
+        dialog = getattr(self, "_interaction_dialog", None)
+        if dialog is None:
+            dialog = self._interaction_dialog = InteractionSearchDialog(self.panel, self.owner)
+            dialog.finished.connect(lambda _result: setattr(self, "_interaction_dialog", None))
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def _sequence_dialog_closed(self):
         self._sequence_dialog = None
 
@@ -499,6 +527,7 @@ class ReviewComparison:
         self.bar.status.setToolTip(details or message)
 
     def _refresh(self):
+        self.install_interaction_search()
         current = self.owner.STATE.current_entry_id()
         self.panel._dataset_model.set_comparison_icons(self.bar.set_items(self.items, current))
         self.panel.compare_toggle.setText("Compare mode" if self.scene.active else "Compare")

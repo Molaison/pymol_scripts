@@ -72,28 +72,36 @@ class FileWorkers:
         self._closed = False
 
     def prepare(self, request, candidate, path):
-        if request.cancel.is_set():
+        init = (request.reference, request.tally.sites, request.protein, request.ligand,
+                request.radius, request.reader_settings, request.protein_partner)
+        return self._request(init, (candidate.id, candidate.display_name, path), request.cancel)
+
+    def find_interactions(self, settings, query, path, cancel):
+        return self._request(("interaction_rows", settings, query), (path,), cancel)
+
+    def _request(self, init, arguments, cancel):
+        if cancel.is_set():
             raise CancelledError()
         process = getattr(self._current, "process", None)
         if process is None or process.poll() is not None:
             try:
-                process = self._start(request)
+                process = self._start(init)
             except (OSError, ValueError, RuntimeError) as error:
-                if request.cancel.is_set():
+                if cancel.is_set():
                     raise CancelledError() from error
                 raise WorkerStartupError(str(error)) from error
             self._current.process = process
         try:
-            result = _exchange(process, (candidate.id, candidate.display_name, path))
+            result = _exchange(process, arguments)
         except (ValueError, RuntimeError) as error:
-            if request.cancel.is_set():
+            if cancel.is_set():
                 raise CancelledError() from error
             raise
-        if request.cancel.is_set():
+        if cancel.is_set():
             raise CancelledError()
         return result
 
-    def _start(self, request):
+    def _start(self, init):
         with self._lock:
             if self._closed:
                 raise CancelledError()
@@ -103,8 +111,7 @@ class FileWorkers:
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self._children.add(process)
         try:
-            _exchange(process, (request.reference, request.tally.sites, request.protein, request.ligand,
-                                request.radius, request.reader_settings, request.protein_partner))
+            _exchange(process, init)
         except Exception:
             with self._lock:
                 self._children.discard(process)
