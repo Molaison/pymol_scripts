@@ -91,9 +91,53 @@ class _AnnotationScrollArea(QtWidgets.QScrollArea):
         return super().eventFilter(watched, event)
 
 
+class ChoiceButtons(QtWidgets.QWidget):
+    chosen = QtCore.Signal(str, bool)
+
+    def __init__(self, choices, *, shortcuts=False):
+        super().__init__()
+        self.buttons = []
+        longest = max(map(len, choices))
+        columns = 3 if len(choices) > 4 and longest <= 12 else 2 if longest <= 24 else 1
+        row = QtWidgets.QGridLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        for index, choice in enumerate(choices):
+            button = QtWidgets.QPushButton(choice)
+            button.setProperty("role", "choice")
+            button.setAutoDefault(False)
+            button.setCheckable(True)
+            if longest > 24:
+                button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+            tip = f"{choice} · {_SAVE_CLICK}: save and next."
+            if shortcuts:
+                tip = f"{_SHORTCUT_MODIFIER}+{index + 1}: save {choice}. {_SAVE_CLICK}: save and next."
+                button.setIcon(shortcut_keycap(index + 1))
+                button.setIconSize(QtCore.QSize(16, 16))
+            button.setToolTip(tip)
+            button.clicked.connect(lambda checked, value=choice: self.chosen.emit(value, checked))
+            row.addWidget(button, index // columns, index % columns)
+            self.buttons.append(button)
+        self.previous = ElidedLabel()
+        self.previous.setProperty("role", "muted")
+        self.previous.hide()
+        row.addWidget(self.previous, row.rowCount(), 0, 1, columns)
+
+    def set_choices(self, selected):
+        visible = {button.text() for button in self.buttons}
+        for button in self.buttons:
+            button.setChecked(button.text() in selected)
+        older = [value for value in selected if value not in visible]
+        text = "Saved: " + ", ".join(older) if older else ""
+        self.previous.setText(text)
+        self.previous.setToolTip(text)
+        self.previous.setVisible(bool(older))
+
+
 class AnnotationForm(QtWidgets.QWidget):
     changed = QtCore.Signal()
     primaryChosen = QtCore.Signal(str)
+    fieldChosen = QtCore.Signal(str, str)
     saveRequested = QtCore.Signal()
     advanceRequested = QtCore.Signal()
 
@@ -119,10 +163,14 @@ class AnnotationForm(QtWidgets.QWidget):
         optional = QtWidgets.QVBoxLayout(self.optional_content)
         optional.setContentsMargins(0, 0, 0, 0)
         optional.setSpacing(5)
+        self.optional_fields = set()
         for index, field in enumerate(self.fields):
             editor = self._editor(field, index == 0)
             self.editors[field["name"]] = editor
-            section = form if field["required"] or index == 0 else optional
+            collapsed = index != 0 and not field["required"] and field["type"] == "text"
+            section = optional if collapsed else form
+            if collapsed:
+                self.optional_fields.add(field["name"])
             title = field["name"].replace("_", " ").capitalize()
             label = ElidedLabel(title + (" *" if field["required"] else ""))
             label.setToolTip(title + (" (required)" if field["required"] else ""))
@@ -134,14 +182,13 @@ class AnnotationForm(QtWidgets.QWidget):
             field_row.addWidget(label)
             field_row.addWidget(editor, 1)
             section.addLayout(field_row)
-        optional_fields = [field for index, field in enumerate(self.fields) if not field["required"] and index != 0]
-        self.optional_toggle = QtWidgets.QPushButton("+ Add note" if len(optional_fields) == 1 and optional_fields[0]["type"] == "text" else "+ More fields")
+        self.optional_toggle = QtWidgets.QPushButton("+ Add note" if self.optional_fields == {"notes"} else "+ More fields")
         self.optional_toggle.setAutoDefault(False)
         self.optional_toggle.setCheckable(True)
         self.optional_toggle.setProperty("role", "compact")
         self.optional_toggle.toggled.connect(self.optional_content.setVisible)
         self.optional_toggle.clicked.connect(self._reveal_optional_fields)
-        self.optional_toggle.setVisible(bool(optional_fields))
+        self.optional_toggle.setVisible(bool(self.optional_fields))
         self.optional_content.hide()
         form.addWidget(self.optional_content)
         form.addStretch()
@@ -196,28 +243,20 @@ class AnnotationForm(QtWidgets.QWidget):
             editor = QtWidgets.QLineEdit()
             editor.setPlaceholderText("Enter " + name.replace("_", " "))
             editor.textEdited.connect(lambda value, key=name: self._change(key, value))
+        elif not primary or (kind == "single" and len(field["values"]) <= 6 and max(map(len, field["values"])) <= 24):
+            editor = ChoiceButtons(field["values"], shortcuts=primary)
+            if primary:
+                self.primary_buttons = editor.buttons
+                editor.chosen.connect(lambda value, _checked: self.primaryChosen.emit(value))
+            elif kind == "multiple":
+                editor.chosen.connect(lambda value, checked: self._toggle_choice(field, value, checked))
+            else:
+                editor.chosen.connect(lambda value, _checked: self.fieldChosen.emit(name, value))
         elif kind == "multiple":
             editor = ChoicePicker()
             editor.set_columns(field["values"])
             editor.selectionChanged.connect(lambda value, key=name: self._change(key, value))
             editor.advanceRequested.connect(self.advanceRequested)
-        elif primary and len(field["values"]) <= 6 and max(map(len, field["values"])) <= 24:
-            editor = QtWidgets.QWidget()
-            row = QtWidgets.QGridLayout(editor)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(4)
-            columns = 3 if len(field["values"]) > 4 and max(map(len, field["values"])) <= 12 else 2
-            for index, value in enumerate(field["values"], 1):
-                button = QtWidgets.QPushButton(value)
-                button.setProperty("role", "choice")
-                button.setToolTip(f"{_SHORTCUT_MODIFIER}+{index}: save {value}. {_SAVE_CLICK}: save and next.")
-                button.setIcon(shortcut_keycap(index))
-                button.setIconSize(QtCore.QSize(16, 16))
-                button.setAutoDefault(False)
-                button.setCheckable(True)
-                button.clicked.connect(lambda checked=False, value=value: self.primaryChosen.emit(value))
-                row.addWidget(button, (index - 1) // columns, (index - 1) % columns)
-                self.primary_buttons.append(button)
         else:
             editor = QtWidgets.QComboBox()
             editor.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -230,6 +269,14 @@ class AnnotationForm(QtWidgets.QWidget):
             if primary:
                 editor.activated.connect(lambda _index, widget=editor: self.primaryChosen.emit(widget.currentData() or ""))
         return editor
+
+    def _toggle_choice(self, field, value, checked):
+        selected = set(self.values[field["name"]])
+        (selected.add if checked else selected.discard)(value)
+        self.set_value(field, [choice for choice in field["values"] if choice in selected], dirty=True)
+        modifiers = QtWidgets.QApplication.keyboardModifiers()
+        if modifiers & QtCore.Qt.ControlModifier and not modifiers & QtCore.Qt.ShiftModifier:
+            self.advanceRequested.emit()
 
     def _change(self, name, value):
         if self._loading:
@@ -246,6 +293,8 @@ class AnnotationForm(QtWidgets.QWidget):
             self.values[name] = value
             if field["type"] == "text":
                 editor.setText(str(value))
+            elif isinstance(editor, ChoiceButtons):
+                editor.set_choices(value if field["type"] == "multiple" else [value] if value else [])
             elif field["type"] == "multiple":
                 editor.set_columns(field["values"], value)
             elif isinstance(editor, QtWidgets.QComboBox):
@@ -269,17 +318,17 @@ class AnnotationForm(QtWidgets.QWidget):
         saved = any(decode_value(field, values.get(field["name"])) for field in self.fields)
         self.hint_label.setText("Mixed values" if mixed else "Saved" if saved else "")
         optional_visible = False
-        for index, field in enumerate(self.fields):
+        for field in self.fields:
             self.set_value(field, decode_value(field, values.get(field["name"])))
             editor = self.editors[field["name"]]
             if isinstance(editor, QtWidgets.QLineEdit):
                 editor.setPlaceholderText("Mixed values" if field["name"] in mixed else "Enter " + field["name"].replace("_", " "))
-            if index and not field["required"] and (self.values[field["name"]] or field["name"] in mixed):
+            if field["name"] in self.optional_fields and (self.values[field["name"]] or field["name"] in mixed):
                 optional_visible = True
         for field in self.fields:
             if drafts and field["name"] in drafts:
                 self.set_value(field, decode_value(field, drafts[field["name"]]), dirty=True)
-                if field is not self.fields[0] and not field["required"]:
+                if field["name"] in self.optional_fields:
                     optional_visible = True
         self.optional_toggle.setChecked(optional_visible)
         if self.dirty:

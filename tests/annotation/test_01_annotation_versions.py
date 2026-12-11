@@ -65,7 +65,7 @@ class AnnotationVersionTests(unittest.TestCase):
         self.assertEqual(replay.get("row", "quality"), "Keep")
         self.assertTrue(any(event.get("source_version") == "new" for event in replay.history()))
 
-    def test_reopen_rebinds_local_annotated_rows_for_the_progress_count(self):
+    def test_reopen_rebinds_windows_host_rows_after_the_view_is_reordered(self):
         self.store.bind_source("row", "old")
         self.store.set("row", "quality", "Keep")
         reopened = RowAnnotationStore(str(self.path), versioned=True)
@@ -73,7 +73,7 @@ class AnnotationVersionTests(unittest.TestCase):
         self.assertEqual(reopened.stored_entry_ids(), frozenset({"row"}))
 
         entry = SimpleNamespace(
-            id="row", path_resolution={"provider": "direct"},
+            id="row", path_resolution={"provider": "windows-host"},
             source_path="x.pdb", source_kind="csv",
         )
         dataset = SimpleNamespace(entries=[entry])
@@ -98,6 +98,7 @@ class AnnotationVersionTests(unittest.TestCase):
                     patch.object(plugin, "_materialization_context", return_value=None), \
                     patch.object(plugin, "_rescan_annotated_indices") as rescan:
                 plugin._schedule_annotation_version_check(dataset, reopened)
+                plugin.STATE.dataset_generation += 1
                 deadline = time.time() + 3
                 while time.time() < deadline and not reopened.snapshot_for_label("quality"):
                     plugin._finish_annotation_version_check()
@@ -107,6 +108,29 @@ class AnnotationVersionTests(unittest.TestCase):
         finally:
             plugin.STATE, plugin._panel = previous_state, previous_panel
             plugin._annotation_version_job = None
+
+    def test_labeled_view_includes_effective_labels_and_excludes_status_only_rows(self):
+        self.store.bind_source("matched", "same")
+        self.store.bind_source("changed", "old")
+        self.store.set("matched", "contact", "Pass")
+        self.store.set("changed", "quality", "Keep")
+        self.store.set("deferred", plugin.REVIEW_STATUS_LABEL, "Later", source_version=None)
+        reopened = RowAnnotationStore(str(self.path), versioned=True,
+                                      unversioned_labels=(plugin.REVIEW_STATUS_LABEL,))
+        rows = [SimpleNamespace(id=name) for name in ("matched", "changed", "deferred", "unlabeled")]
+        observed = {"matched": "same", "changed": "new", "deferred": "unchanged"}
+        with patch.object(plugin, "_observe_annotation_versions", return_value=observed) as observe:
+            ids, versions = plugin._labeled_view_ids(rows, reopened, None, None)
+        self.assertEqual(ids, ("matched",))
+        self.assertEqual(versions, observed)
+        self.assertEqual(set(observe.call_args.args[2]), {"matched", "changed", "deferred"})
+        self.assertEqual(reopened.snapshot_for_label("contact"), {})
+
+    def test_background_refresh_preserves_a_version_bound_by_navigation(self):
+        self.store.bind_source("displayed", "on-screen")
+        self.assertTrue(plugin._bind_unobserved_annotations(self.store, {"displayed": "stale", "other": "checked"}))
+        result = self.store.set("displayed", "quality", "Keep")
+        self.assertEqual(result["source_version"], "on-screen")
 
     def test_compaction_preserves_all_versions_and_legacy_baseline_tombstones(self):
         legacy = RowAnnotationStore(str(self.path), baseline={"row": {"quality": "Legacy", "removed": "x"}})

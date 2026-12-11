@@ -552,6 +552,12 @@ def _annotation_fields():
     return STATE.annotation_fields or default_fields(normalize_label_key(STATE.label_name), STATE.values())
 
 
+def _restore_annotation_fields(config, saved_config):
+    for name in ("label_name", "values_text", "annotation_fields"):
+        if name in saved_config:
+            config[name] = copy.deepcopy(saved_config[name])
+
+
 def _active_annotation_key():
     return _annotation_fields()[0]["name"]
 
@@ -1168,19 +1174,19 @@ def _get_bg_executor() -> ThreadPoolExecutor:
 
 
 def _schedule_annotation_version_check(dataset, store) -> None:
-    """Re-observe local rows that already have labels after reopening a CSV."""
+    """Re-observe the sources of saved labels without loading their coordinates."""
     global _annotation_version_job
     if store is None or not store.versioned or _batch_owns_scene():
         return
     entries = {entry.id: entry for entry in dataset.entries}
     candidates = [
         entry_id for entry_id in store.unbound_entries(store.stored_entry_ids())
-        if entry_id in entries and _entry_provider(entries[entry_id]) == "direct"
+        if entry_id in entries
     ]
-    if not candidates or len(candidates) > 200:
+    if not candidates:
         return
     future = _get_bg_executor().submit(
-        _observe_annotation_versions, entries, _materialization_context(), candidates
+        _observe_annotation_versions, entries, _materialization_context(), candidates, allow_unavailable=True
     )
     _annotation_version_job = (STATE.dataset_generation, store, future)
     if _panel is not None:
@@ -1195,27 +1201,33 @@ def _finish_annotation_version_check() -> None:
     job = _annotation_version_job
     if job is None:
         return
-    generation, store, future = job
+    _, store, future = job
     if not future.done():
         if _panel is not None and not _panel._closed:
             _panel._maintenance_timer.start(150)
         return
     _annotation_version_job = None
-    if generation != STATE.dataset_generation or store is not STATE.row_annotation_store:
+    if store is not STATE.row_annotation_store:
         return
     try:
         tokens = future.result()
     except Exception:
         return
-    changed = False
-    for entry_id, token in tokens.items():
-        changed = store.bind_source(entry_id, token) or changed
+    changed = _bind_unobserved_annotations(store, tokens)
     if changed:
         STATE.annotation_generation = int(STATE.annotation_generation) + 1
         _rescan_annotated_indices(refresh=False)
         if _panel is not None:
             _panel._refresh_status()
             _panel.review.refresh()
+
+
+def _bind_unobserved_annotations(store, tokens):
+    with store._lock:
+        unbound = store.unbound_entries(tokens)
+        for entry_id in unbound:
+            store.bind_source(entry_id, tokens[entry_id])
+    return bool(unbound)
 
 
 def _get_structure_cache() -> PersistentStructureCache:
@@ -1393,7 +1405,7 @@ def _materialize_ssh_entry(entry, *, cancel_event=None, observed=None):
         return replace(result, source_path=entry.source_path)
 
 
-def _observe_annotation_versions(entries, context, entry_ids, *, cancel_event=None):
+def _observe_annotation_versions(entries, context, entry_ids, *, cancel_event=None, allow_unavailable=False):
     """Read source metadata for selected rows that have never been activated."""
     from collections import defaultdict
 
@@ -1416,34 +1428,59 @@ def _observe_annotation_versions(entries, context, entry_ids, *, cancel_event=No
                     _long_path(source), provider=provider, canonical_source=_cache_canonical_source(source)
                 )
         except (OSError, ValueError, RuntimeError) as exc:
+            if allow_unavailable:
+                continue
             raise RuntimeError(f"Cannot verify source for {entry.display_name}: {exc}") from exc
     for remote, group in ssh_groups.items():
-        client = SshClient(remote)
-        for offset in range(0, len(group), 256):
-            chunk = group[offset:offset + 256]
-            observations = client.stat_many([location.path for _, location in chunk], cancel_event=cancel_event)
-            if len(observations) != len(chunk):
-                raise SshError("SSH returned an incomplete annotation source check")
-            for (entry, location), observed in zip(chunk, observations):
-                if observed["status"] != "available":
-                    raise SshError(f"Cannot verify source for {entry.display_name}: {observed['error']}")
-                identities[entry.id] = _ssh_source_identity(location, observed)
+        identities.update(_observe_ssh_annotation_sources(remote, group, cancel_event, allow_unavailable))
     if staged:
-        _check_csv_preparation_cancelled(cancel_event)
-        alias = staged[0][1]
-        observations = {item.relative_path: item for item in stat_staged_files(
-            alias, [relative for _entry, _alias, relative in staged]
-        )}
-        for entry, alias, relative in staged:
-            observed = observations.get(relative)
-            if observed is None or observed.error is not None:
-                reason = observed.error if observed is not None else "no source version returned"
-                raise RuntimeError(f"Cannot verify source for {entry.display_name}: {reason}")
-            identities[entry.id] = _staged_source_identity(alias, relative, observed.source)
+        identities.update(_observe_staged_annotation_sources(staged, cancel_event, allow_unavailable))
     _check_csv_preparation_cancelled(cancel_event)
     return {entry_id: source_version_token(
         entries[entry_id].source_path if entries[entry_id].source_kind == "csv" else entry_id, identity
     ) for entry_id, identity in identities.items()}
+
+
+def _observe_ssh_annotation_sources(remote, group, cancel_event, allow_unavailable):
+    client, identities = SshClient(remote), {}
+    for offset in range(0, len(group), 256):
+        _check_csv_preparation_cancelled(cancel_event)
+        chunk = group[offset:offset + 256]
+        try:
+            observations = client.stat_many([location.path for _, location in chunk], cancel_event=cancel_event)
+            if len(observations) != len(chunk):
+                raise SshError("SSH returned an incomplete annotation source check")
+        except (OSError, ValueError, RuntimeError):
+            if not allow_unavailable:
+                raise
+            continue
+        for (entry, location), observed in zip(chunk, observations):
+            if observed["status"] == "available":
+                identities[entry.id] = _ssh_source_identity(location, observed)
+            elif not allow_unavailable:
+                raise SshError(f"Cannot verify source for {entry.display_name}: {observed['error']}")
+    return identities
+
+
+def _observe_staged_annotation_sources(staged, cancel_event, allow_unavailable):
+    _check_csv_preparation_cancelled(cancel_event)
+    try:
+        observations = {item.relative_path: item for item in stat_staged_files(
+            staged[0][1], [relative for _entry, _alias, relative in staged]
+        )}
+    except (OSError, ValueError, RuntimeError):
+        if allow_unavailable:
+            return {}
+        raise
+    identities = {}
+    for entry, alias, relative in staged:
+        observed = observations.get(relative)
+        if observed is not None and observed.error is None:
+            identities[entry.id] = _staged_source_identity(alias, relative, observed.source)
+        elif not allow_unavailable:
+            reason = observed.error if observed is not None else "no source version returned"
+            raise RuntimeError(f"Cannot verify source for {entry.display_name}: {reason}")
+    return identities
 
 
 def _materialize_entry(
@@ -3264,7 +3301,9 @@ def _prepare_csv_load(
         and runtime.csv_path
         and _path_identity(runtime.csv_path) == _path_identity(canonical_csv)
     )
-    persisted = _read_persisted_dataset_state(canonical_csv, "csv") if restore_saved else None
+    saved_state = (_read_persisted_dataset_state(canonical_csv, "csv")
+                   if restore_saved or not same_active_csv else None)
+    persisted = saved_state if restore_saved else None
     resume_saved_view = persisted is not None and config_override is not None
     saved_csv = dict(persisted.get("csv") or {}) if persisted else {}
     if persisted is not None:
@@ -3424,6 +3463,10 @@ def _prepare_csv_load(
     persisted_config = dict((persisted or {}).get("config") or {})
     if config_override is not None and not resume_saved_view:
         persisted_config = _validate_persisted_config(dict(config_override))
+    if not resume_saved_view and not same_active_csv and saved_state:
+        _restore_annotation_fields(persisted_config, saved_state["config"])
+    if not resume_saved_view and review_options:
+        _restore_annotation_fields(persisted_config, review_options)
     persisted_config["reference_track"] = review_config.get(
         "reference_track", persisted_config.get("reference_track", {}) if same_active_csv or persisted else {})
     persisted_config["view_colors"] = review_config.get(
@@ -3802,6 +3845,8 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
     config = dict(runtime.config)
     if saved and restore_saved:
         config.update(saved["config"])
+    elif saved and not (runtime.source_mode == "directory" and _path_identity(directory) == _path_identity(runtime.dataset_dir)):
+        _restore_annotation_fields(config, saved["config"])
     config.update(runtime.review_preferences)
     config["filter_presets"] = (saved or {}).get("config", {}).get("filter_presets", [])
     config["pattern"] = str(pattern or (saved or {}).get("config", {}).get("pattern") or STRUCTURE_PATTERN)
@@ -3889,6 +3934,7 @@ def _commit_prepared_directory_load(plan):
         STATE.annotated_entry_ids = {entry.id for entry in plan.entries if entry.id in plan.annotated_ids}
         STATE.annotated_indices = {index for index, entry in enumerate(plan.entries) if entry.id in plan.annotated_ids}
         _load_current_structure(trust_materialized=True)
+        _schedule_annotation_version_check(plan.dataset, plan.annotation_store)
         _discard_parked_objects(parked)
         parked = []
         scene_swap_started = False
@@ -4717,10 +4763,28 @@ def sa_filter(
     return result
 
 
+def _labeled_view_ids(entries, store, context, cancel_event):
+    if store is None:
+        return (), {}
+    saved = store.stored_entry_ids()
+    candidates = {entry.id: entry for entry in entries if entry.id in saved}
+    pending = store.unbound_entries(candidates)
+    tokens = (_observe_annotation_versions(candidates, context, pending, cancel_event=cancel_event,
+                                           allow_unavailable=True) if pending else {})
+    still_unbound = set(store.unbound_entries(tokens))
+    ids = []
+    for entry_id in candidates:
+        version = {"source_version": tokens[entry_id]} if entry_id in still_unbound else {}
+        values = store.annotations_for(entry_id, refresh=False, **version)
+        if any(name != REVIEW_STATUS_LABEL and value for name, value in values.items()):
+            ids.append(entry_id)
+    return tuple(ids), tokens
+
+
 def _prepare_view(entries, query, sort_column, descending, current_id,
                   current_index, materialized, context, *, sampling=None, cluster_scope=None, cancel_event=None,
                   dataset=None, steps=None, step_cmd="", mapping=None, step_materialized=None,
-                  hidden_rows=(), reference_track=None):
+                  hidden_rows=(), reference_track=None, annotation_store=None):
     """Filter immutable rows and prepare the selected structure off the GUI thread."""
     _check_csv_preparation_cancelled(cancel_event)
     columns = tuple(entries[0].metadata) if entries else ()
@@ -4731,6 +4795,9 @@ def _prepare_view(entries, query, sort_column, descending, current_id,
     filtered_count = len(active)
     sampling = dict(sampling or {})
     cluster_scope = dict(cluster_scope or {})
+    label_versions = {}
+    if cluster_scope.get("kind") == "labeled":
+        cluster_scope["ids"], label_versions = _labeled_view_ids(active, annotation_store, context, cancel_event)
     if cluster_scope:
         ids = cluster_scope["ids"]
         if sort_column:
@@ -4759,6 +4826,7 @@ def _prepare_view(entries, query, sort_column, descending, current_id,
             "step_assets": assets, "step_materialized": cached,
             "sampling": sampling, "cluster_scope": cluster_scope, "filtered_count": filtered_count,
             "reference_track": reference_track,
+            "label_versions": label_versions,
             "query": query, "sort_column": sort_column, "descending": bool(descending),
             "navigation_session": _new_navigation_session(active, _resume_entry_index(active, selected.id, 0)) if selected is not None else None}
 
@@ -4774,6 +4842,10 @@ def _commit_prepared_view(plan):
         STATE.sampling = plan["sampling"]
         STATE.cluster_scope = plan["cluster_scope"]
         STATE.filtered_count = plan["filtered_count"]
+        if STATE.row_annotation_store is not None and _bind_unobserved_annotations(
+            STATE.row_annotation_store, plan.get("label_versions", {}),
+        ):
+            STATE.annotation_generation += 1
         if plan.get("reference_track") is not None:
             STATE.reference_track = plan["reference_track"]
         selected = plan["selected"]
@@ -6368,6 +6440,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             ))
         if STATE.cluster_scope.get("kind") == "interactions":
             specs.append(("interactions", "Interaction matches", "info", self._clear_interaction_matches))
+        if STATE.cluster_scope.get("kind") == "labeled":
+            specs.append(("labeled", "Labeled rows", "info", lambda: self._review_labeled_rows(False)))
         quick_view = getattr(self, "_quick_view", "")
         if quick_view:
             specs.append((
@@ -6402,6 +6476,18 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _clear_interaction_matches(self):
         if STATE.cluster_scope.get("kind") == "interactions" and not self._csv_task_id:
+            self._apply_view(cluster_scope={})
+
+    def _review_labeled_rows(self, enabled):
+        if (not STATE.all_entries or STATE.row_annotation_store is None or self._csv_task_id
+                or self._pending_navigation is not None or self._table_mode == "preview"):
+            self.review.refresh()
+            return
+        if enabled:
+            self._apply_view(cluster_scope={"kind": "labeled", "title": "Labeled rows"})
+            if self._csv_task_kind == "view":
+                self.status_label.setText("Loading saved labels…")
+        elif STATE.cluster_scope.get("kind") == "labeled":
             self._apply_view(cluster_scope={})
 
     def _clear_filter_chip(self) -> None:
@@ -8368,6 +8454,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             "mapping": _step_mapping(), "step_materialized": dict(STATE.step_materialized),
             "sampling": dict(STATE.sampling if sampling is None else sampling),
             "cluster_scope": dict(cluster_scope),
+            "annotation_store": STATE.row_annotation_store,
             "hidden_rows": hidden_reference_rows(config),
             "reference_track": copy.deepcopy(reference_track),
         })
@@ -9821,7 +9908,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             if ranking else f"{title}: {len(STATE.entries):,} shown · {STATE.filtered_count:,} matched filters · "
             f"{len(STATE.all_entries):,} total")
         self.overview_button.setText("Statistics… •" if sampled else "Statistics…")
-        self.cluster_button.setText("Cluster •" if cluster and STATE.cluster_scope.get("kind") != "interactions"
+        self.cluster_button.setText("Cluster •" if cluster and not STATE.cluster_scope.get("kind")
                                     else "Cluster…")
         self._refresh_filter_button()
         self._sync_batch_selection_bar()

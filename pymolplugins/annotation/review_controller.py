@@ -184,14 +184,24 @@ class ReviewController:
         self.form = AnnotationForm(self.owner._annotation_fields(), self.panel)
         self.form.score_button.clicked.connect(self.panel.score_dialog.show)
         self.form.primaryChosen.connect(self._label_clicked)
+        self.form.fieldChosen.connect(self._field_clicked)
         self.form.saveRequested.connect(self.save)
         self.form.advanceRequested.connect(self._advance_clicked)
         self.form.options_button.setMenu(self.panel.annotation_options_menu)
+        self.install_labeled_review_action()
         self.form.changed.connect(self._draft_changed)
         self.panel.quick_values_layout.addWidget(self.form)
         self.panel._value_buttons = self.form.primary_buttons
         self.form_signature = None
         self.refresh()
+
+    def install_labeled_review_action(self):
+        if getattr(self, "labeled_action", None) is not None:
+            return
+        menu = self.panel.annotation_options_menu
+        self.labeled_action = menu.addAction("Review labeled rows")
+        self.labeled_action.setCheckable(True)
+        self.labeled_action.triggered.connect(self.panel._review_labeled_rows)
 
     def targets(self):
         return self.selection.ids
@@ -201,6 +211,7 @@ class ReviewController:
         self._refresh_actions()
 
     def _refresh_actions(self, targets=None):
+        self.install_labeled_review_action()
         if targets is None:
             targets = self.targets()
         is_current = targets == (self.owner.STATE.current_entry_id(),)
@@ -218,6 +229,9 @@ class ReviewController:
         self.panel.selection_label.setText(f"{len(targets):,} selected")
         self.panel.selection_label.setVisible(bool(targets) and not is_current)
         self.panel.comparison.update_selection(targets)
+        self.labeled_action.setChecked(self.owner.STATE.cluster_scope.get("kind") == "labeled")
+        self.labeled_action.setEnabled(bool(self.owner.STATE.all_entries and self.owner.STATE.row_annotation_store
+                                            and not self.panel._csv_task_id))
 
     def refresh(self):
         if self.form is None:
@@ -270,17 +284,23 @@ class ReviewController:
         self.form.set_value(field, value, dirty=True)
 
     def _label_clicked(self, value):
+        self._field_clicked(self.form.fields[0]["name"], value)
+
+    def _field_clicked(self, name, value):
+        if not self.form.isEnabled():
+            return
+        field = next(item for item in self.form.fields if item["name"] == name)
         modifiers = QtWidgets.QApplication.keyboardModifiers()
-        self.quick_label(value)
+        self.form.set_value(field, value, dirty=True)
         if modifiers & QtCore.Qt.ShiftModifier:
             return
         if value and modifiers & QtCore.Qt.ControlModifier:
             self._advance_clicked()
             return
-        if (value and self.form.fields[0]["type"] == "single"
+        if (value and field["type"] == "single"
                 and self.panel.save_on_label_click_cb.isChecked()
                 and len(self.targets()) == 1 and self.form.can_save()):
-            self.save(quick=True)
+            self.save(quick=True, stay=field is not self.form.fields[0])
 
     def _advance_clicked(self):
         if len(self.targets()) == 1:
@@ -293,7 +313,7 @@ class ReviewController:
             if self.form.fields[0]["type"] == "single" and len(self.targets()) == 1:
                 self.save(quick=True)
 
-    def save(self, quick=False, force_advance=False):
+    def save(self, quick=False, force_advance=False, stay=False):
         if self.panel._csv_task_id:
             self.panel.status_label.setText(
                 "Saving the current annotation; wait for it to finish before saving again."
@@ -327,7 +347,8 @@ class ReviewController:
             return
         self.pending = {"store": self.owner.STATE.row_annotation_store, "targets": targets,
                         "current": self.owner.STATE.current_entry_id(), "undo": False,
-                        "advance": on_displayed_candidate, "updates": updates,
+                         "advance": on_displayed_candidate and not stay, "updates": updates,
+                         "on_displayed_candidate": on_displayed_candidate,
                         "force_advance": bool(force_advance),
                         "fields": copy.deepcopy(self.form.fields)}
         store = self.pending["store"]
@@ -403,7 +424,7 @@ class ReviewController:
         action = "Undid" if pending["undo"] else "Saved"
         noun = "annotation" if count == 1 else "annotations"
         self.panel.status_label.set_transient(f"{action} {count} {noun}.")
-        if pending["advance"] and state.current_entry_id() == pending["current"]:
+        if pending.get("on_displayed_candidate", pending["advance"]) and state.current_entry_id() == pending["current"]:
             primary = pending["fields"][0]
             value = pending["updates"].get(primary["name"])
             if primary["type"] == "single" and value:
