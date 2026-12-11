@@ -98,9 +98,11 @@ class ScoreSummary:
 def prepare_score_summary(entries, selected_columns, config=None, *, excluded=()):
     """Build sorted score arrays once; subsequent candidate updates use bisect."""
     config = validate_score_config(config or {})
-    candidates = [name for name in selected_columns if name not in set(excluded)]
+    excluded = set(excluded)
+    candidates = [name for name in selected_columns if name not in excluded]
     if config["columns"] is not None:
-        candidates = [name for name in config["columns"] if name in candidates]
+        available = set(candidates)
+        candidates = [name for name in config["columns"] if name in available]
     else:
         priorities = ("iptm", "plddt", "ipsae", "ipae", "lis", "weighted_score", "score", "cms")
         candidates.sort(key=lambda name: next((i for i, token in enumerate(priorities) if token in name.casefold()), len(priorities)))
@@ -113,8 +115,6 @@ def prepare_score_summary(entries, selected_columns, config=None, *, excluded=()
                 values.append(parsed)
         if values:
             distributions[name] = tuple(sorted(values))
-            if len(distributions) == 6:
-                break
     columns = tuple(distributions)
     schema = tuple(entries[0].metadata) if entries else ()
     pass_columns = {}

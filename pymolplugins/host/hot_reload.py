@@ -20,7 +20,7 @@ _KEEP = {
     "core.remote_hooks": ("RemoteStaleResultError", "_plip_commit_handler"),
     "core.ui_actions": ("_ACTIONS",),
     "annotation.plugin": ("STATE", "_panel", "StructureAnnotatorPanel"),
-    "annotation.review_controller": ("ReviewController",),
+    "annotation.review_controller": ("ReviewController", "ScoreController"),
     "annotation.state": (
         "AnnotatorState",
         "_CsvFileFingerprint",

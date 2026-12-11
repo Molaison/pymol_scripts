@@ -135,6 +135,7 @@ def check_layout(panel, window, annotation, app, output):
             assert [button.text() for button in form.primary_buttons] == quick_values[:count]
             assert all(not button.icon().isNull() for button in form.primary_buttons)
             layout[f"choices_{count}"] = check_controls(form.primary_buttons)
+            assert all(button.width() <= button.sizeHint().width() for button in form.primary_buttons)
         for hint in ("Saved", "Not saved"):
             form.hint_label.setText(hint)
             app.processEvents()
@@ -162,17 +163,31 @@ def check_layout(panel, window, annotation, app, output):
 
     # Check the score roles against rendered Qt colors in the active palette.
     footer = panel.score_footer
-    footer.show_scores("candidate", [dict(column="score", value="1", absolute="Passed",
-        relative="Top 10%", absolute_tone="good", relative_tone="neutral", raw=1, direction="higher")], 3)
-    panel.score_dialog.show()
+    score_button = panel.review.form.score_button
+    assert score_button.isChecked() and footer.isVisible()
+    click(score_button)
+    assert not footer.isVisible()
+    click(score_button)
+    panel.review.scores.apply_config({"rules": {"AC.iptm": {"direction": "higher", "good": 0.0}}})
+    wait_for(app, lambda: panel.review.scores.future is None)
+    assert len(footer.cards) == 12
+    scrollbar = footer.scroll.verticalScrollBar()
+    assert scrollbar.maximum() > 0
+    last_value = footer.cards["score_10"][1][1]
+    scrollbar.setValue(scrollbar.maximum())
+    QTest.qWait(25)
+    assert scrollbar.value() > 0
+    assert last_value.visibleRegion().boundingRect().contains(last_value.rect()), (
+        last_value.rect().getRect(), last_value.visibleRegion().boundingRect().getRect()
+    )
+    scrollbar.setValue(0)
     app.processEvents()
-    badge, relative = footer.cards["score"][1][2:]
+    badge, relative = footer.cards["AC.iptm"][1][2:]
     image = badge.grab().toImage()
     background = image.pixelColor(5, image.height() // 2)
     dark = app.palette().color(QtGui.QPalette.Window).lightness() < 128
     assert (background.lightness() < 128) == dark
     assert (relative.palette().color(QtGui.QPalette.WindowText).lightness() >= 128) == dark
-    panel.score_dialog.close()
     return result
 
 
@@ -205,7 +220,7 @@ def run(output, dark):
         os.environ["PYMOLPLUGINS_ANNOTATOR_MAPPINGS"] = str(directory / "mappings.json")
         os.environ["PYMOLPLUGINS_STRUCTURE_CACHE_DIR"] = str(directory / "cache")
         isolate_workspace_settings(directory, window, mode="docked")
-        path = fixture(directory, 3, 8)
+        path = fixture(directory, 3, 15)
         annotation.STATE = annotation.AnnotatorState()
         panel = annotation.show_structure_annotator_panel()
         try:
@@ -214,8 +229,10 @@ def run(output, dark):
             wait_for(app, lambda: annotation.STATE.files and not panel._csv_task_id)
             assert panel.main_tabs.currentIndex() == 0
             assert cmd.count_atoms(annotation.STATE.current_object) == 3
-            panel._columns_selected(["AC.iptm", "score_0"])
+            metrics = ["AC.iptm", *(f"score_{index}" for index in range(11))]
+            panel._columns_selected(metrics)
             wait_for(app, lambda: panel.review.scores.future is None)
+            assert list(panel.score_footer.cards) == metrics
             geometry = check_layout(panel, window, annotation, app, output)
             check_review(panel, annotation, app, output)
             return {"status": "passed", "palette": "dark" if dark else "light",

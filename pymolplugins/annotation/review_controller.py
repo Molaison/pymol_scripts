@@ -96,16 +96,16 @@ class ScoreController:
         self.timer = QtCore.QTimer(panel)
         self.timer.setInterval(20)
         self.timer.timeout.connect(self._ready)
-        panel.score_footer.configureRequested.connect(self.configure)
 
     def refresh(self, selected_count=1):
         state = self.owner.STATE
         has_scores = (state.source_mode == "csv" and state.dataset is not None
                       and bool(state.display_columns)
                       and self.panel._table_mode != "preview")
-        self.panel.review.form.score_button.setVisible(has_scores)
+        button = self.panel.review.form.score_button
+        button.setVisible(has_scores)
+        self.panel.score_footer.setVisible(has_scores and button.isChecked())
         if not has_scores:
-            self.panel.score_dialog.close()
             return
         signature = (state.dataset_generation, tuple(state.display_columns), self.rules_revision)
         if signature != self.signature:
@@ -123,7 +123,6 @@ class ScoreController:
                 self.future = None
                 self.timer.stop()
         entry = state.current_entry()
-        self.panel.score_dialog.setWindowTitle(f"Scores · {entry.display_name}" if entry else "Candidate scores")
         cards = self.summary.cards(entry) if self.summary is not None and entry is not None else []
         self.panel.score_footer.show_scores(entry.display_name if entry else "No candidate", cards,
                                            state.filtered_count, selected_count, self.future is not None)
@@ -175,14 +174,19 @@ class ReviewController:
         self.scores = ScoreController(panel, owner)
 
     def rebuild_form(self):
+        scores_expanded = True
         if self.form is not None:
+            if self.form.score_button.isCheckable():
+                scores_expanded = self.form.score_button.isChecked()
             if self.form_targets and self.form.dirty:
                 self.drafts[frozenset(self.form_targets)] = self.form.updates()
             self.panel.quick_values_layout.removeWidget(self.form)
             self.form.hide()
             self.form.deleteLater()
+        footer = self.panel.score_footer
         self.form = AnnotationForm(self.owner._annotation_fields(), self.panel)
-        self.form.score_button.clicked.connect(self.panel.score_dialog.show)
+        self.form.score_button.setChecked(scores_expanded)
+        self.form.score_button.toggled.connect(footer.setVisible)
         self.form.primaryChosen.connect(self._label_clicked)
         self.form.fieldChosen.connect(self._field_clicked)
         self.form.saveRequested.connect(self.save)

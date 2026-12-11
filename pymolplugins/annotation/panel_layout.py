@@ -556,6 +556,9 @@ def _review_page(panel):
     panel.review_splitter.setChildrenCollapsible(False)
     panel.review_splitter.setSizes([350, 205])
     layout.addWidget(panel.review_splitter, 1)
+    panel.score_footer = ScoreFooter(page)
+    panel.score_footer.hide()
+    layout.addWidget(panel.score_footer)
     return page
 
 
@@ -642,14 +645,6 @@ def _candidate_card(panel):
     navigation.setSpacing(4)
     _navigation(panel, navigation)
     current_layout.addLayout(navigation)
-    panel.score_dialog = QtWidgets.QDialog(panel)
-    panel.score_dialog.setWindowTitle("Candidate scores")
-    panel.score_dialog.resize(600, 300)
-    score_layout = QtWidgets.QVBoxLayout(panel.score_dialog)
-    panel.score_footer = ScoreFooter(panel.score_dialog)
-    score_layout.addWidget(panel.score_footer)
-    score_layout.addStretch()
-    score_layout.addWidget(_button("Close", panel.score_dialog.close), 0, QtCore.Qt.AlignRight)
     panel.quick_values_layout = QtWidgets.QVBoxLayout()
     current_layout.addLayout(panel.quick_values_layout, 1)
     panel.value_combo = QtWidgets.QComboBox()

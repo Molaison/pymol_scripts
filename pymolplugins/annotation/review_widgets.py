@@ -102,12 +102,14 @@ class ChoiceButtons(QtWidgets.QWidget):
         row = QtWidgets.QGridLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
+        row.setColumnStretch(columns, 1)
         for index, choice in enumerate(choices):
             button = QtWidgets.QPushButton(choice)
             button.setProperty("role", "choice")
             button.setAutoDefault(False)
             button.setCheckable(True)
-            if longest > 24:
+            wide_choice = len(choice) > 24
+            if wide_choice:
                 button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
             tip = f"{choice} · {_SAVE_CLICK}: save and next."
             if shortcuts:
@@ -116,12 +118,13 @@ class ChoiceButtons(QtWidgets.QWidget):
                 button.setIconSize(QtCore.QSize(16, 16))
             button.setToolTip(tip)
             button.clicked.connect(lambda checked, value=choice: self.chosen.emit(value, checked))
-            row.addWidget(button, index // columns, index % columns)
+            span = columns + 1 if wide_choice else 1
+            row.addWidget(button, index // columns, index % columns, 1, span, QtCore.Qt.AlignLeft)
             self.buttons.append(button)
         self.previous = ElidedLabel()
         self.previous.setProperty("role", "muted")
         self.previous.hide()
-        row.addWidget(self.previous, row.rowCount(), 0, 1, columns)
+        row.addWidget(self.previous, row.rowCount(), 0, 1, columns + 1)
 
     def set_choices(self, selected):
         visible = {button.text() for button in self.buttons}
@@ -216,10 +219,12 @@ class AnnotationForm(QtWidgets.QWidget):
         self.hint_label.setProperty("role", "muted")
         self.hint_label.ensurePolished()
         self.hint_label.setMinimumWidth(self.hint_label.fontMetrics().horizontalAdvance("Not saved"))
-        self.score_button = QtWidgets.QPushButton("Scores…")
+        self.score_button = QtWidgets.QPushButton("Scores")
         self.score_button.setAutoDefault(False)
+        self.score_button.setCheckable(True)
+        self.score_button.setChecked(True)
         self.score_button.setProperty("role", "compact")
-        self.score_button.setToolTip("Inspect candidate score metrics and relative ranks")
+        self.score_button.setToolTip("Show or hide candidate scores")
         row.addWidget(self.optional_toggle)
         row.addWidget(self.score_button)
         row.addWidget(self.hint_label, 1)
@@ -426,7 +431,7 @@ class ScoreGuidanceDialog(QtWidgets.QDialog):
         self.resize(920, 420)
         config = validate_score_config(config or {})
         layout = QtWidgets.QVBoxLayout(self)
-        self.automatic = QtWidgets.QCheckBox("Automatically show up to six selected numeric columns")
+        self.automatic = QtWidgets.QCheckBox("Show all selected numeric columns automatically")
         self.automatic.setChecked(config["columns"] is None)
         layout.addWidget(self.automatic)
         self.table = QtWidgets.QTableWidget(len(columns), 6)
@@ -481,55 +486,45 @@ class ScoreGuidanceDialog(QtWidgets.QDialog):
 
 
 class ScoreFooter(QtWidgets.QWidget):
-    configureRequested = QtCore.Signal()
-
-    def __init__(self, parent=None, column_picker=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        header = QtWidgets.QHBoxLayout()
-        self.title = QtWidgets.QLabel("Candidate scores")
-        self.title.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(10, 0, 10, 2)
+        self.title = QtWidgets.QLabel("Candidate scores", self)
         self.title.setTextFormat(qt_enum("TextFormat", "PlainText"))
-        self.title.setParent(self)
         self.title.hide()
-        self.column_picker = column_picker
-        if column_picker is not None:
-            column_picker.setProperty("role", "quiet")
-            header.addWidget(column_picker)
+
+        self.scroll = QtWidgets.QScrollArea()
+        self.scroll.setAccessibleName("Candidate scores")
+        self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Maximum)
+        body = QtWidgets.QWidget()
+        scores = QtWidgets.QVBoxLayout(body)
+        scores.setContentsMargins(0, 0, 0, 0)
+        self.hint = QtWidgets.QLabel()
+        self.hint.setProperty("role", "muted")
+        self.hint.setWordWrap(True)
+        scores.addWidget(self.hint)
+        self.grid = QtWidgets.QGridLayout()
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setVerticalSpacing(3)
+        scores.addLayout(self.grid)
+        scores.addStretch()
+        self.scroll.setWidget(body)
+        body.installEventFilter(self)
+        layout.addWidget(self.scroll, 1)
+
         self.help_button = QtWidgets.QToolButton()
         self.help_button.setText("About scores")
         self.help_button.setProperty("role", "compact")
         self.help_button.setAccessibleName("About scores")
         self.help_button.setToolTip("About scores")
         self.help_button.clicked.connect(self._show_help)
-        self.hint = QtWidgets.QLabel()
-        self.hint.setProperty("role", "muted")
-        self.hint.setWordWrap(True)
-        layout.addWidget(self.hint)
-        self.grid = QtWidgets.QGridLayout()
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(self.grid)
+        layout.addWidget(self.help_button, 0, QtCore.Qt.AlignTop)
         self.cards = {}
         self._grid_columns = 2
-        self.more_scores = QtWidgets.QPushButton()
-        self.more_scores.setCheckable(True)
-        self.more_scores.setAutoDefault(False)
-        self.more_scores.setProperty("role", "compact")
-        self.more_scores.toggled.connect(self._show_score_cards)
-        header.addWidget(self.more_scores)
-        header.addStretch()
-        header.addWidget(self.help_button)
-        layout.addLayout(header)
-        self.more_scores.hide()
-
-    def _show_score_cards(self, *_):
-        expanded = self.more_scores.isChecked()
-        for index, (frame, _) in enumerate(self.cards.values()):
-            frame.setVisible(expanded or index < 2)
-        extra = max(0, len(self.cards) - 2)
-        self.more_scores.setVisible(bool(extra))
-        self.more_scores.setText("Show fewer scores" if expanded else f"Show {extra} more scores")
 
     def _show_help(self):
         from pymolplugins.ui.interactions import show_non_modal_info
@@ -540,6 +535,12 @@ class ScoreFooter(QtWidgets.QWidget):
             "Relative rank compares the current filtered set, not just a sample; it is not pass/fail.\n\n"
             "Target and CSV pass/fail badges use configured rules or table values.",
         )
+
+    def eventFilter(self, watched, event):
+        if watched is self.scroll.widget() and event.type() == QtCore.QEvent.LayoutRequest:
+            height = watched.sizeHint().height()
+            self.scroll.setFixedHeight(min(height, 110))
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -555,32 +556,37 @@ class ScoreFooter(QtWidgets.QWidget):
         names = tuple(card["column"] for card in cards)
         if names != tuple(self.cards):
             while self.grid.count():
-                self.grid.takeAt(0).widget().deleteLater()
+                frame = self.grid.takeAt(0).widget()
+                frame.hide()
+                frame.deleteLater()
             self.cards = {}
             for index, name in enumerate(names):
                 frame = QtWidgets.QFrame()
                 box = QtWidgets.QVBoxLayout(frame)
-                box.setContentsMargins(2, 3, 12, 3)
+                box.setContentsMargins(2, 2, 6, 2)
+                box.setSpacing(1)
                 labels = [ElidedLabel() for _ in range(4)]
                 labels[0].setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
                 labels[0].setProperty("role", "muted")
+                labels[1].setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
                 labels[1].setProperty("role", "scoreValue")
                 labels[2].setProperty("role", "scoreBadge")
                 labels[3].setProperty("role", "scoreRelative")
                 for label in labels:
                     label.setTextFormat(qt_enum("TextFormat", "PlainText"))
-                    box.addWidget(label)
+                heading = QtWidgets.QHBoxLayout()
+                heading.addWidget(labels[0], 1)
+                heading.addWidget(labels[1])
+                box.addLayout(heading)
+                box.addWidget(labels[2])
+                box.addWidget(labels[3])
                 self.grid.addWidget(frame, index // self._grid_columns, index % self._grid_columns)
                 self.cards[name] = (frame, labels)
-        if loading:
-            self.hint.setText("Updating scores…")
-        else:
-            self.hint.setText("")
+            self.scroll.verticalScrollBar().setValue(0)
+        self.hint.setText("Updating scores…" if loading else "")
         self.hint.setVisible(loading)
-        self._show_score_cards()
+        self.scroll.setVisible(bool(cards) or loading)
         self.help_button.setVisible(bool(cards))
-        if self.column_picker is not None:
-            self.column_picker.setText("Scores…" if cards else "+ Add scores")
         for card in cards:
             frame, labels = self.cards[card["column"]]
             for label, text in zip(labels, (card["column"], card["value"], card["absolute"], card["relative"].split(" · ")[0])):

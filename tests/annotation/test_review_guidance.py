@@ -46,6 +46,20 @@ class ReviewGuidanceTests(unittest.TestCase):
         self.assertEqual(full.cards(entries[2])[0]["absolute"], "CSV: pass")
         self.assertEqual(prepare_score_summary(entries, []).cards(entries[0]), [])
 
+    def test_summary_keeps_all_chosen_numeric_columns(self):
+        names = [f"metric_{i}" for i in range(12)]
+        metadata = {name: str(i) for i, name in enumerate(names)}
+        metadata.update(description="Docked model", id="12", hidden_score="0.5")
+        entry = SimpleNamespace(metadata=metadata)
+        displayed = [*names, "description", "id"]
+        automatic = prepare_score_summary([entry], displayed, excluded=("id",))
+        self.assertEqual(automatic.columns, tuple(names))
+        chosen = list(reversed(names[:-2]))
+        manual = prepare_score_summary(
+            [entry], displayed, {"columns": ["id", *chosen, "hidden_score", "description"]}, excluded=("id",)
+        )
+        self.assertEqual([card["column"] for card in manual.cards(entry)], chosen)
+
     def test_explicit_direction_and_thresholds_do_not_conflate_rank_with_pass(self):
         entries = [SimpleNamespace(metadata={"score": str(i), "score_pass": "True"}) for i in range(10)]
         summary = prepare_score_summary(entries, ["score"], {"rules": {"score": {"direction": "lower", "good": 1, "bad": 8}}})

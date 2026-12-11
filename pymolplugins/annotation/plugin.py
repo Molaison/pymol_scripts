@@ -2140,9 +2140,11 @@ def _ensure_candidate_loaded(
     return obj_name
 
 
-_review_objects = ReviewObjects()
-_row_reference_alignment = RowReferenceAlignment()
-_candidate_bundles = CandidateBundles()
+# These registries own scene objects and transforms across toolkit reloads.
+if "_review_objects" not in globals():
+    _review_objects = ReviewObjects()
+    _row_reference_alignment = RowReferenceAlignment()
+    _candidate_bundles = CandidateBundles()
 _scene_products = {}
 
 
@@ -2295,7 +2297,8 @@ def _kick_preload() -> None:
     global _preload_generation, _preload_queue
     if _batch_owns_scene():
         return
-    if STATE.source_mode == "groups" or _has_review_steps():
+    # Explicit steps can have candidate on-load commands that require a fresh load.
+    if STATE.source_mode == "groups" or STATE.steps:
         return
     if not STATE.preload_enabled:
         return
@@ -2305,6 +2308,9 @@ def _kick_preload() -> None:
         return
 
     desired = _desired_indices_ahead()
+    if STATE.reference_column:
+        # Step navigation resolves SSH candidates as part of its cancellable job.
+        desired = [idx for idx in desired if _entry_provider(STATE.entries[idx]) != "ssh"]
     pending = []
     generation = int(_materialization_generation)
     desired_entry_ids = {
@@ -2343,10 +2349,10 @@ def _process_preload_tick() -> None:
     global _preload_queue
     if _batch_owns_scene():
         return
-    if _has_review_steps():
+    if STATE.steps:
         _preload_queue = []
         return
-    if not _preload_queue:
+    if not _preload_queue or getattr(_panel, "_csv_task_kind", None) == "steps":
         return
     generation, entry_id, idx = _preload_queue[0]
     if (
@@ -5778,7 +5784,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._closed = True
         if getattr(self.comparison, "_interaction_dialog", None) is not None:
             self.comparison._interaction_dialog.close()
-        for dialog_attr in ("filter_dialog", "score_dialog", "_shortcut_dialog"):
+        for dialog_attr in ("filter_dialog", "_shortcut_dialog"):
             dlg = getattr(self, dialog_attr, None)
             if dlg is not None:
                 try:
@@ -6027,7 +6033,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.header_tools.setVisible(show_tools)
         if index != 0:
             self.review_view_dialog.close()
-            self.score_dialog.close()
+            from pymolplugins.ui.interactions import close_non_modal_info
+            close_non_modal_info(self.score_footer)
         self.settings_button.setVisible(index != 2)
         self.export_action.setEnabled(STATE.dataset is not None)
         self.handoff_action.setEnabled(STATE.dataset is not None)
@@ -7669,6 +7676,22 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 "target_entry": STATE.entries[index].id if 0 <= index < len(STATE.entries) else "",
                 "steps": json.dumps(_configured_steps(), sort_keys=True), "step_cmd": STATE.step_cmd}
 
+    def _use_preloaded_reference(self, entry, index):
+        current = STATE.current_entry()
+        column = STATE.reference_column
+        if (STATE.steps or not column or current is None or entry.source_base != current.source_base
+                or _entry_provider(entry) == "ssh"):
+            return False
+        if str(entry.metadata.get(column) or "").strip() != str(current.metadata.get(column) or "").strip():
+            return False
+        assets = STATE.step_assets.get(current.id)
+        if assets is None or entry.id not in STATE.materialized_paths:
+            return False
+        if not _object_exists(_object_name_for_index(STATE.files[index], index)):
+            return False
+        STATE.step_assets[entry.id] = assets
+        return True
+
     def _request_navigation_impl(self, index, *, refresh=False):
         global _preload_queue
         if _batch_owns_scene():
@@ -7703,6 +7726,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.comparison.close_pocket(keep_reference=True)
         self.error_label.hide()
         if step_arguments is not None:
+            if self._use_preloaded_reference(entry, index):
+                _navigate_annotation("goto", index, refresh=True)
+                self._refresh_status()
+                return
             self._start_csv_task("steps", _prepare_step_navigation, step_arguments,
                 worker_arguments={"dataset": STATE.dataset, "entry": entry, "index": index,
                     "steps": copy.deepcopy(_configured_steps()), "step_cmd": STATE.step_cmd,

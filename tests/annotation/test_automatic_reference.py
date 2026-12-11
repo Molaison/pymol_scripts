@@ -98,6 +98,23 @@ class OrderedReviewStepsTests(unittest.TestCase):
         self.assertEqual(self.module._preload_queue, [])
         self.assertFalse(any(event == "load" for event, args in self.events))
 
+    def test_automatic_reference_preloads_only_the_hidden_candidate(self):
+        self.load({"reference_column": "anchor_path"})
+        reference = self.module.STATE.step_context["reference"]
+        self.events.clear()
+        self.module.STATE.preload_enabled = True
+        self.module.STATE.preload_ahead = 1
+        self.module._materialize_index(1, allow_background=False)
+        with mock.patch.object(self.module, "_schedule_preload"), mock.patch.object(self.module, "_schedule_preload_tick"):
+            self.module._kick_preload()
+            self.assertTrue(self.module._preload_queue)
+            self.module._process_preload_tick()
+        candidate = self.module._object_name_for_index(self.module.STATE.files[1], 1)
+        self.assertEqual([args[1] for event, args in self.events if event == "load"], [candidate])
+        self.assertNotIn(candidate, self.fake.enabled)
+        self.assertIn(reference, self.fake.enabled)
+        self.assertEqual(self.module.STATE.step_context["reference"], reference)
+
     def test_changed_fixed_path_unloads_old_and_revisiting_loads_it_again(self):
         self.load()
         objects = self.module._review_objects

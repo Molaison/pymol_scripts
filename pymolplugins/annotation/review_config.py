@@ -91,11 +91,11 @@ def validate_score_config(raw):
     if not isinstance(raw, dict):
         raise ValueError("Score guidance must be an object")
     columns = raw.get("columns")
-    if columns is not None and (not isinstance(columns, list) or len(columns) > 6 or any(not isinstance(name, str) for name in columns)):
-        raise ValueError("Choose at most six summary metrics")
+    if columns is not None and (not isinstance(columns, list) or any(not isinstance(name, str) for name in columns)):
+        raise ValueError("Score columns must be a list of CSV column names")
     rules = raw.get("rules", {})
-    if not isinstance(rules, dict) or len(rules) > 1000:
-        raise ValueError("Score rules must be a bounded mapping")
+    if not isinstance(rules, dict):
+        raise ValueError("Score rules must map CSV column names to rules")
     clean = {}
     for name, rule in rules.items():
         if not isinstance(name, str) or not isinstance(rule, dict):
