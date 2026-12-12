@@ -14,8 +14,12 @@ from pymol.Qt import QtCore, QtWidgets
 
 from pymolplugins.ui.icons import set_tool_icon
 from pymolplugins.ui.interactions import show_non_modal_info
+from pymolplugins.ui.tokens import SPACING
+from pymolplugins.ui.ux_widgets import ActiveModeChipBar
 from .centroid_marker import CentroidMarker
-from .ui import CompactLabel, collapsible
+from .ui import CompactLabel, collapsible, section_label
+
+Signal = getattr(QtCore, "Signal", None) or QtCore.pyqtSignal
 
 
 _LABELS = {
@@ -177,6 +181,57 @@ class _FormEditor(QtWidgets.QWidget):
         return self._help_button
 
 
+_QUICK_CHIPS = (
+    ("sequence", "序列固定", "sequence", None),
+    ("coordinate", "坐标固定", "coordinate", None),
+    ("index", "取消索引", "index", None),
+    ("hotspot", "热点", "hotspot", None),
+    ("ss_helix", "螺旋 H", "secondary_structure", ("HELIX",)),
+    ("ss_sheet", "折叠 E", "secondary_structure", ("SHEET", "STRAND")),
+    ("ss_loop", "环 L", "secondary_structure", ("LOOP", "COIL")),
+    ("hbond", "氢键", "hbond", None),
+)
+
+
+class _QuickChipButton(QtWidgets.QPushButton):
+    """Compact 1-click quick condition chip supporting left-click apply & right-click clear."""
+
+    rightClicked = Signal()
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self.setAutoDefault(False)
+        self.setProperty("role", "compact")
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setContextMenuPolicy(QtCore.Qt.NoContextMenu)
+
+    def mousePressEvent(self, event):
+        if event.button() == QtCore.Qt.RightButton:
+            if self.isEnabled():
+                self.rightClicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+def _resolve_enum_choice(spec: dict, candidates):
+    """Match candidate enum names against ``spec['values']`` case-insensitively."""
+    values = spec.get("values") or {}
+    if not isinstance(values, dict) or not values:
+        return False, None
+    upper_map = {str(name).upper(): val for name, val in values.items()}
+    for candidate in candidates:
+        cand_upper = str(candidate).upper()
+        if cand_upper in upper_map:
+            return True, upper_map[cand_upper]
+    for candidate in candidates:
+        cand_upper = str(candidate).upper()
+        for name_upper, val in upper_map.items():
+            if cand_upper in name_upper:
+                return True, val
+    return False, None
+
+
 class ConditionEditor(_FormEditor):
     """Render one schema category/condition and return conditions/groups/centroids.
 
@@ -184,6 +239,9 @@ class ConditionEditor(_FormEditor):
     ``set_structure`` accepts ``StudioDocument.summary()`` unchanged, including
     ``annotations``, ``condition_counts`` and ``condition_editors``.
     """
+
+    quickApplyRequested = Signal(str, dict)
+    removeConditionRequested = Signal(str, object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -194,6 +252,38 @@ class ConditionEditor(_FormEditor):
         self._centroid_marker.position_changed.connect(self._show_centroid_position)
         self._centroid_marker.finished.connect(self._centroid_placement_finished)
         self._centroid_has_position = False
+
+        # Quick 1-click condition bar (2 rows x 4 columns)
+        self._quick_box = QtWidgets.QWidget(self)
+        quick_outer = QtWidgets.QVBoxLayout(self._quick_box)
+        quick_outer.setContentsMargins(0, 0, 0, 0)
+        quick_outer.setSpacing(SPACING["xs"])
+        quick_outer.addWidget(section_label("快捷条件（左键应用 · 右键/Shift 清除）"))
+        quick_grid = QtWidgets.QGridLayout()
+        quick_grid.setContentsMargins(0, 0, 0, 0)
+        quick_grid.setHorizontalSpacing(SPACING["xs"])
+        quick_grid.setVerticalSpacing(SPACING["xs"])
+        self.quick_chips: dict[str, _QuickChipButton] = {}
+        for idx, (chip_id, label, cond_key, enum_candidates) in enumerate(_QUICK_CHIPS):
+            btn = _QuickChipButton(label, self._quick_box)
+            btn.setEnabled(False)
+            btn.clicked.connect(
+                lambda _checked=False, cid=chip_id, k=cond_key, cands=enum_candidates: self._on_quick_chip_clicked(
+                    cid, k, cands
+                )
+            )
+            btn.rightClicked.connect(
+                lambda k=cond_key: self._emit_quick_apply(k, enabled=False, value=None)
+            )
+            quick_grid.addWidget(btn, idx // 4, idx % 4)
+            self.quick_chips[chip_id] = btn
+        quick_outer.addLayout(quick_grid)
+        self._layout.addWidget(self._quick_box)
+
+        # Active selection condition chips (removable)
+        self.selection_chip_bar = ActiveModeChipBar(self)
+        self._layout.addWidget(self.selection_chip_bar)
+
         selector = QtWidgets.QFormLayout()
         self.category_combo = QtWidgets.QComboBox()
         self.option_combo = QtWidgets.QComboBox()
@@ -203,7 +293,114 @@ class ConditionEditor(_FormEditor):
         self._layout.addLayout(selector)
         self.category_combo.currentIndexChanged.connect(self._category_changed)
         self.option_combo.currentIndexChanged.connect(self._render)
+        self._refresh_quick_chips()
         self._render()
+
+    def _resolve_quick_chip_value(self, cond_key: str, enum_candidates):
+        spec = self._conditions.get(cond_key)
+        if not spec or spec.get("visible") is False:
+            return False, None
+        kind = spec.get("kind")
+        if enum_candidates:
+            return _resolve_enum_choice(spec, enum_candidates)
+        if kind == "enum":
+            values = spec.get("values") or {}
+            if not values:
+                return False, None
+            default_val = spec.get("default")
+            for preferred in ("ANY", "BOTH", "DONOR", "ACCEPTOR"):
+                found, val = _resolve_enum_choice(spec, (preferred,))
+                if found and val != default_val:
+                    return True, val
+            for name, val in values.items():
+                if str(name).upper() not in ("NULL", "NONE") and val != default_val:
+                    return True, val
+            return True, next(iter(values.values()))
+        return True, None
+
+    def _refresh_quick_chips(self):
+        for chip_id, label, cond_key, enum_candidates in _QUICK_CHIPS:
+            btn = self.quick_chips[chip_id]
+            available, _ = self._resolve_quick_chip_value(cond_key, enum_candidates)
+            btn.setEnabled(available)
+            cond_label = _label(cond_key, self._conditions.get(cond_key, {}))
+            if available:
+                btn.setToolTip(
+                    f"左键点击：一键应用「{label}」（{cond_label}）\n"
+                    f"右键或 Shift+点击：一键清除「{cond_label}」"
+                )
+            else:
+                btn.setToolTip(f"当前服务端未启用条件「{cond_label}」")
+
+    def _emit_quick_apply(self, cond_key: str, *, enabled: bool, value):
+        payload = {
+            "condition": cond_key,
+            "enabled": bool(enabled),
+            "value": value if enabled else None,
+            "toggle_if_active": bool(enabled),
+        }
+        self.quickApplyRequested.emit(cond_key, payload)
+
+    def _on_quick_chip_clicked(self, _chip_id: str, cond_key: str, enum_candidates):
+        modifiers = QtWidgets.QApplication.keyboardModifiers()
+        if modifiers & QtCore.Qt.ShiftModifier:
+            self._emit_quick_apply(cond_key, enabled=False, value=None)
+            return
+        available, value = self._resolve_quick_chip_value(cond_key, enum_candidates)
+        if not available:
+            return
+        self._emit_quick_apply(cond_key, enabled=True, value=value)
+
+    def _format_selection_chip(self, entry) -> tuple[str, str, str, object]:
+        overlap_count = None
+        layer = entry
+        if isinstance(entry, tuple) and len(entry) == 2:
+            layer, overlap_count = entry
+        if isinstance(layer, dict):
+            key = str(layer.get("key") or layer.get("name") or "")
+            raw_label = str(layer.get("label") or _label(key, self._conditions.get(key, {})))
+            val_text = str(layer.get("value") or "")
+            indices = layer.get("indices") or ()
+            count = overlap_count if overlap_count is not None else layer.get("count", len(indices))
+        else:
+            key = str(getattr(layer, "key", "") or "")
+            raw_label = str(getattr(layer, "label", "") or _label(key, self._conditions.get(key, {})))
+            val_text = str(getattr(layer, "value", "") or "")
+            indices = getattr(layer, "indices", ()) or ()
+            count = overlap_count if overlap_count is not None else len(indices)
+
+        spec = self._conditions.get(key, {})
+        short_name = _label(key, spec) if key in self._conditions else raw_label
+        if key in ("secondary_structure", "na_ss_state") and val_text:
+            state_part = val_text.split(" · ", 1)[0].strip()
+            if state_part:
+                short_name = state_part
+        elif key in ("chain_centroid", "centroid") and raw_label:
+            short_name = raw_label
+        label_text = f"{short_name} ({count})" if count else short_name
+        tone = "caution" if key in ("hotspot", "index", "restraints") else "info"
+        return key, label_text, tone, layer
+
+    def set_selection_layers(self, matching_layers: list) -> None:
+        """Display active conditions on the current PyMOL selection as removable chips."""
+        specs = []
+        for idx, entry in enumerate(matching_layers or ()):
+            key, label_text, tone, layer = self._format_selection_chip(entry)
+            if not key or not label_text:
+                continue
+            editable = layer.get("editable", True) if isinstance(layer, dict) else getattr(layer, "editable", True)
+            if not editable or key == "segment":
+                continue
+            chip_key = f"{key}:{idx}"
+            specs.append(
+                (
+                    chip_key,
+                    label_text,
+                    tone,
+                    lambda k=key, lyr=layer: self.removeConditionRequested.emit(k, lyr),
+                )
+            )
+        self.selection_chip_bar.set_chips(specs)
 
     def configure(self, conditions: dict):
         previous = self._key()
@@ -238,14 +435,287 @@ class ConditionEditor(_FormEditor):
                 selected = self.category_combo.count() - 1
         self.category_combo.setCurrentIndex(selected)
         self.category_combo.blockSignals(False)
+        self._refresh_quick_chips()
         self._category_changed()
         index = self.option_combo.findData(previous)
         if index >= 0:
             self.option_combo.setCurrentIndex(index)
 
+    def _capture_form_state(self) -> dict:
+        key = self._key()
+        if not key or not self._fields:
+            return {}
+        state = {"key": key}
+        if "group_action" in self._fields:
+            state["group_action"] = self._fields["group_action"].currentData()
+        if "group_id" in self._fields:
+            state["group_id"] = self._fields["group_id"].currentData()
+        if "enabled" in self._fields:
+            state["enabled"] = self._fields["enabled"].currentData()
+        if "value" in self._fields:
+            widget = self._fields["value"]
+            if isinstance(widget, QtWidgets.QComboBox):
+                state["value_kind"] = "combo"
+                state["value"] = widget.currentData()
+            elif isinstance(widget, (QtWidgets.QSpinBox, QtWidgets.QDoubleSpinBox)):
+                state["value_kind"] = "number"
+                state["value"] = widget.value()
+            elif isinstance(widget, QtWidgets.QLineEdit):
+                state["value_kind"] = "text"
+                state["value"] = widget.text()
+        if "chain" in self._fields:
+            chain = self._fields["chain"].currentData()
+            state["chain"] = chain
+            entry = next((row for row in self._state("centroids", key) if row["chain"] == chain), {})
+            state["chain_server_pos"] = entry.get("target") or entry.get("current")
+        if "vector" in self._fields:
+            state["vector"] = [spin.value() for spin in self._fields["vector"]]
+            state["centroid_has_position"] = self._centroid_has_position
+        toggle = getattr(self, "overview_toggle", None)
+        if toggle is not None:
+            state["overview_expanded"] = toggle.isChecked()
+        return state
+
+    def _restore_form_state(self, state: dict) -> None:
+        if not state or state.get("key") != self._key():
+            return
+        if "group_action" in state and "group_action" in self._fields:
+            combo = self._fields["group_action"]
+            idx = combo.findData(state["group_action"])
+            if idx >= 0:
+                with QtCore.QSignalBlocker(combo):
+                    combo.setCurrentIndex(idx)
+        if "group_id" in state and "group_id" in self._fields:
+            combo = self._fields["group_id"]
+            idx = combo.findData(state["group_id"])
+            if idx >= 0:
+                with QtCore.QSignalBlocker(combo):
+                    combo.setCurrentIndex(idx)
+        if "enabled" in state and "enabled" in self._fields:
+            combo = self._fields["enabled"]
+            idx = combo.findData(state["enabled"])
+            if idx >= 0:
+                with QtCore.QSignalBlocker(combo):
+                    combo.setCurrentIndex(idx)
+        if "value" in state and "value" in self._fields:
+            widget = self._fields["value"]
+            vkind = state.get("value_kind")
+            if vkind == "combo" and isinstance(widget, QtWidgets.QComboBox):
+                idx = widget.findData(state["value"])
+                if idx >= 0:
+                    with QtCore.QSignalBlocker(widget):
+                        widget.setCurrentIndex(idx)
+            elif vkind == "number" and isinstance(widget, (QtWidgets.QSpinBox, QtWidgets.QDoubleSpinBox)):
+                with QtCore.QSignalBlocker(widget):
+                    widget.setValue(state["value"])
+            elif vkind == "text" and isinstance(widget, QtWidgets.QLineEdit):
+                with QtCore.QSignalBlocker(widget):
+                    widget.setText(state["value"])
+        if "chain" in state and "chain" in self._fields:
+            combo = self._fields["chain"]
+            idx = combo.findData(state["chain"])
+            if idx >= 0:
+                with QtCore.QSignalBlocker(combo):
+                    combo.setCurrentIndex(idx)
+                self._load_centroid()
+                entry = next(
+                    (row for row in self._state("centroids", self._key()) if row["chain"] == state["chain"]),
+                    {},
+                )
+                new_server_pos = entry.get("target") or entry.get("current")
+                if "vector" in state and new_server_pos == state.get("chain_server_pos"):
+                    self._centroid_has_position = bool(state.get("centroid_has_position", False))
+                    self._show_centroid_position(state["vector"])
+        elif "vector" in state and "vector" in self._fields:
+            self._show_centroid_position(state["vector"])
+        if state.get("overview_expanded") and getattr(self, "overview_toggle", None) is not None:
+            self.overview_toggle.setChecked(True)
+        self._update_fields()
+
     def set_structure(self, summary: dict):
+        captured = self._capture_form_state()
         self._summary = dict(summary or {})
         self._render()
+        self._restore_form_state(captured)
+
+    def focus_condition(self, key: str, raw_value=None, chain: str = "") -> bool:
+        """Programmatically jump to condition ``key`` and optionally pre-fill value or chain."""
+        if key not in self._conditions:
+            return False
+        target_cat_idx = -1
+        for idx in range(self.category_combo.count()):
+            category = self.category_combo.itemData(idx)
+            if key in self._categories.get(category, ()):
+                target_cat_idx = idx
+                break
+        if target_cat_idx < 0:
+            return False
+
+        with QtCore.QSignalBlocker(self.category_combo):
+            self.category_combo.setCurrentIndex(target_cat_idx)
+        category = self.category_combo.itemData(target_cat_idx)
+        members = self._categories.get(category, [])
+        with QtCore.QSignalBlocker(self.option_combo):
+            self.option_combo.clear()
+            for member in members:
+                spec = self._conditions[member]
+                self.option_combo.addItem(str(spec.get("option_label") or _label(member, spec)), member)
+            opt_idx = self.option_combo.findData(key)
+            if opt_idx >= 0:
+                self.option_combo.setCurrentIndex(opt_idx)
+        self.option_combo.setVisible(bool(members))
+        self._option_label.setVisible(bool(members))
+        self._render()
+
+        spec = self._conditions[key]
+        kind = spec.get("kind")
+
+        if chain and "chain" in self._fields:
+            chain_combo = self._fields["chain"]
+            c_idx = chain_combo.findData(chain)
+            if c_idx < 0:
+                c_idx = chain_combo.findText(str(chain))
+            if c_idx >= 0:
+                with QtCore.QSignalBlocker(chain_combo):
+                    chain_combo.setCurrentIndex(c_idx)
+                self._load_centroid()
+
+        if raw_value is not None:
+            if "enabled" in self._fields:
+                en_combo = self._fields["enabled"]
+                en_idx = en_combo.findData(True)
+                if en_idx >= 0:
+                    with QtCore.QSignalBlocker(en_combo):
+                        en_combo.setCurrentIndex(en_idx)
+            if kind == "enum" and "value" in self._fields:
+                combo = self._fields["value"]
+                v_idx = combo.findData(raw_value)
+                if v_idx < 0:
+                    found, resolved = _resolve_enum_choice(spec, (str(raw_value),))
+                    if found:
+                        v_idx = combo.findData(resolved)
+                if v_idx < 0:
+                    raw_str = str(raw_value).strip()
+                    for enum_name, enum_val in (spec.get("values") or {}).items():
+                        if _ENUM_LABELS.get(enum_name) == raw_str:
+                            v_idx = combo.findData(enum_val)
+                            break
+                if v_idx < 0:
+                    v_idx = combo.findText(str(raw_value))
+                if v_idx >= 0:
+                    with QtCore.QSignalBlocker(combo):
+                        combo.setCurrentIndex(v_idx)
+            elif kind in ("scalar", "integer", "pair") and "value" in self._fields:
+                widget = self._fields["value"]
+                try:
+                    num = int(raw_value) if kind == "integer" else float(raw_value)
+                    if math.isfinite(num):
+                        with QtCore.QSignalBlocker(widget):
+                            widget.setValue(num)
+                except (TypeError, ValueError):
+                    pass
+            elif kind == "text" and "value" in self._fields:
+                with QtCore.QSignalBlocker(self._fields["value"]):
+                    self._fields["value"].setText(str(raw_value))
+            elif kind == "vector3" and "vector" in self._fields:
+                if isinstance(raw_value, (list, tuple)) and len(raw_value) == 3:
+                    try:
+                        coords = [float(v) for v in raw_value]
+                        if all(math.isfinite(v) for v in coords):
+                            self._centroid_has_position = True
+                            self._show_centroid_position(coords)
+                    except (TypeError, ValueError):
+                        pass
+
+        self._update_fields()
+        return True
+
+    def _resolve_restraint_pair(self, atom_indices: list[int], pair=None, restraint_id=None) -> list[int]:
+        if pair is not None:
+            if isinstance(pair, (list, tuple)) and len(pair) == 2 and all(
+                not isinstance(v, bool) and isinstance(v, int) and v >= 0 for v in pair
+            ):
+                return _indices(list(pair), exact=2)
+            raise ValueError("提供的距离约束原子对无效，需要 2 个不同的非负原子索引。")
+        if restraint_id is not None:
+            target_id = str(restraint_id)
+            for row in self._summary.get("condition_editors", {}).get("restraints", ()):
+                if not isinstance(row, dict):
+                    continue
+                if row.get("id") is not None and str(row["id"]) == target_id:
+                    row_indices = row.get("atom_indices")
+                    if not row_indices and row.get("atom1") is not None and row.get("atom2") is not None:
+                        row_indices = [row["atom1"], row["atom2"]]
+                    if row_indices:
+                        return _indices(list(row_indices), exact=2)
+            raise ValueError(f"未在当前结构中找到编号为「{target_id}」的距离约束。")
+        return _indices(atom_indices, exact=2)
+
+    def build_remove_action(
+        self,
+        key: str,
+        atom_indices: list[int],
+        scope: str,
+        revision: int,
+        chain: str = "",
+        pair=None,
+        restraint_id=None,
+    ) -> tuple[str, dict]:
+        """Construct the server edit route & payload to clear ``key`` on selection/chain."""
+        if not key or not isinstance(key, str):
+            raise ValueError("缺少有效的条件标识，无法删除。")
+        if key == "segment":
+            raise ValueError("可变片段属于结构编辑，不能通过删除条件移除；请在「结构操作」中折叠或删除原子。")
+
+        spec = self._conditions.get(key, {})
+        kind = spec.get("kind")
+
+        if key == "restraints":
+            atoms = self._resolve_restraint_pair(atom_indices, pair=pair, restraint_id=restraint_id)
+            return "distance-restraints", {"atom1": atoms[0], "atom2": atoms[1], "action": "remove"}
+
+        if spec.get("group_editor") or key in ("index_group", "coordinate_group"):
+            payload = _scoped(atom_indices, scope, revision)
+            payload.update(condition=key, action="remove")
+            return "groups", payload
+
+        if (kind == "vector3" and spec.get("level") == "chain") or key in ("chain_centroid", "centroid"):
+            target_chain = str(chain or "").strip()
+            if not target_chain:
+                rows = [r for r in self._state("centroids", key) if r.get("target") is not None]
+                if len(rows) == 1:
+                    target_chain = str(rows[0]["chain"])
+                else:
+                    raise ValueError("请指定要清除质心的目标链。")
+            return "centroids", {
+                "condition": key,
+                "chain": target_chain,
+                "value": None,
+                "expected_revision": _revision(revision),
+            }
+
+        if kind == "operation" or key in ("internal_coordinate", "internal_coords"):
+            if key not in ("internal_coordinate", "internal_coords"):
+                raise ValueError(f"条件「{_label(key, spec)}」属于专用结构操作，不能直接删除。")
+            payload = _scoped(atom_indices, scope, revision)
+            payload["enabled"] = False
+            return "internal-coords", payload
+
+        if key not in self._conditions:
+            raise ValueError(f"不支持直接删除条件「{key}」（服务端未定义此可编辑条件）。")
+        if spec.get("editable") is False:
+            raise ValueError(f"条件「{_label(key, spec)}」为只读条件，不能删除。")
+        if kind not in ("mask", "enum", "scalar", "integer", "text", "vector3", "pair"):
+            raise ValueError(f"条件「{_label(key, spec)}」的类型（{kind}）不支持直接删除。")
+
+        if kind == "pair":
+            atoms = _indices(list(pair), exact=2) if pair is not None else _indices(atom_indices, exact=2)
+            payload = _scoped(atoms, "atom", revision)
+        else:
+            payload = _scoped(atom_indices, scope, revision)
+
+        payload.update(condition=key, enabled=False, value=None)
+        return "conditions", payload
 
     def _key(self):
         return self.option_combo.currentData()

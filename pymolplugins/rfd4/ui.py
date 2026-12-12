@@ -4,7 +4,9 @@ from pymol.Qt import QtCore, QtGui, QtWidgets
 
 from pymolplugins.ui.icons import set_tool_icon
 from pymolplugins.ui.panel_style import ElidedLabel
-from pymolplugins.ui.tokens import HIT_TARGET, get_theme
+from pymolplugins.ui.tokens import HIT_TARGET, SPACING, get_theme
+
+Signal = getattr(QtCore, "Signal", None) or QtCore.pyqtSignal
 
 
 class CompactLabel(ElidedLabel):
@@ -88,3 +90,93 @@ def collapsible(title, widget, layout):
     layout.addWidget(toggle)
     layout.addWidget(widget)
     return toggle
+
+
+def chip_button(text, callback=None, checkable=False, tooltip="") -> QtWidgets.QPushButton:
+    """Create a compact token-styled pill or toggle button."""
+    widget = QtWidgets.QPushButton(str(text))
+    widget.setAutoDefault(False)
+    widget.setCheckable(bool(checkable))
+    widget.setProperty("role", "choice" if checkable else "compact")
+    widget.setCursor(QtCore.Qt.PointingHandCursor)
+    if tooltip:
+        widget.setToolTip(str(tooltip))
+    if callable(callback):
+        widget.clicked.connect(callback)
+    return widget
+
+
+def section_label(text) -> QtWidgets.QLabel:
+    """Create a muted bold micro-header label."""
+    label = QtWidgets.QLabel(str(text))
+    label.setProperty("role", "muted")
+    font = label.font()
+    font.setBold(True)
+    label.setFont(font)
+    return label
+
+
+class MultiSelectChipGroup(QtWidgets.QWidget):
+    """Responsive grid of checkable chip buttons for multi-select toggles."""
+
+    selectionChanged = Signal(list)
+
+    def __init__(self, parent=None, columns: int = 3):
+        super().__init__(parent)
+        self._columns = max(1, int(columns))
+        self._buttons: list[tuple[str, QtWidgets.QPushButton]] = []
+        self._grid = QtWidgets.QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(SPACING["xs"])
+        self._grid.setVerticalSpacing(SPACING["xs"])
+
+    def set_columns(self, columns: int) -> None:
+        self._columns = max(1, int(columns))
+        if not self._buttons:
+            return
+        for _, btn in self._buttons:
+            self._grid.removeWidget(btn)
+        for index, (_, btn) in enumerate(self._buttons):
+            self._grid.addWidget(btn, index // self._columns, index % self._columns)
+
+    def set_items(self, items) -> None:
+        """Populate chip buttons from ``(id, label, tooltip)`` tuples."""
+        previous = set(self.selected_ids())
+        for _, btn in self._buttons:
+            btn.hide()
+            self._grid.removeWidget(btn)
+            btn.deleteLater()
+        self._buttons = []
+
+        for index, entry in enumerate(items or ()):
+            if len(entry) >= 3:
+                item_id, label, tooltip = entry[0], entry[1], entry[2]
+            else:
+                item_id, label, tooltip = entry[0], entry[1], ""
+            key = str(item_id)
+            btn = chip_button(label, checkable=True, tooltip=tooltip)
+            btn.setParent(self)
+            btn.setProperty("chipId", key)
+            btn.setChecked(key in previous)
+            btn.toggled.connect(self._on_toggled)
+            self._grid.addWidget(btn, index // self._columns, index % self._columns)
+            self._buttons.append((key, btn))
+
+    def _on_toggled(self, _checked: bool = False) -> None:
+        self.selectionChanged.emit(self.selected_ids())
+
+    def selected_ids(self) -> list[str]:
+        return [item_id for item_id, btn in self._buttons if btn.isChecked()]
+
+    def set_selected_ids(self, ids) -> None:
+        wanted = {str(item_id) for item_id in (ids or ())}
+        for item_id, btn in self._buttons:
+            with QtCore.QSignalBlocker(btn):
+                btn.setChecked(item_id in wanted)
+
+    def button_for(self, item_id: str):
+        key = str(item_id)
+        for current_id, btn in self._buttons:
+            if current_id == key:
+                return btn
+        return None

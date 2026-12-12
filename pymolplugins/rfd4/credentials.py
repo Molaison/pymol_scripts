@@ -1,77 +1,111 @@
-"""Endpoint-bound credentials: Windows DPAPI or private POSIX user files."""
-import ctypes
+"""In-memory endpoint token cache with legacy disk credential cleanup (zero token disk persistence)."""
+
+from __future__ import annotations
+
 import hashlib
-import json
-import os
 from pathlib import Path
-import stat
-import tempfile
+import threading
+from typing import Iterable, Optional
+
+_LOCK = threading.Lock()
+_MEMORY_TOKENS: dict[str, str] = {}
 
 
-def credential_path(url):
-    key = hashlib.sha256(url.strip().rstrip("/").encode("utf-8")).hexdigest()
-    return Path.home() / ".pymol" / "rfd4_credentials" / (key + ".bin")
+def _norm_url(url: str) -> str:
+    return str(url or "").strip().rstrip("/")
 
 
-def _dpapi(data, decrypt=False):
-    from ctypes import wintypes
+def credentials_dir() -> Path:
+    """Return the legacy on-disk credentials directory."""
+    return Path.home() / ".pymol" / "rfd4_credentials"
 
-    class Blob(ctypes.Structure):
-        _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_char))]
 
-    buffer = ctypes.create_string_buffer(data)
-    source = Blob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
-    result = Blob()
-    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    function = crypt32.CryptUnprotectData if decrypt else crypt32.CryptProtectData
-    function.argtypes = [ctypes.POINTER(Blob), ctypes.c_void_p, ctypes.POINTER(Blob),
-                         ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(Blob)]
-    function.restype = wintypes.BOOL
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-    if not function(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(result)):
-        raise OSError("无法访问 Windows 用户凭据，请重新登录。")
+def credential_path(url: str) -> Path:
+    """Return the legacy credential file path used by earlier plugin versions."""
+    key = hashlib.sha256(_norm_url(url).encode("utf-8")).hexdigest()
+    return credentials_dir() / (key + ".bin")
+
+
+def clear_legacy_token_file(url: str) -> Optional[str]:
+    """Remove any legacy credential file on disk for ``url``.
+
+    Returns:
+        ``None`` if removed or absent, or an error string if deletion failed.
+    """
+    norm = _norm_url(url)
+    if not norm:
+        return None
+    path = credential_path(norm)
     try:
-        return ctypes.string_at(result.data, result.size)
-    finally:
-        kernel32.LocalFree(result.data)
-
-
-def load_token(url):
-    path = credential_path(url)
-    if not path.exists():
-        return ""
-    if os.name != "nt":
-        info = path.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077):
-            raise OSError("凭据文件权限不正确；请设为仅当前用户可读写。")
-    data = path.read_bytes()
-    if os.name == "nt":
-        data = _dpapi(data, decrypt=True)
-    value = json.loads(data.decode("utf-8"))
-    if value.get("url") != url.strip().rstrip("/"):
-        raise ValueError("凭据与服务地址不匹配，请重新登录。")
-    return value["token"]
-
-
-def save_token(url, token):
-    path = credential_path(url)
-    if not token:
         path.unlink(missing_ok=True)
-        return
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if os.name != "nt":
-        path.parent.chmod(0o700)
-    data = json.dumps({"url": url.strip().rstrip("/"), "token": token.strip()}).encode("utf-8")
-    if os.name == "nt":
-        data = _dpapi(data)
-    descriptor, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=".credential-")
+    except OSError as exc:
+        return f"{path}: {exc}"
+    return None
+
+
+def purge_all_legacy_token_files(extra_urls: Iterable[str] = ()) -> list[str]:
+    """Delete all legacy ``*.bin`` credential files plus any paths for ``extra_urls``.
+
+    Returns:
+        List of error strings for any files that could not be removed (empty when clean).
+    """
+    errors: list[str] = []
+    targets: list[Path] = []
+    seen: set[Path] = set()
+
+    cred_dir = credentials_dir()
     try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        if cred_dir.is_dir():
+            for path in sorted(cred_dir.glob("*.bin")):
+                if path not in seen:
+                    seen.add(path)
+                    targets.append(path)
+    except OSError as exc:
+        errors.append(f"{cred_dir}: {exc}")
+
+    for raw_url in extra_urls or ():
+        norm = _norm_url(raw_url)
+        if not norm:
+            continue
+        path = credential_path(norm)
+        if path not in seen:
+            seen.add(path)
+            targets.append(path)
+
+    for path in targets:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+
+    return errors
+
+
+def load_token(url: str) -> str:
+    """Return the in-memory session token for ``url`` (never reads or persists disk tokens)."""
+    norm = _norm_url(url)
+    if not norm:
+        return ""
+    with _LOCK:
+        return _MEMORY_TOKENS.get(norm, "")
+
+
+def save_token(url: str, token: str) -> None:
+    """Store ``token`` strictly in memory and delete any legacy on-disk credential file."""
+    norm = _norm_url(url)
+    if not norm:
+        return
+    # Always purge legacy on-disk credential files — tokens MUST NOT be persisted to disk.
+    clear_legacy_token_file(norm)
+    clean = str(token or "").strip()
+    with _LOCK:
+        if clean:
+            _MEMORY_TOKENS[norm] = clean
+        else:
+            _MEMORY_TOKENS.pop(norm, None)
+
+
+def clear_all_memory_tokens() -> None:
+    """Clear all in-memory tokens (used on shutdown/disconnect)."""
+    with _LOCK:
+        _MEMORY_TOKENS.clear()

@@ -98,13 +98,31 @@ class ViewTools(QtWidgets.QDialog):
         self.apply_button.setVisible(bool(actions[mode]))
         self.undo_button.setVisible(mode == 2)
 
+    def _active_display_key(self):
+        getter = getattr(self.panel, "active_display_key", None)
+        if callable(getter):
+            key = getter()
+            if key:
+                return key
+        return getattr(self.panel, "current", None)
+
+    def _resolve_display_object(self, display_key):
+        if not display_key:
+            raise ValueError("请先打开一个结构。")
+        bridge = self.panel.bridge
+        if bridge.is_local_only(display_key):
+            obj = bridge.objects.get(display_key)
+            if not obj or obj not in cmd.get_names("objects"):
+                raise ValueError("当前 PyMOL 预览对象已删除，请重新选择候选设计。")
+            return obj
+        return bridge.assert_current(display_key, allow_rigid_move=True)
+
     def _open_appearance(self, tab):
         from pymolplugins.core.ui_actions import invoke_ui_action
 
         try:
-            if not self.panel.current or self.panel._busy:
-                raise ValueError("请先打开一个结构，并等待当前操作结束。")
-            source = self.panel.bridge.assert_current(self.panel.current)
+            display_key = self._active_display_key()
+            source = self._resolve_display_object(display_key)
             invoke_ui_action("show_presets", tab=tab, source=source)
         except Exception as error:
             self.status.setText(str(error))
@@ -127,42 +145,71 @@ class ViewTools(QtWidgets.QDialog):
 
     def apply(self):
         try:
-            sid = self.panel.current
-            if not sid or self.panel._busy:
-                raise ValueError("请先打开输入，并等待当前操作结束。")
-            obj = self.panel.bridge.assert_current(sid)
+            display_key = self._active_display_key()
+            if not display_key:
+                raise ValueError("请先打开输入或选择预览结构。")
             mode = self.tool.currentIndex()
-            if mode == 0:
-                (cmd.show if self.visible.isChecked() else cmd.hide)(self.representation.currentText(), "model " + obj)
-            elif mode == 1:
-                return
-            elif mode == 2:
-                a, b = self.partner1.text().strip(), self.partner2.text().strip()
-                if not a or not b or not cmd.count_atoms("(%s) and model %s" % (a, obj)) or not cmd.count_atoms("(%s) and model %s" % (b, obj)):
-                    raise ValueError("接触分析两侧均须在当前对象中选中原子。")
-                group, result = integrations.contacts(self.contacts.currentText(), obj, a, b)
-                self._check(result)
-                self.contact_groups.append(group)
-            elif mode == 3:
-                if not self.sequence.text().strip():
-                    raise ValueError("请输入查询序列。")
-                name, result = integrations.select_sequence(obj, self.sequence.text().strip())
-                self._check(result)
-                if not cmd.count_atoms(name):
-                    raise ValueError("未找到匹配序列。")
-                self.panel.selection.setText(name)
-                self.panel.inspect_selection()
+            if mode in (0, 1, 2, 3):
+                obj = self._resolve_display_object(display_key)
+                if mode == 0:
+                    (cmd.show if self.visible.isChecked() else cmd.hide)(
+                        self.representation.currentText(), "model " + obj
+                    )
+                elif mode == 1:
+                    return
+                elif mode == 2:
+                    a, b = self.partner1.text().strip(), self.partner2.text().strip()
+                    if (
+                        not a
+                        or not b
+                        or not cmd.count_atoms("(%s) and model %s" % (a, obj))
+                        or not cmd.count_atoms("(%s) and model %s" % (b, obj))
+                    ):
+                        raise ValueError("接触分析两侧均须在当前对象中选中原子。")
+                    group, result = integrations.contacts(self.contacts.currentText(), obj, a, b)
+                    self._check(result)
+                    self.contact_groups.append(group)
+                elif mode == 3:
+                    if not self.sequence.text().strip():
+                        raise ValueError("请输入查询序列。")
+                    name, result = integrations.select_sequence(obj, self.sequence.text().strip())
+                    self._check(result)
+                    if not cmd.count_atoms(name):
+                        raise ValueError("未找到匹配序列。")
+                    self.panel.selection.setText(name)
+                    self.panel.inspect_selection()
             else:
-                payload = {"inter_chain_only": self.interchain.isChecked(),
-                           "hbond_model": self.hbond_model.currentText()}
+                if self.panel.bridge.is_local_only(display_key):
+                    raise ValueError(
+                        "当前显示为本地只读候选结构，请先点击「下一轮」转为可编辑会话，"
+                        "或切换到服务端会话后再进行服务端相互作用分析。"
+                    )
+                self.panel.bridge.assert_current(display_key, allow_rigid_move=True)
+                api_resolver = getattr(self.panel, "_api_for_session", None)
+                if callable(api_resolver):
+                    api = api_resolver(display_key)
+                else:
+                    api = getattr(self.panel, "api", None)
+                if api is None or getattr(api, "closed", False):
+                    raise ValueError("当前会话所属服务端节点未连接或已离线，请先重新连接。")
+                payload = {
+                    "inter_chain_only": self.interchain.isChecked(),
+                    "hbond_model": self.hbond_model.currentText(),
+                }
 
                 def done(result):
                     self.panel._set_report(json.dumps(result, ensure_ascii=False, indent=2))
                     self.panel.report_toggle.setText("分析详情")
                     self.status.setText("分析完成 · 结果详情")
+
                 self.panel.request(
-                    lambda: self.panel.api.request("POST", "/api/sessions/%s/interactions/analyze" % sid, payload),
-                    done, "正在分析结构相互作用…")
+                    lambda captured_api=api, sid=display_key, body=payload: captured_api.request(
+                        "POST", "/api/sessions/%s/interactions/analyze" % sid, body
+                    ),
+                    done,
+                    "正在分析结构相互作用…",
+                    domain="tools",
+                )
                 return
             self.status.setText(self.apply_button.text() + " · 完成")
         except Exception as error:
