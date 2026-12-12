@@ -1088,13 +1088,14 @@ class ApiClient:
         return self.request("POST", "/api/pymol/sessions/%s/edit" % session_id,
                             {"revision": revision, "operation": operation, "payload": payload})
 
-    def edit_batch(self, session_id, revision, operations):
+    def edit_batch(self, session_id, revision, operations, *, require_atomic=False):
         """Apply multiple edits in one round-trip if supported, else fall back sequentially.
 
         Args:
             session_id: Target Studio session ID.
             revision: Starting session revision.
             operations: Sequence of (operation, payload) tuples.
+            require_atomic: Refuse a sequential fallback for destructive replacements.
 
         Returns:
             Dict containing at least ``session_id`` and updated ``revision``.
@@ -1127,6 +1128,8 @@ class ApiClient:
                 else:
                     raise
 
+        if require_atomic:
+            raise ApiError("此节点需要支持批量编辑，才能安全地替换片段。")
         current_sid = session_id
         current_rev = revision
         results: list[dict[str, Any]] = []

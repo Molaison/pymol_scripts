@@ -9,8 +9,8 @@ from typing import Callable, Optional, Union
 
 from pymol.Qt import QtCore, QtWidgets
 
-from pymolplugins.ui.interactions import set_inline_validity
-from pymolplugins.ui.panel_style import apply_style, thin_scrollbars
+from pymolplugins.ui.interactions import confirm_destructive, install_wheel_guard, set_inline_validity
+from pymolplugins.ui.panel_style import ErrorBanner, apply_style, thin_scrollbars
 from pymolplugins.ui.tokens import SPACING
 
 from .client import ApiClient, EndpointPool
@@ -110,25 +110,30 @@ class ConnectionPoolDialog(QtWidgets.QDialog):
         thin_scrollbars(self.nodes_table)
         root.addWidget(self.nodes_table, 1)
 
-        add_row = QtWidgets.QHBoxLayout()
+        add_row1 = QtWidgets.QHBoxLayout()
+        add_row1.setSpacing(SPACING["xs"])
         self.extra_label = QtWidgets.QLineEdit()
         self.extra_label.setPlaceholderText("节点名称（如 GPU-B）")
-        self.extra_label.setMaximumWidth(130)
+        self.extra_label.setMaximumWidth(150)
         self.extra_url = QtWidgets.QLineEdit()
-        self.extra_url.setPlaceholderText("https://... 或 http://127.0.0.1:17863")
-        self.extra_token = QtWidgets.QLineEdit()
-        self.extra_token.setPlaceholderText("令牌（留空复用内存令牌）")
-        self.extra_token.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.extra_token.setMaximumWidth(150)
-        add_row.addWidget(self.extra_label)
-        add_row.addWidget(self.extra_url, 1)
-        add_row.addWidget(self.extra_token)
-        button("添加", self._add_node, add_row)
-        button("移除所选", self._remove_selected, add_row)
-        root.addLayout(add_row)
+        self.extra_url.setPlaceholderText("服务地址：https://... 或 http://127.0.0.1:17863")
+        add_row1.addWidget(self.extra_label)
+        add_row1.addWidget(self.extra_url, 1)
+        root.addLayout(add_row1)
 
-        self.error_label = CompactLabel("")
-        root.addWidget(self.error_label)
+        add_row2 = QtWidgets.QHBoxLayout()
+        add_row2.setSpacing(SPACING["xs"])
+        self.extra_token = QtWidgets.QLineEdit()
+        self.extra_token.setPlaceholderText("访问令牌（留空复用内存令牌）")
+        self.extra_token.setEchoMode(QtWidgets.QLineEdit.Password)
+        add_row2.addWidget(self.extra_token, 1)
+        button("添加节点", self._add_node, add_row2)
+        rm_btn = button("移除所选", self._remove_selected, add_row2)
+        rm_btn.setProperty("role", "danger")
+        root.addLayout(add_row2)
+
+        self.error_banner = ErrorBanner(self)
+        root.addWidget(self.error_banner)
 
         buttons = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
@@ -143,6 +148,7 @@ class ConnectionPoolDialog(QtWidgets.QDialog):
         self._extra_nodes: list[dict] = []
         self._load_existing_pool(primary_url)
         apply_style(self, "rfd4ConnectionPool")
+        install_wheel_guard(self)
 
     def _on_primary_url_edited(self):
         self._url_edited = True
@@ -201,11 +207,10 @@ class ConnectionPoolDialog(QtWidgets.QDialog):
             ApiClient(raw_url, "")
         except ValueError as err:
             set_inline_validity(self.extra_url, False, str(err))
-            self.error_label.setText(str(err))
-            self.error_label.set_error(True)
+            self.error_banner.show_message(str(err))
             return
         set_inline_validity(self.extra_url, True)
-        self.error_label.setText("")
+        self.error_banner.clear()
         token = self.extra_token.text().strip()
         if not token:
             try:
@@ -244,10 +249,10 @@ class ConnectionPoolDialog(QtWidgets.QDialog):
             ApiClient(raw_primary, "")
         except ValueError as err:
             set_inline_validity(self.url_edit, False, str(err))
-            self.error_label.setText(str(err))
-            self.error_label.set_error(True)
+            self.error_banner.show_message(str(err))
             return
         set_inline_validity(self.url_edit, True)
+        self.error_banner.clear()
         self.accept()
 
     def result_config(self) -> dict:
@@ -338,22 +343,37 @@ class RevisionHistoryDialog(QtWidgets.QDialog):
         preset_layout.addLayout(save_row)
 
         self.preset_list = QtWidgets.QListWidget()
+        self.preset_list.itemDoubleClicked.connect(lambda _item: self._apply_selected_preset())
         thin_scrollbars(self.preset_list)
         preset_layout.addWidget(self.preset_list, 1)
 
+        self.apply_rules_check = QtWidgets.QCheckBox("同时应用预设中的条件规则（按原原子索引）")
+        self.apply_rules_check.setChecked(False)
+        preset_layout.addWidget(self.apply_rules_check)
+
         action_row = QtWidgets.QHBoxLayout()
-        button("应用采样参数", self._apply_selected_preset, action_row)
-        button("删除预设", self._delete_selected_preset, action_row)
+        action_row.setSpacing(SPACING["xs"])
+        primary(button("应用所选预设", self._apply_selected_preset, action_row))
+        del_btn = button("删除预设", self._delete_selected_preset, action_row)
+        del_btn.setProperty("role", "danger")
         action_row.addStretch(1)
         preset_layout.addLayout(action_row)
         tabs.addTab(preset_page, "参数与条件预设")
 
+        self.error_banner = ErrorBanner(self)
+        root.addWidget(self.error_banner)
+
+        footer = QtWidgets.QHBoxLayout()
         self.status = CompactLabel("")
-        root.addWidget(self.status)
+        self.status.setProperty("role", "muted")
+        footer.addWidget(self.status, 1)
+        button("关闭", self.close, footer)
+        root.addLayout(footer)
 
         self._entries = []
         self.refresh()
         apply_style(self, "rfd4RevisionHistory")
+        install_wheel_guard(self)
 
     def refresh(self, session_id: Optional[str] = None, session_label: Optional[str] = None):
         if session_id is not None:
@@ -416,25 +436,27 @@ class RevisionHistoryDialog(QtWidgets.QDialog):
             return
         set_inline_validity(self.preset_name, True)
         try:
+            self.error_banner.clear()
             _invoke_save_preset(self._on_save_preset, self._sid, name, "")
             self.preset_name.clear()
             self._refresh_presets()
             self.status.setText(f"已保存预设「{name}」。")
         except Exception as err:
-            self.status.setText(str(err))
-            self.status.set_error(True)
+            self.error_banner.show_message(str(err))
 
     def _apply_selected_preset(self):
         item = self.preset_list.currentItem()
         if item is None:
             return
-        preset = item.data(QtCore.Qt.UserRole)
+        preset = dict(item.data(QtCore.Qt.UserRole) or {})
+        preset["_apply_condition_rules"] = bool(self.apply_rules_check.isChecked())
         try:
+            self.error_banner.clear()
             self._on_apply_preset(preset)
-            self.status.setText(f"已应用预设「{preset.get('name', '')}」的采样参数。")
+            suffix = "（含条件规则）" if preset["_apply_condition_rules"] else "（采样参数）"
+            self.status.setText(f"已应用预设「{preset.get('name', '')}」{suffix}。")
         except Exception as err:
-            self.status.setText(str(err))
-            self.status.set_error(True)
+            self.error_banner.show_message(str(err))
 
     def _delete_selected_preset(self):
         item = self.preset_list.currentItem()
@@ -442,6 +464,14 @@ class RevisionHistoryDialog(QtWidgets.QDialog):
             return
         preset = item.data(QtCore.Qt.UserRole)
         name = preset.get("name", "")
+        if not confirm_destructive(
+            self,
+            "删除预设",
+            f"确定要永久删除预设「{name}」吗？此操作无法撤销。",
+            confirm_text="删除",
+            cancel_text="取消",
+        ):
+            return
         if self._preset_store.delete_preset(name):
             self._refresh_presets()
             self.status.setText(f"已删除预设「{name}」。")

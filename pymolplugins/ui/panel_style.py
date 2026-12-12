@@ -169,6 +169,109 @@ QPushButton[role='segment'] {{ padding: 8px 16px; }}
 QPushButton[role='segment']:checked {{
     background: {t.surface_selected}; border-color: {t.border_selected}; color: {t.text_accent};
 }}
+QPushButton[role='compactSegment'] {{
+    padding: 3px 10px; min-height: {HIT_TARGET['compact_min_height']}px;
+    font-size: {f_cap}pt; background: {t.surface_subtle};
+    border: 1px solid {t.border_default}; color: {t.text_secondary};
+}}
+QPushButton[role='compactSegment']:hover {{
+    background: {t.surface_control_hover}; border-color: {t.border_hover}; color: {t.text_primary};
+}}
+QPushButton[role='compactSegment']:checked {{
+    background: {t.surface_selected}; border-color: {t.accent_primary};
+    color: {t.text_accent}; font-weight: 600;
+}}
+QPushButton[role='chip'] {{
+    padding: 4px 8px; min-height: {HIT_TARGET['compact_min_height']}px;
+    border: 1px solid {t.border_default}; border-radius: {r_md}px;
+    background: {t.surface_control}; color: {t.text_primary};
+    font-size: {f_cap}pt; font-weight: 500;
+}}
+QPushButton[role='chip']:hover {{
+    background: {t.surface_control_hover}; border-color: {t.border_hover};
+}}
+QPushButton[role='chip']:checked {{
+    background: {t.surface_selected}; border-color: {t.accent_primary};
+    color: {t.text_accent}; font-weight: 600;
+}}
+QPushButton[role='chip'][active='true'] {{
+    background: {t.surface_selected}; border-color: {t.border_selected};
+    color: {t.text_accent};
+}}
+QPushButton[role='chip'][tone='accent'] {{
+    border-color: {t.border_selected}; color: {t.text_accent};
+}}
+QPushButton[role='chip'][tone='danger'] {{
+    background: {t.danger_bg}; border-color: {t.danger_border}; color: {t.danger_fg};
+}}
+QPushButton[role='chip'][tone='danger']:hover {{
+    background: {t.danger_hover_bg}; border-color: {t.danger_fg};
+}}
+QPushButton[role='chip'][tone='danger']:checked {{
+    background: {t.danger_hover_bg}; border-color: {t.danger_fg}; color: {t.danger_fg}; font-weight: 600;
+}}
+QWidget#rfd4Workspace QWidget {{ font-family: 'Microsoft YaHei UI', 'Segoe UI'; }}
+QWidget#contigBoard, QWidget#contigTracks, QScrollArea#contigScroll {{
+    background: {t.surface_canvas}; border: 0;
+}}
+QWidget#contigBoard QPushButton {{
+    font-size: {f_cap}pt; min-height: {HIT_TARGET['compact_min_height']}px;
+    padding: 3px 4px; font-weight: normal;
+}}
+QWidget#contigBoard QSpinBox, QWidget#contigBoard QComboBox {{
+    font-size: {f_cap}pt; min-height: {ctrl_h}px;
+}}
+QWidget#contigBoard QSpinBox {{ padding: 0 3px; }}
+QWidget#contigBoard QComboBox {{ padding: 0 0 0 4px; }}
+QWidget#contigBoard QLabel[role='contextTitle'] {{
+    color: {t.text_primary}; font-weight: 600;
+}}
+QWidget#contigBoard QPushButton[track='fixed']:checked {{
+    background: {t.contig_fixed}; border-color: {t.contig_fixed}; color: {t.surface_canvas};
+}}
+QWidget#contigBoard QPushButton[track='backbone']:checked {{
+    background: {t.contig_backbone}; border-color: {t.contig_backbone}; color: {t.surface_canvas};
+}}
+QWidget#contigBoard QPushButton[track='keep_seq']:checked {{
+    background: {t.contig_keep_seq}; border-color: {t.contig_keep_seq}; color: {t.surface_canvas};
+}}
+QWidget#contigBoard QPushButton[track='free']:checked {{
+    border: 1px dashed {t.contig_free}; color: {t.text_primary}; background: {t.surface_subtle};
+}}
+QWidget#contigBoard QPushButton[track='hotspot']:checked {{
+    background: {t.contig_hotspot}; border-color: {t.contig_hotspot}; color: {t.surface_canvas};
+}}
+QWidget#contigBoard QPushButton[partial='true'] {{
+    border: 1px dashed {t.text_muted}; background: {t.surface_control};
+}}
+QWidget#contigBoard QPushButton[track='hotspot'][partial='true'] {{
+    color: {t.contig_hotspot}; border-color: {t.contig_hotspot};
+}}
+QToolButton[role='sectionToggle'] {{
+    background: transparent; border: 0; border-top: 1px solid {t.border_subtle};
+    border-radius: 0; padding: 6px 2px 3px 2px; min-height: 22px;
+    color: {t.text_secondary}; font-size: {f_cap}pt; font-weight: 600;
+    text-align: left;
+}}
+QToolButton[role='sectionToggle']:hover {{
+    background: {t.surface_hover_quiet}; color: {t.text_primary};
+}}
+QFrame#inlineDrawer {{
+    background: {t.surface_subtle}; border: 1px solid {t.border_subtle};
+    border-radius: {r_md}px;
+}}
+QFrame#readOnlyNotice {{
+    background: {t.status_warn_bg}; border: 1px solid {t.border_subtle};
+    border-radius: {r_md}px;
+}}
+QFrame#readOnlyNotice QLabel {{ color: {t.status_warn_fg}; font-size: {f_cap}pt; font-weight: 600; }}
+QLabel[role='scopeBadge'] {{
+    padding: 2px 8px; border-radius: {r_sm}px; font-size: {f_cap}pt; font-weight: 600;
+    background: {t.status_neutral_bg}; color: {t.status_neutral_fg};
+}}
+QLabel[role='scopeBadge'][tone='good'] {{ background: {t.status_good_bg}; color: {t.status_good_fg}; }}
+QLabel[role='scopeBadge'][tone='warn'] {{ background: {t.status_warn_bg}; color: {t.status_warn_fg}; }}
+QLabel[role='scopeBadge'][tone='info'] {{ background: {t.surface_selected}; color: {t.text_accent}; }}
 QLineEdit, QPlainTextEdit {{
     background: {t.surface_control}; border: 1px solid {t.border_default}; border-radius: {r_md}px;
     padding: 6px 8px; color: {t.text_primary};

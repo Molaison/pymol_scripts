@@ -23,6 +23,8 @@ from pymolplugins.ui.tokens import SPACING
 from .bridge import DisplayBridge
 from .centroid_marker import MARKER_PREFIX
 from .client import ApiClient, ApiError, EndpointPool, redact_secrets
+from .contig_bar import ChainSegmentBoard
+from .contig_model import build_pymol_selection_expr, range_indices
 from .credentials import load_token, purge_all_legacy_token_files, save_token
 from .dialogs import ConnectionPoolDialog, RevisionHistoryDialog
 from .editors import ConditionEditor, OperationEditor, _label
@@ -42,11 +44,22 @@ from .ui import (
     CompactLabel,
     Disclosure,
     MultiSelectChipGroup,
+    SegmentedControl,
     button,
     collapsible,
     menu_button,
     primary,
     section_label,
+)
+from .recipes import (
+    build_ligand_binder_ops,
+    build_motif_scaffold_ops,
+    build_replace_with_segment_ops,
+    build_role_recipe_ops,
+    extract_atoms_meta_from_pymol,
+    is_polymer_atom,
+    is_segment_atom,
+    is_water_atom,
 )
 
 Signal = getattr(QtCore, "Signal", None) or QtCore.pyqtSignal
@@ -134,6 +147,26 @@ class _StatusAdapter:
     def set_error(self, error=True):
         if error and self._text:
             self._error.show_message(self._text)
+            self._bar.status.setText("")
+        elif not error:
+            self._error.clear()
+
+
+class _EditStack(QtWidgets.QStackedWidget):
+    """Only the visible advanced form contributes to scroll content height."""
+
+    def __init__(self):
+        super().__init__()
+        self.layout().setSizeConstraint(QtWidgets.QLayout.SetNoConstraint)
+        self.currentChanged.connect(self.updateGeometry)
+
+    def sizeHint(self):
+        page = self.currentWidget()
+        return page.sizeHint() if page else super().sizeHint()
+
+    def minimumSizeHint(self):
+        page = self.currentWidget()
+        return page.minimumSizeHint() if page else super().minimumSizeHint()
 
 
 class WorkflowPanel(QtWidgets.QWidget):
@@ -195,6 +228,11 @@ class WorkflowPanel(QtWidgets.QWidget):
         self._trajectory = None
         self.last_error = None
         self._last_live_selection_sig = None
+        self._seen_sele = ()
+        self._board_bound = False
+        self._selection_contexts = {}
+        self._preview_user_closed = False
+        self._charges_shown = False
 
         self.finished.connect(self._finish_request)
 
@@ -203,7 +241,7 @@ class WorkflowPanel(QtWidgets.QWidget):
         self.timer.timeout.connect(self.poll_jobs)
 
         self.selection_timer = QtCore.QTimer(self)
-        self.selection_timer.setInterval(650)
+        self.selection_timer.setInterval(150)
         self.selection_timer.timeout.connect(self._poll_live_selection)
 
         self._build()
@@ -231,10 +269,11 @@ class WorkflowPanel(QtWidgets.QWidget):
 
     def _build(self):
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(10, 8, 10, 8)
+        root.setContentsMargins(SPACING["sm"], SPACING["sm"], SPACING["sm"], SPACING["sm"])
         root.setSpacing(SPACING["sm"])
 
         connection = QtWidgets.QHBoxLayout()
+        connection.setSpacing(SPACING["xs"])
         self.connection_label = CompactLabel("● 未连接")
         connection.addWidget(self.connection_label, 1)
         self.connect_button = button("连接 RFD4 Studio…", self.connection_dialog, connection)
@@ -272,6 +311,19 @@ class WorkflowPanel(QtWidgets.QWidget):
         self.tools_button = button("查看工具", self.open_tools, active)
         root.addWidget(self.active_row)
 
+        # Anti-Mode-Error read-only candidate banner
+        self.readonly_notice = QtWidgets.QFrame(self)
+        self.readonly_notice.setObjectName("readOnlyNotice")
+        ro_row = QtWidgets.QHBoxLayout(self.readonly_notice)
+        ro_row.setContentsMargins(SPACING["sm"], SPACING["xs"], SPACING["sm"], SPACING["xs"])
+        ro_row.setSpacing(SPACING["xs"])
+        self.readonly_label = CompactLabel("正在预览只读候选设计")
+        ro_row.addWidget(self.readonly_label, 1)
+        ro_back = button("返回输入", self._return_to_active_input, ro_row)
+        ro_back.setProperty("role", "chip")
+        self.readonly_notice.hide()
+        root.addWidget(self.readonly_notice)
+
         self._build_preview(root)
 
         self.tabs = QtWidgets.QTabWidget()
@@ -295,8 +347,10 @@ class WorkflowPanel(QtWidgets.QWidget):
         self.feedback_bar = InlineFeedbackBar(self, cancel_text="取消全部", on_cancel=self.cancel_all_jobs)
         root.addWidget(self.feedback_bar)
         self.status = _StatusAdapter(self.feedback_bar, self.error_banner)
+        self.cancel_button = self.feedback_bar.cancel_button
 
         footer = QtWidgets.QHBoxLayout()
+        footer.setSpacing(SPACING["xs"])
         self.queue_summary = CompactLabel("空闲")
         self.queue_summary.setProperty("role", "muted")
         footer.addWidget(self.queue_summary, 1)
@@ -304,14 +358,17 @@ class WorkflowPanel(QtWidgets.QWidget):
         task_details = self.task_details = QtWidgets.QWidget()
         task = QtWidgets.QHBoxLayout(task_details)
         task.setContentsMargins(0, 0, 0, 0)
+        task.setSpacing(SPACING["xs"])
+        self.recover_endpoint = QtWidgets.QComboBox(task_details)
+        self.recover_endpoint.setToolTip("选择要查询历史任务的算力节点")
+        self.recover_endpoint.hide()
+        task.addWidget(self.recover_endpoint)
         self.job_id = QtWidgets.QLineEdit()
         self.job_id.setPlaceholderText("按 32 位任务 ID 找回历史任务")
         self.job_id.setToolTip("完整任务 ID；断线后查询原任务，不会重新提交")
         task.addWidget(self.job_id, 1)
         self.recover_button = button("查询", self.recover_job, task)
-        self.cancel_button = button("取消全部", self.cancel_all_jobs, task)
-        self.cancel_button.setToolTip("取消全部排队/运行中的分片任务")
-        self.task_toggle = Disclosure("任务队列", task_details)
+        self.task_toggle = Disclosure("任务找回", task_details)
         footer.addWidget(self.task_toggle)
         root.addLayout(footer)
         root.addWidget(task_details)
@@ -363,8 +420,8 @@ class WorkflowPanel(QtWidgets.QWidget):
     def _page(self, label):
         content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(content)
-        layout.setContentsMargins(0, 10, 0, 4)
-        layout.setSpacing(10)
+        layout.setContentsMargins(0, SPACING["sm"], 0, SPACING["xs"])
+        layout.setSpacing(SPACING["sm"])
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -376,6 +433,7 @@ class WorkflowPanel(QtWidgets.QWidget):
     def _build_input(self):
         layout = self._page("1 输入")
         open_row = QtWidgets.QHBoxLayout()
+        open_row.setSpacing(SPACING["xs"])
         self.import_button = primary(button("打开 CIF…", self.import_file, open_row))
         self.import_button.setToolTip("立即在 PyMOL 本地预览，同时后台同步到服务端（保留设计条件）")
         restore = button("恢复会话…", self.restore_session_history, open_row)
@@ -383,6 +441,7 @@ class WorkflowPanel(QtWidgets.QWidget):
         layout.addLayout(open_row)
 
         examples = QtWidgets.QHBoxLayout()
+        examples.setSpacing(SPACING["xs"])
         self.example_combo = QtWidgets.QComboBox()
         self.example_combo.setToolTip("设计示例")
         examples.addWidget(self.example_combo, 1)
@@ -391,18 +450,23 @@ class WorkflowPanel(QtWidgets.QWidget):
 
         import_options = QtWidgets.QWidget()
         form = QtWidgets.QFormLayout(import_options)
-        self.parse_preset = QtWidgets.QComboBox()
-        self.parse_preset.addItems(["minimal", "rcsb"])
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(SPACING["xs"])
+        self.parse_preset = SegmentedControl([
+            ("最小化（原始）", "minimal", "保留原始结构，不做额外清理"),
+            ("RCSB 标准", "rcsb", "按 RCSB/生物组装体规则标准化"),
+        ])
         self.assembly = QtWidgets.QLineEdit("1")
         self.model = QtWidgets.QSpinBox()
         self.model.setRange(-1, 9999)
         self.model.setValue(-1)
         self.model.setSpecialValueText("自动")
         self.remove_waters = QtWidgets.QCheckBox("去水")
-        self.hydrogen = QtWidgets.QComboBox()
-        self.hydrogen.addItem("保留氢", "keep")
-        self.hydrogen.addItem("移除氢", "remove")
-        form.addRow("导入预设", self.parse_preset)
+        self.hydrogen = SegmentedControl([
+            ("保留氢", "keep"),
+            ("移除氢", "remove"),
+        ])
+        form.addRow("解析模式", self.parse_preset)
         form.addRow("组装体", self.assembly)
         form.addRow("模型", self.model)
         form.addRow(self.remove_waters)
@@ -411,7 +475,10 @@ class WorkflowPanel(QtWidgets.QWidget):
 
         native = QtWidgets.QWidget()
         native_layout = QtWidgets.QVBoxLayout(native)
+        native_layout.setContentsMargins(0, 0, 0, 0)
+        native_layout.setSpacing(SPACING["xs"])
         row = QtWidgets.QHBoxLayout()
+        row.setSpacing(SPACING["xs"])
         self.native_object = QtWidgets.QComboBox()
         row.addWidget(self.native_object, 1)
         button("刷新", self.refresh_objects, row)
@@ -421,80 +488,132 @@ class WorkflowPanel(QtWidgets.QWidget):
         collapsible("使用已有 PyMOL 对象", native, layout)
 
         self.input_summary = CompactLabel()
+        self.input_summary.setProperty("role", "muted")
         layout.addWidget(self.input_summary)
-        button("开始编辑 →", lambda: self.tabs.setCurrentIndex(1), layout)
         layout.addStretch()
 
     def _build_edit(self):
         layout = self._page("2 编辑")
+        self._build_selection_row(layout)
+        self._build_board(layout)
+        advanced = QtWidgets.QWidget()
+        self.advanced_edit_section = collapsible("高级条件与化学编辑", advanced, layout)
+        self.advanced_edit_section.setProperty("role", "sectionToggle")
+        self.advanced_edit_section.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self._build_advanced_edit(advanced)
+
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(SPACING["xs"])
+        button("撤销", lambda: self.edit_operation("undo", {}), row)
+        button("验证输入", self.validate_input, row)
+        button("版本与预设…", self.open_revision_history, row)
+        self.edit_menu_button = menu_button("更多", row)
+        self.edit_menu_button.menu().addAction("刷新当前选择", self.inspect_selection)
+        self.edit_menu_button.menu().addAction("强制从服务端重载显示", self.reload_view)
+        layout.addLayout(row)
+        layout.addStretch()
+
+    def _build_selection_row(self, layout):
+        # Selection expression + clear + segmented scope (no dropdown)
         selection_form = QtWidgets.QHBoxLayout()
+        selection_form.setSpacing(SPACING["xs"])
         self.selection = QtWidgets.QLineEdit("sele")
         self.selection.setPlaceholderText("PyMOL 选择，如 sele 或 chain A")
         self.selection.setToolTip("PyMOL 选择表达式；面板自动实时统计选中的残基与已有条件")
-        self.selection.textChanged.connect(lambda *_: self._refresh_live_selection(force=True))
-        self.scope = QtWidgets.QComboBox()
-        for label, value in (("原子", "atom"), ("残基", "residue"), ("链", "chain")):
-            self.scope.addItem(label, value)
-        self.scope.setCurrentIndex(1)
-        self.scope.setToolTip("应用范围：按原子、残基或链扩展选择")
-        self.scope.currentIndexChanged.connect(lambda *_: self._refresh_live_selection(force=True))
+        self.selection.textChanged.connect(self._selection_text_changed)
         selection_form.addWidget(self.selection, 1)
+
+        self.clear_selection_button = button("清空", self._clear_selection, selection_form)
+        self.clear_selection_button.setProperty("role", "chip")
+        self.clear_selection_button.setToolTip("清空当前 PyMOL 选择（sele）")
+
+        self.scope = SegmentedControl([
+            ("原子", "atom", "仅作用于所选原子"),
+            ("残基", "residue", "自动扩展到整个残基"),
+            ("链", "chain", "自动扩展到整条链"),
+        ])
+        self.scope.setCurrentIndex(1)
+        self.scope.currentIndexChanged.connect(lambda *_: self._refresh_live_selection(force=True))
         selection_form.addWidget(self.scope)
-        self.inspect_button = button("刷新选择", self.inspect_selection, selection_form)
         layout.addLayout(selection_form)
 
+    def _build_board(self, layout):
+        self.contig_board = ChainSegmentBoard()
+        self._brush_timer = QtCore.QTimer(self)
+        self._brush_timer.setSingleShot(True)
+        self._brush_timer.setInterval(50)
+        self._brush_timer.timeout.connect(lambda: self._select_contig(commit=False))
+        self.contig_board.rangeChanged.connect(self._queue_brush)
+        self.contig_board.rangeCommitted.connect(self._select_contig)
+        self.contig_board.blockSelected.connect(self._select_contig)
+        self.contig_board.editRequested.connect(self._edit_contig)
+        self.contig_board.errorOccurred.connect(self._error)
+        layout.addWidget(self.contig_board)
+
+    def _build_advanced_edit(self, advanced):
+        layout = QtWidgets.QVBoxLayout(advanced)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACING["sm"])
         editor_header = QtWidgets.QHBoxLayout()
-        self.edit_mode = QtWidgets.QComboBox()
-        self.edit_mode.addItems(["设计条件", "结构操作"])
+        editor_header.setSpacing(SPACING["sm"])
+        self.edit_mode = SegmentedControl([
+            ("设计条件", 0, "一键设置约束、二级结构、相互作用与分组"),
+            ("结构操作", 1, "插入/替换片段、Motif 支架、配体口袋与化学编辑"),
+        ])
         editor_header.addWidget(self.edit_mode)
         self.selection_summary = CompactLabel("未选择原子")
         self.selection_summary.setProperty("role", "muted")
         editor_header.addWidget(self.selection_summary, 1)
         layout.addLayout(editor_header)
 
-        self.edit_stack = QtWidgets.QStackedWidget()
+        self.edit_stack = _EditStack()
         self.conditions = ConditionEditor()
+        self.conditions.sec_core.set_expanded(False)
         self.operations = OperationEditor()
         self.edit_stack.addWidget(self.conditions)
         self.edit_stack.addWidget(self.operations)
         self.edit_mode.currentIndexChanged.connect(self.edit_stack.setCurrentIndex)
+        self.edit_mode.currentIndexChanged.connect(self._open_advanced_edit)
+        self.edit_mode.currentIndexChanged.connect(self._sync_apply_button)
         self.conditions.quickApplyRequested.connect(self._on_quick_condition)
+        self.conditions.quickRecipeRequested.connect(self._on_quick_recipe)
         self.conditions.removeConditionRequested.connect(self._on_remove_selection_condition)
+        self.conditions.activeFormChanged.connect(lambda *_: self._sync_apply_button())
+        self.operations.quickOperationRequested.connect(self._on_quick_operation)
+        self.operations.guidedWorkflowRequested.connect(self._on_guided_workflow)
+        self.operations.auxActionRequested.connect(self._on_aux_action)
+        self.operations.activeFormChanged.connect(lambda *_: self._sync_apply_button())
         layout.addWidget(self.edit_stack)
 
         self.apply_button = primary(button("应用条件", self.apply_edit, layout))
-        self.edit_mode.currentIndexChanged.connect(
-            lambda index: self.apply_button.setText("应用条件" if index == 0 else "应用操作")
-        )
 
-        row = QtWidgets.QHBoxLayout()
-        button("撤销", lambda: self.edit_operation("undo", {}), row)
-        button("验证输入", self.validate_input, row)
-        button("版本与预设…", self.open_revision_history, row)
-        self.edit_menu_button = menu_button("更多", row)
-        self.edit_menu_button.menu().addAction("强制从服务端重载显示", self.reload_view)
-        layout.addLayout(row)
-
-        button("设置生成参数 →", lambda: self.tabs.setCurrentIndex(2), layout)
-        layout.addStretch()
+    def _open_advanced_edit(self):
+        self.advanced_edit_section.setChecked(True)
 
     def _build_generate(self):
         layout = self._page("3 生成")
         self.generate_summary = CompactLabel("未打开输入")
+        self.generate_summary.setProperty("role", "muted")
         layout.addWidget(self.generate_summary)
 
         form = QtWidgets.QFormLayout()
-        self.backend = QtWidgets.QComboBox()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(SPACING["xs"])
+        # Keep hidden backend combo synced internally for backward compatibility (avoid conflict with multi-GPU chips)
+        self.backend = QtWidgets.QComboBox(self)
         self.backend.activated.connect(self._remember_backend)
-        self.thinking = QtWidgets.QComboBox()
-        for label, value in (("低", "low"), ("中", "medium"), ("高", "high")):
-            self.thinking.addItem(label, value)
+        self.backend.hide()
+
+        self.thinking = SegmentedControl([
+            ("低", "low"),
+            ("中", "medium"),
+            ("高", "high"),
+        ])
         self.thinking.setCurrentIndex(1)
         self.samples = QtWidgets.QSpinBox()
         self.samples.setRange(1, 128)
         self.samples.setValue(4)
         self.seed = QtWidgets.QLineEdit("42")
-        form.addRow("主计算后端", self.backend)
         form.addRow("Thinking", self.thinking)
         form.addRow("设计总数", self.samples)
         layout.addLayout(form)
@@ -514,17 +633,14 @@ class WorkflowPanel(QtWidgets.QWidget):
         layout.addWidget(self.shard_plan_label)
 
         seed_row = QtWidgets.QHBoxLayout()
+        seed_row.setSpacing(SPACING["xs"])
         self.auto_seed = QtWidgets.QCheckBox("提交后自动递增 Seed")
         self.auto_seed.setChecked(True)
         self.auto_seed.setToolTip("防止连续点击生成时使用相同 Seed 产出重复批次")
         seed_row.addWidget(self.auto_seed, 1)
         self.bump_seed_button = button("换新 Seed", self._bump_seed, seed_row)
-        self.bump_seed_button.setProperty("role", "compact")
+        self.bump_seed_button.setProperty("role", "chip")
         layout.addLayout(seed_row)
-
-        self.duplicate_hint = CompactLabel("")
-        self.duplicate_hint.hide()
-        layout.addWidget(self.duplicate_hint)
 
         self.save_trajectory = QtWidgets.QCheckBox("保存轨迹")
         self.save_trajectory.setToolTip("保留全原子 x1 预测帧；增加解码时间与存储占用")
@@ -532,6 +648,8 @@ class WorkflowPanel(QtWidgets.QWidget):
 
         advanced = QtWidgets.QWidget()
         sampling = QtWidgets.QFormLayout(advanced)
+        sampling.setContentsMargins(0, 0, 0, 0)
+        sampling.setSpacing(SPACING["xs"])
         sampling.addRow("Seed", self.seed)
         self.backbone_k = QtWidgets.QDoubleSpinBox()
         self.backbone_k.setRange(1, 20)
@@ -564,12 +682,17 @@ class WorkflowPanel(QtWidgets.QWidget):
         self.generate_button.setToolTip(
             "提交后不阻塞面板，可继续切换结构或发起新批次；旧任务结果一律保留在对应批次中。"
         )
+        # Placed below the primary CTA so showing/hiding never causes Layout Shift on the submit button!
+        self.duplicate_hint = CompactLabel("")
+        self.duplicate_hint.hide()
+        layout.addWidget(self.duplicate_hint)
         layout.addStretch()
 
     def _build_results(self):
         layout = self._page("4 结果")
 
         filter_row = QtWidgets.QHBoxLayout()
+        filter_row.setSpacing(SPACING["xs"])
         self.result_filter = QtWidgets.QLineEdit()
         self.result_filter.setPlaceholderText("筛选批次 / 后端 / 修订 / 备注")
         self.result_filter.textChanged.connect(self._apply_result_filter)
@@ -593,14 +716,18 @@ class WorkflowPanel(QtWidgets.QWidget):
         layout.addWidget(self.result_tree, 1)
 
         row = QtWidgets.QHBoxLayout()
+        row.setSpacing(SPACING["xs"])
         self.next_round_button = primary(button("下一轮 →", self.next_round, row))
         self.compare_batch_button = button("本批叠合", self.compare_batch, row)
         self.compare_batch_button.setToolTip("一键将所选批次的全部候选设计叠合到该批次对应的精确输入快照")
-        self.star_button = button("★ 收藏", self.toggle_star_selected, row)
+        self.star_button = button("★", self.toggle_star_selected, row)
+        self.star_button.setToolTip("收藏或取消收藏当前候选设计")
+        self.star_button.setProperty("role", "chip")
         self.trajectory_button = button("轨迹", self.open_trajectory, row)
         self.result_menu_button = menu_button("更多", row)
         menu = self.result_menu_button.menu()
         menu.addAction("与输入单独叠合", self.compare_result)
+        menu.addAction("高亮 Motif 侧链（Sticks）", self.highlight_motif_sidechains)
         menu.addAction("同屏显示所选多个设计", self.show_selected_multi)
         menu.addSeparator()
         menu.addAction("导出当前带注释 CIF…", self.export_current)
@@ -773,19 +900,20 @@ class WorkflowPanel(QtWidgets.QWidget):
         self.preview_button.setEnabled(has_input)
         if not has_input and self.preview_button.isChecked():
             self.preview_button.setChecked(False)
+        self.readonly_notice.setVisible(bool(connected and self._active_local_key and self.current))
         self.generate_button.setEnabled(has_input and not ("submit" in self._busy_domains))
         self.apply_button.setEnabled(has_input and not ("edit" in self._busy_domains))
-        self.cancel_button.setEnabled(active_shards > 0)
+        self.contig_board.setEnabled(not self._active_local_key and "edit" not in self._busy_domains)
         self.recover_button.setEnabled(connected)
 
+        total_targets = len(self.pool.all_targets())
+        total_batches = len(self.job_manager.batches)
         if active_shards > 0:
             done_n = summary["completed_samples"]
             total_n = max(1, summary["total_samples"])
             elapsed = _fmt_elapsed(summary["elapsed_seconds"])
-            self.task_toggle.setText(f"队列 · {active_shards} 分片活跃")
-            self.queue_summary.setText(
-                f"并行中：{active_shards} 分片 · 已产出 {done_n}/{total_n} · {elapsed}"
-            )
+            self.task_toggle.setText(f"任务找回 · {active_shards} 活跃")
+            self.queue_summary.setText(f"后端 {total_targets} · 批次 {total_batches} · 活跃分片 {active_shards}")
             self.feedback_bar.set_determinate_progress(
                 done_n,
                 total_n,
@@ -793,9 +921,7 @@ class WorkflowPanel(QtWidgets.QWidget):
                 show_cancel=True,
             )
         else:
-            self.task_toggle.setText("任务队列")
-            total_batches = len(self.job_manager.batches)
-            total_targets = len(self.pool.all_targets())
+            self.task_toggle.setText("任务找回")
             if connected:
                 self.queue_summary.setText(f"可用后端 {total_targets} 个 · 历史批次 {total_batches} 个")
             else:
@@ -809,14 +935,14 @@ class WorkflowPanel(QtWidgets.QWidget):
         else:
             self.selection_timer.stop()
 
+        self._sync_apply_button()
         self._update_layer_action_buttons()
 
     def _error(self, error):
-        """Show non-modal inline error WITHOUT stealing focus or kicking the user to Tab 4."""
+        """Show non-modal inline error WITHOUT stealing focus or duplicating text."""
         self.last_error = error
         msg = redact_secrets(str(error), extra_tokens=self._collect_known_tokens())
         self.error_banner.show_message(msg)
-        self.feedback_bar.status.setText(msg)
         self._set_report(msg, 1, error=True)
 
     def request(
@@ -1095,6 +1221,7 @@ class WorkflowPanel(QtWidgets.QWidget):
                 self.preview.enabled = False
                 self._cleanup_bridge_objects()
                 self.current = None
+                self._reset_contig()
                 self._active_local_key = None
                 self._last_loaded_candidate_key = None
                 self._chips_initialized = False
@@ -1275,6 +1402,22 @@ class WorkflowPanel(QtWidgets.QWidget):
                 valid = [tid for tid, _, _ in items if tid in prev_selected]
                 self.backend_chips.set_selected_ids(valid)
 
+        # Keep inline recover_endpoint selector synced (replaces modal QInputDialog)
+        prev_ep = self.recover_endpoint.currentData()
+        connected_eps = [
+            (st.config.label or st.config.url, st.config.url)
+            for st in self.pool.states()
+            if st.connected and st.config.enabled and st.api is not None and not getattr(st.api, "closed", False)
+        ]
+        with QtCore.QSignalBlocker(self.recover_endpoint):
+            self.recover_endpoint.clear()
+            for lbl, url in connected_eps:
+                self.recover_endpoint.addItem(str(lbl), url)
+            idx = self.recover_endpoint.findData(prev_ep)
+            if idx >= 0:
+                self.recover_endpoint.setCurrentIndex(idx)
+        self.recover_endpoint.setVisible(len(connected_eps) > 1)
+
     def _selected_generation_targets(self) -> list[tuple[str, str]]:
         all_targets = [(ep, bk) for ep, bk, _ in self.pool.all_targets()]
         if self.auto_all_backends.isChecked():
@@ -1354,7 +1497,7 @@ class WorkflowPanel(QtWidgets.QWidget):
 
     def parse_options(self):
         return {
-            "preset": self.parse_preset.currentText(),
+            "preset": self.parse_preset.currentData() or "minimal",
             "assembly": self.assembly.text().strip() or "1",
             "model": None if self.model.value() < 0 else self.model.value(),
             "remove_waters": self.remove_waters.isChecked(),
@@ -1548,7 +1691,7 @@ class WorkflowPanel(QtWidgets.QWidget):
             lbl.setToolTip(summary)
 
         self._set_preview_view(view, preserve_focus=not from_cache)
-        self._refresh_live_selection(force=True)
+        self._refresh_contig(view)
         self._on_generation_params_changed()
 
         issues = structure.get("validation", [])
@@ -1618,8 +1761,6 @@ class WorkflowPanel(QtWidgets.QWidget):
                     self._set_layer_color(parent, layers[0].color)
                     if previous_focus and layers[0].layer_id == previous_focus:
                         restored_item = parent
-            self.preview_config = QtWidgets.QTreeWidgetItem(["生成参数", ""])
-            tree.addTopLevelItem(self.preview_config)
             if restored_item is not None:
                 if restored_item.parent() is not None:
                     restored_item.parent().setExpanded(True)
@@ -1642,49 +1783,38 @@ class WorkflowPanel(QtWidgets.QWidget):
         item.setIcon(0, QtGui.QIcon(icon))
 
     def _update_preview_config(self, *_):
-        parent = getattr(self, "preview_config", None)
-        if parent is None or not self.current or self.current not in self.sessions:
+        if not self.current or self.current not in self.sessions:
             return
-        try:
-            options = self.generation_options()
-        except ValueError as error:
-            parent.setText(1, str(error))
-            parent.takeChildren()
-            return
-        targets = self._selected_generation_targets()
-        parent.setText(1, f"{self.samples.value()} 个 · {len(targets)} 后端")
         revision = self.sessions[self.current]["view"]["revision"]
-        self.preview_status.setText(f"r{revision} · {len(self.preview_layers)} 图层 · {len(targets)} 后端")
-        expanded = parent.isExpanded()
-        parent.takeChildren()
-        labels = {
-            "backend": "主后端",
-            "thinking": "Thinking",
-            "samples": "总数",
-            "seed": "Seed",
-            "backbone_k": "Backbone K",
-            "latent_k": "Latent K",
-            "partial_diffusion": "Partial diffusion",
-            "partial_diffusion_percent": "扩散比例",
-            "trajectory_stride": "轨迹间隔",
-        }
-        for key, value in options.items():
-            text = ("开" if value else "关") if isinstance(value, bool) else str(value)
-            parent.addChild(QtWidgets.QTreeWidgetItem([labels.get(key, key), text]))
-        parent.setExpanded(expanded)
+        self.preview_status.setText(f"r{revision} · {len(self.preview_layers)} 个条件图层")
 
     def _toggle_condition_preview(self, enabled):
         self.preview_pane.setVisible(enabled)
         self.preview_button.setText("隐藏图层" if enabled else "条件图层")
         self.preview.enabled = bool(enabled)
         if enabled:
+            self._preview_user_closed = False
             if self._active_local_key and self.current:
                 self._active_local_key = None
                 self.bridge.activate(self.current)
+                self._set_ready()
             item = self.annotation_tree.currentItem()
             self._preview_layer_changed(item)
         else:
+            self._preview_user_closed = True
             self.preview.clear(restore_default_style=True)
+
+    def _return_to_active_input(self):
+        if not self.current or self.current not in self.sessions:
+            return
+        self._active_local_key = None
+        if self.current in self.bridge.objects:
+            try:
+                self.bridge.activate(self.current)
+            except Exception:
+                pass
+        self._set_ready()
+        self.feedback_bar.show_transient(f"已返回输入结构：{self.sessions[self.current]['label']}")
 
     def workspace_visibility_changed(self, visible):
         if not visible:
@@ -1721,6 +1851,9 @@ class WorkflowPanel(QtWidgets.QWidget):
             first = layers[0]
             self._focused_layer_id = getattr(first, "layer_id", None)
             if getattr(first, "editable", False) and first.key not in ("segment", "restraints"):
+                if self.sender() is self.annotation_tree:
+                    self._open_advanced_edit()
+                    self.edit_mode.setCurrentIndex(0)
                 self.conditions.focus_condition(
                     first.key,
                     raw_value=getattr(first, "raw_value", None),
@@ -1746,6 +1879,7 @@ class WorkflowPanel(QtWidgets.QWidget):
         if not layers or not self.current:
             return
         first = layers[0]
+        self._open_advanced_edit()
         if first.indices:
             self.selection.setText(self.bridge.select_indices(self.current, list(first.indices), allow_rigid_move=True))
             self._refresh_live_selection(force=True)
@@ -1767,6 +1901,8 @@ class WorkflowPanel(QtWidgets.QWidget):
                 chain=getattr(first, "chain", ""),
             )
         self.tabs.setCurrentIndex(1)
+        area = self.tabs.widget(1)
+        QtCore.QTimer.singleShot(0, lambda: area.ensureWidgetVisible(self.edit_mode))
 
     def _toggle_selected_layer_visibility(self):
         layers = self._selected_layers_from_tree()
@@ -1952,18 +2088,150 @@ class WorkflowPanel(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ Live Selection & Low-Friction Editing
 
+    def _reset_contig(self):
+        self._brush_timer.stop()
+        self._board_bound = False
+        self._selection_contexts.clear()
+        self.contig_board.set_view({}, ())
+        with QtCore.QSignalBlocker(self.selection):
+            self.selection.setText("sele")
+
+    def _refresh_contig(self, view):
+        self._brush_timer.stop()
+        sid = view["session_id"]
+        board = self.contig_board
+        if board.session_id != sid:
+            if board.session_id:
+                self._selection_contexts[board.session_id] = self.selection.text(), self._board_bound
+            expression, self._board_bound = self._selection_contexts.get(sid, ("sele", False))
+            with QtCore.QSignalBlocker(self.selection):
+                self.selection.setText(expression)
+        atoms = extract_atoms_meta_from_pymol(
+            self.bridge.objects[sid], view["atom_ids"], self.bridge.placeholder_atom_ids(sid),
+        )
+        board.set_view(view, atoms, self.capabilities.get("conditions"), layers=self.preview_layers)
+        if self._board_bound and board.active_track:
+            self._select_contig()
+        else:
+            self._seen_sele = self._sele_signature()
+            self._refresh_live_selection(force=True, keep_empty=True)
+
+    def _edit_contig(self, operations, message):
+        board = self.contig_board
+        if self.current != board.session_id or self._active_local_key:
+            return
+        self.edit_batch_operations(operations, message, operation_tag="contig",
+                                   target_sid=board.session_id, target_revision=board.revision)
+
+    def _queue_brush(self):
+        if not self._brush_timer.isActive():
+            self._brush_timer.start()
+
+    def _select_contig(self, *, commit=True):
+        """Coalesce previews. Mouse release always writes the exact final selection."""
+        self._brush_timer.stop()
+        board = self.contig_board
+        if not self.current or self.current != board.session_id or self._active_local_key:
+            return
+        try:
+            obj = self.bridge.objects[self.current]
+            atom_ids = self.sessions[self.current]["view"]["atom_ids"]
+            if board.active_block is not None:
+                indices = board.active_block.atom_indices
+                block = board.active_block
+                if block.kind == "ligand" and block.chain_id.isalnum() and block.res_id.isdecimal():
+                    expression = f"chain {block.chain_id} and resi {block.res_id}"
+                else:
+                    expression = "id " + "+".join(str(atom_ids[i]) for i in indices)
+            else:
+                span = board.active_track, board.start_pos, board.end_pos
+                indices = range_indices(*span)
+                expression = build_pymol_selection_expr(*span, atom_ids=atom_ids)
+            if not indices:
+                return
+            # Keep the field readable. A ligand may share the same chain and resi.
+            if len(expression) > 1000 or cmd.select("sele", f"(%{obj}) and ({expression})") != len(indices):
+                cmd.select_list("sele", obj, [atom_ids[i] for i in indices], mode="id", quiet=1)
+                expression = "sele"
+            cmd.enable("sele")
+            with QtCore.QSignalBlocker(self.selection):
+                self.selection.setText(expression)
+            self._board_bound = True
+            self._seen_sele = self._sele_signature()
+            if commit:
+                self._refresh_live_selection(force=True, sync_board=False)
+        except Exception as error:
+            self._error(error)
+
+    @staticmethod
+    def _sele_signature():
+        return tuple(cmd.index("?sele"))
+
+    def _selection_text_changed(self):
+        self._brush_timer.stop()
+        self._board_bound = False
+        self._seen_sele = self._sele_signature()
+        self._refresh_live_selection(force=True)
+
     def _poll_live_selection(self):
         if not self.current or self.current not in self.sessions or self._applying_result:
             return
-        if not self.isVisible():
+        if not self.isVisible() or self._brush_timer.isActive() or self._active_local_key:
+            return
+        # A full PyMOL model read is only needed when a picking gesture changes
+        # the selection. Keep the slower refresh for arbitrary dynamic expressions.
+        follows_sele = self._board_bound or self.selection.text().strip() == "sele"
+        interval = 150 if follows_sele and self.tabs.currentIndex() == 1 else 650
+        if self.selection_timer.interval() != interval:
+            self.selection_timer.setInterval(interval)
+        if follows_sele and self._seen_sele == self._sele_signature():
             return
         self._refresh_live_selection(force=False)
 
-    def _refresh_live_selection(self, force: bool = False):
+    def _clear_selection(self):
+        self._board_bound = False
+        self._brush_timer.stop()
+        try:
+            if "sele" in cmd.get_names("selections"):
+                cmd.delete("sele")
+        except Exception:
+            pass
+        self.selection.setText("sele")
+        self._refresh_live_selection(force=True)
+        self.feedback_bar.show_transient("已清空当前选择。")
+
+    def _sync_apply_button(self, *_):
+        if self.edit_mode.currentIndex() == 0:
+            key = self.conditions._key()
+            if getattr(self.conditions, "_drawer_open", False) and key in self.conditions._conditions:
+                text = f"应用「{_label(key, self.conditions._conditions[key])}」"
+            else:
+                text = "应用条件"
+            role = "primary"
+        else:
+            text = self.operations.current_action_label()
+            role = "danger" if self.operations.is_destructive_active() else "primary"
+        self.apply_button.setText(text)
+        if self.apply_button.property("role") != role:
+            self.apply_button.setProperty("role", role)
+            style = self.apply_button.style()
+            if style is not None:
+                style.unpolish(self.apply_button)
+                style.polish(self.apply_button)
+
+    def _refresh_live_selection(self, force: bool = False, *, sync_board=True, keep_empty=False):
         if not self.current or self.current not in self.sessions:
             self.selection_summary.setText("未打开输入")
             self.conditions.set_selection_layers([])
+            self.operations.set_selection_context(atom_count=0, residue_count=0, chain_count=0, has_ligands=False)
             return
+        if sync_board and not self._brush_timer.isActive():
+            live_sele = self._sele_signature()
+            if live_sele != self._seen_sele:
+                self._seen_sele = live_sele
+                self._board_bound = False
+                with QtCore.QSignalBlocker(self.selection):
+                    self.selection.setText("sele")
         expr = self.selection.text().strip()
         scope = self.scope.currentData() or "residue"
         info = self.bridge.inspect_selection_live(self.current, expr, scope=scope)
@@ -1971,9 +2239,26 @@ class WorkflowPanel(QtWidgets.QWidget):
         if not force and sig == self._last_live_selection_sig:
             return
         self._last_live_selection_sig = sig
+        if sync_board and (info["indices"] or not keep_empty):
+            self.contig_board.sync_selection(info["indices"])
         self.selection_summary.setText(info["summary"])
         matching = find_layers_for_indices(self.preview_layers, info["indices"], with_counts=True)
         self.conditions.set_selection_layers(matching)
+
+        has_ligands = False
+        obj_name = self.bridge.objects.get(self.current)
+        if obj_name and obj_name in cmd.get_names("objects"):
+            try:
+                has_ligands = bool(cmd.count_atoms(f"model {obj_name} and hetatm and not solvent"))
+            except Exception:
+                has_ligands = False
+        self.operations.set_selection_context(
+            atom_count=int(info.get("atom_count", len(info.get("indices", ())))),
+            residue_count=int(info.get("residue_count", 0)),
+            chain_count=int(info.get("chain_count", 0)),
+            chains=info.get("chains", ()),
+            has_ligands=has_ligands,
+        )
 
     def _selection_indices(self):
         if not self.current:
@@ -2136,6 +2421,10 @@ class WorkflowPanel(QtWidgets.QWidget):
             if not self.current or self.current not in self.sessions:
                 raise ValueError("请先打开输入。")
             self.bridge.assert_current(self.current, allow_rigid_move=True)
+            if self.edit_mode.currentIndex() == 1 and self.operations.is_guided_workflow():
+                wf_id, params = self.operations.guided_workflow_spec()
+                self._on_guided_workflow(wf_id, params)
+                return
             indices = self._current_selection_indices_safe()
             view = self.sessions[self.current]["view"]
             editor = self.conditions if self.edit_mode.currentIndex() == 0 else self.operations
@@ -2143,6 +2432,266 @@ class WorkflowPanel(QtWidgets.QWidget):
             self.edit_operation(operation, payload)
         except Exception as error:
             self._error(error)
+
+    def _on_quick_recipe(self, recipe_id: str):
+        """1-click compound role recipe (Hold Fixed, Backbone Only, Redesign, Keep Sequence)."""
+        try:
+            sid = self.current
+            if not sid or sid not in self.sessions:
+                raise ValueError("请先打开输入结构。")
+            indices = self._current_selection_indices_safe()
+            if not indices:
+                raise ValueError("请先在 PyMOL 中选择至少一个原子或残基。")
+            view = self.sessions[sid]["view"]
+            scope = self.scope.currentData() or "residue"
+            ops, summary_msg = build_role_recipe_ops(
+                recipe_id,
+                indices,
+                scope,
+                view["revision"],
+                schema_conditions=self.capabilities.get("conditions"),
+            )
+            self.edit_batch_operations(ops, summary_msg, operation_tag=f"recipe:{recipe_id}")
+        except Exception as error:
+            self._error(error)
+
+    def _on_quick_operation(self, op_id: str, payload: dict):
+        """1-click direct structure operation from OperationEditor chips."""
+        try:
+            sid = self.current
+            if not sid or sid not in self.sessions:
+                raise ValueError("请先打开输入结构。")
+            view = self.sessions[sid]["view"]
+            req_payload = dict(payload or {})
+            if op_id == "conditions/reset":
+                ok = confirm_destructive(
+                    self,
+                    "重置全部设计条件",
+                    "此操作将清除整个结构上的所有设计条件并恢复服务端默认值（可通过「撤销」恢复）。是否继续？",
+                    confirm_text="确认重置",
+                    cancel_text="取消",
+                )
+                if not ok:
+                    return
+                req_payload["expected_revision"] = int(view["revision"])
+            self.edit_operation(op_id, req_payload)
+        except Exception as error:
+            self._error(error)
+
+    def _on_guided_workflow(self, workflow_id: str, params: dict):
+        """Run compound guided workflows ported from AtomWorks Studio Web."""
+        try:
+            sid = self.current
+            if not sid or sid not in self.sessions:
+                raise ValueError("请先打开输入结构。")
+            if workflow_id == "combine_local_cif":
+                self._combine_local_cif()
+                return
+            obj_name = self.bridge.assert_current(sid, allow_rigid_move=True)
+            view = self.sessions[sid]["view"]
+            atom_ids = view.get("atom_ids") or []
+            placeholders = getattr(self.bridge, "placeholders", {}).get(sid, ())
+            atoms_meta = extract_atoms_meta_from_pymol(obj_name, atom_ids, placeholders)
+
+            if workflow_id == "replace_with_segment":
+                indices = self._current_selection_indices_safe(expand_scope=True)
+                ops, summary_msg = build_replace_with_segment_ops(
+                    atoms_meta,
+                    indices,
+                    minimum=int(params.get("minimum", 5)),
+                    maximum=int(params.get("maximum", 15)),
+                )
+            elif workflow_id == "scaffold_motif":
+                indices = self._current_selection_indices_safe(expand_scope=True)
+                ops, summary_msg = build_motif_scaffold_ops(
+                    atoms_meta,
+                    indices,
+                    int(view["revision"]),
+                    spread=float(params.get("spread", 0.25)),
+                    sidechains_only=bool(params.get("sidechains_only", False)),
+                    unindexed=bool(params.get("unindexed", False)),
+                    total_min=params.get("total_min"),
+                    total_max=params.get("total_max"),
+                )
+            elif workflow_id == "design_around_ligand":
+                ops, summary_msg = build_ligand_binder_ops(
+                    atoms_meta,
+                    int(view["revision"]),
+                    remove_protein=bool(params.get("remove_protein", True)),
+                    pose_fixed=bool(params.get("pose_fixed", True)),
+                    minimum=int(params.get("minimum", 100)),
+                    maximum=int(params.get("maximum", 150)),
+                    chain_type=str(params.get("chain_type") or "polypeptide(L)"),
+                )
+            else:
+                raise ValueError(f"未知的引导式流程：{workflow_id}")
+            self.edit_batch_operations(ops, summary_msg, operation_tag=f"workflow:{workflow_id}")
+        except Exception as error:
+            self._error(error)
+
+    def _combine_local_cif(self):
+        """Import a local CIF/PDB into a temporary session on the same endpoint and combine into active session."""
+        sid = self.current
+        if not sid or sid not in self.sessions:
+            raise ValueError("请先打开输入结构。")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "选择要合并的结构文件", "", "结构文件 (*.cif *.mmcif *.pdb)"
+        )
+        if not path:
+            return
+        file = Path(path)
+        if file.stat().st_size > 32 * 1024 * 1024:
+            raise ValueError("输入超过 32 MiB。")
+        if file.suffix.lower() == ".pdb":
+            temp_obj = f"_rfd4_combine_{uuid.uuid4().hex[:8]}"
+            try:
+                cmd.load(str(file), temp_obj, state=1)
+                cif_text = cmd.get_str("cif", f"model {temp_obj}", state=1)
+            finally:
+                if temp_obj in cmd.get_names("objects"):
+                    cmd.delete(temp_obj)
+        else:
+            cif_text = file.read_text(encoding="utf-8")
+
+        ep_url = self._endpoint_for_session(sid)
+        api = self._api_for_endpoint(ep_url)
+        revision = int(self.sessions[sid]["view"]["revision"])
+        parse_opts = self.parse_options()
+
+        def combine_work():
+            tmp = api.create_session(cif=cif_text, name=file.name, parse_options=parse_opts)
+            tmp_sid = tmp["session_id"]
+            res = api.edit(sid, revision, "combine", {"session_ids": [tmp_sid]})
+            if isinstance(res, dict) and "cif" in res and "atom_ids" in res and "structure" in res:
+                return res
+            return api.view(res["session_id"])
+
+        def done(view):
+            still_active = (self.current == sid)
+            self._activate_view(view, operation="combine", payload={"file": file.name}, endpoint_url=ep_url, make_current=still_active)
+            self.feedback_bar.show_transient(f"已合并本地结构：{file.name}")
+
+        self.request(
+            combine_work,
+            done,
+            f"正在导入并合并 {file.name}…",
+            domain="edit",
+        )
+
+    def _on_aux_action(self, action_id: str):
+        """Handle PyMOL-native helper actions triggered from OperationEditor forms."""
+        try:
+            display_key = self.active_display_key()
+            if not display_key or display_key not in self.bridge.objects:
+                raise ValueError("请先打开一个结构。")
+            obj = self.bridge.objects[display_key]
+            if obj not in cmd.get_names("objects"):
+                raise ValueError("当前 PyMOL 对象不存在，请重新同步。")
+
+            if action_id == "measure_distance":
+                if not self.current or self.current not in self.sessions:
+                    raise ValueError("请先打开输入结构。")
+                indices = self._current_selection_indices_safe(expand_scope=False)
+                if len(indices) != 2:
+                    raise ValueError(f"读取距离需要恰好选择 2 个原子（当前已选 {len(indices)} 个）。")
+                atom_ids = self.sessions[self.current]["view"]["atom_ids"]
+                id1, id2 = atom_ids[indices[0]], atom_ids[indices[1]]
+                dist = float(cmd.get_distance(f"model {obj} and id {id1}", f"model {obj} and id {id2}"))
+                self.operations.set_measured_distance(dist)
+                self.feedback_bar.show_transient(f"已读取当前原子距离：{dist:.3f} Å")
+            elif action_id == "inspect_bonds":
+                expr = self.selection.text().strip() or "sele"
+                if expr == "sele" and "sele" not in cmd.get_names("selections"):
+                    raise ValueError("请先在 PyMOL 中选择至少一个原子。")
+                sel_ids: set[int] = set()
+                cmd.iterate(f"({expr}) and model {obj}", "out.add(int(ID))", space={"out": sel_ids})
+                if not sel_ids:
+                    raise ValueError("当前选择在目标结构中未命中任何原子。")
+                model = cmd.get_model(f"model {obj}")
+                lines = []
+                for bond in model.bond:
+                    a1 = model.atom[bond.index[0]]
+                    a2 = model.atom[bond.index[1]]
+                    if int(a1.id) in sel_ids or int(a2.id) in sel_ids:
+                        lines.append(
+                            f"{a1.chain}:{a1.resn}{a1.resi}.{a1.name} (id {a1.id}) "
+                            f"-[{bond.order}]- "
+                            f"{a2.chain}:{a2.resn}{a2.resi}.{a2.name} (id {a2.id})"
+                        )
+                text = "\n".join(lines) if lines else "所选原子未检测到共价连接键。"
+                self._set_report(text, len(lines))
+                self.report_toggle.setText(f"详情 · {len(lines)} 条键")
+                self.feedback_bar.show_transient(f"检测到 {len(lines)} 条相关连接键（已写入详情）")
+            elif action_id == "toggle_charges":
+                self._charges_shown = not self._charges_shown
+                if self._charges_shown:
+                    cmd.label(
+                        f"model {obj}",
+                        "('%+d' % formal_charge) if formal_charge else ''",
+                    )
+                    self.feedback_bar.show_transient("已显示非零形式电荷标签")
+                else:
+                    cmd.label(f"model {obj}", "''")
+                    self.feedback_bar.show_transient("已隐藏形式电荷标签")
+        except Exception as error:
+            self._error(error)
+
+    def edit_batch_operations(
+        self,
+        operations: list[tuple[str, dict]],
+        success_msg: str,
+        *,
+        operation_tag: str = "batch",
+        target_sid: Optional[str] = None,
+        target_revision: Optional[int] = None,
+        target_endpoint: Optional[str] = None,
+    ) -> bool:
+        """Execute a multi-step compound edit atomically via ApiClient.edit_batch (P2 or P1 fallback)."""
+        sid = target_sid or self.current
+        if not sid or sid not in self.sessions:
+            self._error(ValueError("请先打开输入。"))
+            return False
+        ep_url = _norm_url(target_endpoint or self._endpoint_for_session(sid))
+        try:
+            api = self._api_for_endpoint(ep_url)
+            self.bridge.assert_current(sid, allow_rigid_move=True)
+        except Exception as error:
+            self._error(error)
+            return False
+        revision = int(target_revision) if target_revision is not None else int(self.sessions[sid]["view"]["revision"])
+
+        def run_batch():
+            atomic = operation_tag == "contig" and len(operations) > 1 and any(
+                op == "delete" for op, _ in operations
+            )
+            res = api.edit_batch(sid, revision, operations, require_atomic=atomic)
+            if isinstance(res, dict) and "cif" in res and "atom_ids" in res and "structure" in res:
+                return res
+            return api.view(res.get("session_id", sid))
+
+        def done(view):
+            self.preview.set_draft_layers(())
+            still_active = (self.current == sid)
+            self._activate_view(
+                view,
+                operation=operation_tag,
+                payload={"steps": len(operations)},
+                endpoint_url=ep_url,
+                make_current=still_active,
+            )
+            if still_active:
+                self.feedback_bar.show_transient(success_msg)
+                if operation_tag != "contig" and not self.preview_button.isChecked() and not self._preview_user_closed:
+                    self.preview_button.setChecked(True)
+            else:
+                self.feedback_bar.show_transient(f"后台会话已完成更新：{success_msg}")
+
+        return self.request(
+            run_batch,
+            done,
+            f"正在执行批量编辑（{len(operations)} 步）…",
+            domain="edit",
+        )
 
     def edit_operation(
         self,
@@ -2247,7 +2796,11 @@ class WorkflowPanel(QtWidgets.QWidget):
                     self.feedback_bar.show_transient(msg, action_text="撤销", on_action=_undo_bound)
                 else:
                     self.feedback_bar.show_transient(msg)
-                if operation in ("conditions", "groups", "centroids", "distance-restraints") and not self.preview_button.isChecked():
+                if (
+                    operation in ("conditions", "groups", "centroids", "distance-restraints")
+                    and not self.preview_button.isChecked()
+                    and not self._preview_user_closed
+                ):
                     self.preview_button.setChecked(True)
             else:
                 self.feedback_bar.show_transient(f"后台会话已完成更新：{msg}")
@@ -2362,6 +2915,37 @@ class WorkflowPanel(QtWidgets.QWidget):
             if stride > 0:
                 self.trajectory_stride.setValue(stride)
             self._on_generation_params_changed()
+
+            # Also apply saved condition rules if included and user enabled them
+            rules = preset.get("condition_rules") or []
+            apply_rules = bool(preset.get("_apply_condition_rules", False))
+            if apply_rules and rules and self.current and self.current in self.sessions:
+                view = self.sessions[self.current]["view"]
+                max_idx = len(view.get("atom_ids") or ())
+                ops = []
+                for rule in rules:
+                    cond = rule.get("condition")
+                    indices = [int(i) for i in (rule.get("atom_indices") or ()) if 0 <= int(i) < max_idx]
+                    if not cond or not indices:
+                        continue
+                    val = rule.get("value")
+                    ops.append((
+                        "conditions",
+                        {
+                            "condition": cond,
+                            "atom_indices": indices,
+                            "scope": "atom",
+                            "expected_revision": int(view["revision"]),
+                            "enabled": True,
+                            "value": None if isinstance(val, bool) else val,
+                        },
+                    ))
+                if ops:
+                    self.edit_batch_operations(
+                        ops,
+                        f"已应用预设「{preset.get('name', '')}」的 {len(ops)} 条设计条件规则",
+                        operation_tag="preset_rules",
+                    )
 
         if self._revision_dialog is not None:
             self._revision_dialog.close()
@@ -2863,27 +3447,16 @@ class WorkflowPanel(QtWidgets.QWidget):
 
         target_ep = known_ep
         if not target_ep:
-            connected_eps = [
-                st.config.url
-                for st in self.pool.states()
-                if st.connected and st.config.enabled and st.api is not None and not getattr(st.api, "closed", False)
-            ]
-            if len(connected_eps) > 1:
-                chosen, ok = QtWidgets.QInputDialog.getItem(
-                    self,
-                    "选择任务所属节点",
-                    "本地记录中未找到该任务 ID，请选择要查询的算力节点：",
-                    connected_eps,
-                    0,
-                    False,
-                )
-                if not ok or not chosen:
-                    return
-                target_ep = chosen
-            elif connected_eps:
-                target_ep = connected_eps[0]
+            chosen_ep = self.recover_endpoint.currentData() if self.recover_endpoint.count() > 0 else ""
+            if chosen_ep:
+                target_ep = str(chosen_ep)
             else:
-                target_ep = self.api.base_url if self.api else ""
+                connected_eps = [
+                    st.config.url
+                    for st in self.pool.states()
+                    if st.connected and st.config.enabled and st.api is not None and not getattr(st.api, "closed", False)
+                ]
+                target_ep = connected_eps[0] if connected_eps else (self.api.base_url if self.api else "")
 
         try:
             api = self._api_for_endpoint(target_ep)
@@ -3220,6 +3793,7 @@ class WorkflowPanel(QtWidgets.QWidget):
                 self.preview.clear(restore_default_style=True)
             self.bridge.activate(key)
             self._active_local_key = key
+            self.readonly_label.setText(f"只读候选预览：{record['label']}（编辑请返回输入）")
             self._last_loaded_candidate_key = (
                 str(record.get("batch_id", "")),
                 str(record["job_id"]),
@@ -3233,6 +3807,47 @@ class WorkflowPanel(QtWidgets.QWidget):
                 self._restore_result_tree_selection(fallback_item=fallback_item)
             self._error(error)
             return False
+
+    def highlight_motif_sidechains(self):
+        """Show fixed/motif residue side chains as sticks on the active structure (Web Studio feature)."""
+        try:
+            display_key = self.active_display_key()
+            if not display_key or display_key not in self.bridge.objects:
+                raise ValueError("请先打开结构或选择一个候选设计。")
+            obj = self.bridge.objects[display_key]
+            if obj not in cmd.get_names("objects"):
+                raise ValueError("当前 PyMOL 对象不存在。")
+            motif_indices: set[int] = set()
+            for lyr in self.preview_layers:
+                if lyr.key in ("coordinate", "sequence", "hotspot"):
+                    motif_indices.update(lyr.indices)
+            if self.current and self.current in self.sessions and motif_indices:
+                view = self.sessions[self.current]["view"]
+                atom_ids = view.get("atom_ids") or []
+                in_obj = self.bridge.objects.get(self.current)
+                res_pairs: set[tuple[str, str]] = set()
+                if in_obj and in_obj in cmd.get_names("objects"):
+                    id_set = {atom_ids[i] for i in motif_indices if 0 <= i < len(atom_ids)}
+                    cmd.iterate(
+                        f"model {in_obj}",
+                        "out.add((chain, resi)) if int(ID) in ids else None",
+                        space={"out": res_pairs, "ids": id_set},
+                    )
+                if res_pairs:
+                    clause = " or ".join(
+                        f"(chain {c} and resi {r})" if c else f"(resi {r})"
+                        for c, r in sorted(res_pairs)
+                    )
+                    sel = f"model {obj} and ({clause}) and not (name N+C+O+OXT)"
+                    cmd.show("sticks", sel)
+                    cmd.util.cnc(sel)
+                    self.feedback_bar.show_transient(f"已高亮 {len(res_pairs)} 个 Motif/固定残基侧链")
+                    return
+            # Fallback: show hetatm & polar sticks if no motif layers recorded
+            cmd.show("sticks", f"model {obj} and (hetatm and not solvent)")
+            self.feedback_bar.show_transient("当前无 Motif 条件图层，已改为高亮配体侧链（Sticks）")
+        except Exception as error:
+            self._error(error)
 
     def open_selected_result(self):
         item = self.result_tree.currentItem()
@@ -3571,6 +4186,7 @@ class WorkflowPanel(QtWidgets.QWidget):
         self._connection_gen += 1
         self.timer.stop()
         self.selection_timer.stop()
+        self._reset_contig()
         pending = list(self._callbacks.values())
         self._callbacks.clear()
         for entry in pending:

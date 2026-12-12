@@ -152,6 +152,14 @@ class ThemeTokens:
     viz_cavity_recess: str
     viz_cavity_enclosed: str
     viz_group_tones: Tuple[Tuple[str, str], ...]
+    # Solid track fills also serve as foregrounds on the canvas.
+    contig_fixed: str
+    contig_backbone: str
+    contig_keep_seq: str
+    contig_free: str
+    contig_hotspot: str
+    contig_segment: str
+    contig_ligand: str
     icon_default: str
     icon_disabled: str
     scrollbar_thumb: str
@@ -242,6 +250,13 @@ LIGHT_THEME = ThemeTokens(
         ("#fbe1de", "#8d2424"),
         ("#eceff2", "#46515c"),
     ),
+    contig_fixed="#305bb8",
+    contig_backbone="#00746b",
+    contig_keep_seq="#8044a8",
+    contig_free="#616c7a",
+    contig_hotspot="#c51d43",
+    contig_segment="#a14a08",
+    contig_ligand="#426e28",
     icon_default="#4d6e96",
     icon_disabled="#8894a0",
     scrollbar_thumb="#9ba5af",
@@ -331,6 +346,13 @@ DARK_THEME = ThemeTokens(
         ("#512f33", "#ffc0bc"),
         ("#3a3f47", "#c6ced8"),
     ),
+    contig_fixed="#8eb4ff",
+    contig_backbone="#57d6bd",
+    contig_keep_seq="#d2a2ff",
+    contig_free="#b4bfcc",
+    contig_hotspot="#ff7f97",
+    contig_segment="#ffba69",
+    contig_ligand="#a4d77e",
     icon_default="#9bbce0",
     icon_disabled="#6d747e",
     scrollbar_thumb="#68707a",
