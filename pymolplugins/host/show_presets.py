@@ -489,7 +489,8 @@ class ShowPresetsDialog(QtWidgets.QDialog):
             return followup
         if not isinstance(followup, CandidateCavity):
             self.structure_undo.setEnabled(True)
-            self.jobs.warnings.append(f"{self.preset.currentText()} applied to {owner}.")
+            message = followup if isinstance(followup, str) else f"{self.preset.currentText()} applied to {owner}."
+            self.jobs.warnings.append(message)
             return
         try:
             compute, draw_cavity = prepare_candidate_cavity(cmd, followup)

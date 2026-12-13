@@ -642,6 +642,32 @@ class RealPyMOLPresentationTests(unittest.TestCase):
         self.assertEqual(cmd.get_names("objects"), ["complex"])
         self.assertEqual(cmd.count_atoms("%complex and rep surface"), cmd.count_atoms("%complex"))
 
+    def test_chain_surface_cutoff_limits_both_faces_in_one_object(self):
+        cmd = self.cmd
+        cmd.read_pdbstr(_TWO_CHAIN_PDB, "pair")
+        cmd.pseudoatom("pair", chain="Z", pos=[80, 0, 0], elem="C")
+        cmd.pseudoatom("unrelated", chain="X", pos=[80, 0, 0], elem="C")
+        cmd.pseudoatom("pair", chain="H", pos=[80, 0, 0], elem="H")
+        for cutoff, expected in ((3, {"A": 3, "B": 4}), (4.25, {"A": 6, "B": 7}), (1, {})):
+            command = presets.show_preset_command("chain_surface", "pair", cutoff=cutoff)
+            notice = presets.execute_review_command(command, cmd, exclusive=True)
+            names = presets.review_view_overlays(cmd, "pair")
+            self.assertEqual(set(cmd.get_names("objects")), names | {"pair", "unrelated"})
+            self.assertEqual(cmd.get_names("selections"), [])
+            visible = {}
+            for name in names:
+                chain, = cmd.get_chains(name)
+                visible[chain] = cmd.count_atoms(f"%{name} and rep surface")
+                # The entire chain still defines the molecular surface around the patch.
+                self.assertEqual(cmd.count_atoms(name), cmd.count_atoms(f"%pair and chain {chain}"))
+            self.assertEqual(visible, expected)
+            if not expected:
+                self.assertIn("No interchain contacts", notice)
+        self.assertTrue(presets.undo_review_view(cmd, "pair"))
+        for invalid in ("0", "-1", "nan", "inf"):
+            with self.assertRaises(ValueError):
+                presets.parse_review_command(f"pp_view chain_surface,pair,cutoff={invalid}", cmd)
+
     def test_multi_reference_reconcile_scene_and_hidden_toggle_in_real_pymol(self):
         self.cmd.read_pdbstr(_TWO_CHAIN_PDB, "cand")
         self.cmd.read_pdbstr(_TWO_CHAIN_PDB, "ref1")

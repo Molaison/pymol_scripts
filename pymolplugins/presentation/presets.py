@@ -63,6 +63,7 @@ VIEW_DEFAULT_OPTIONS = {
     "surface": "0",
     "transparency": "0.5",
     "nucleic": "1",
+    "cutoff": "",
 }
 
 
@@ -117,12 +118,15 @@ def show_preset_command(
     surface=VIEW_DEFAULT_OPTIONS["surface"],
     transparency=VIEW_DEFAULT_OPTIONS["transparency"],
     nucleic=VIEW_DEFAULT_OPTIONS["nucleic"],
+    cutoff=VIEW_DEFAULT_OPTIONS["cutoff"],
 ):
     if view not in SHOW_PRESETS and view not in _OVERVIEW_ALIASES:
         raise ValueError("Choose " + ", ".join(SHOW_PRESETS))
     options = ()
     if view == "chain_surface":
         options = (f"transparency={transparency}",)
+        if cutoff != "":
+            options += (f"cutoff={_contact_cutoff(cutoff)}",)
     if view in ("interface", "mass"):
         options = (
             mode,
@@ -155,9 +159,9 @@ def _preset_fields(name, raw):
             defaults[key] = value
         else:
             defaults[keys[index]] = option
-    mode, radius, scope, target, binder, surface, transparency, nucleic = defaults.values()
+    mode, radius, scope, target, binder, surface, transparency, nucleic, cutoff = defaults.values()
     if view == "chain_surface":
-        return view, source, (_surface_alpha(transparency),)
+        return view, source, (_surface_alpha(transparency), _contact_cutoff(cutoff))
     if view == "overview":
         return view, source, (as_bool(surface), _surface_alpha(transparency), as_bool(nucleic))
     if view == "interface":
@@ -177,6 +181,12 @@ def _preset_fields(name, raw):
 
 def _surface_alpha(value):
     return as_float(value, minimum=0, maximum=1, name="surface transparency")
+
+
+def _contact_cutoff(value):
+    if value == "":
+        return None
+    return as_float(value, minimum=0.01, name="interchain contact distance (Å)")
 
 
 def _chain_arg(source, value, api):
@@ -315,8 +325,9 @@ def execute_review_command(line, api, *, exclusive=False, cavity_runner=None):
     followup = draw_review_view(
         api, source, action, draw, compute() if compute else None, exclusive=exclusive
     )
-    if isinstance(followup, MembraneNotice):
-        print(followup.text.translate(str.maketrans({"Å": "A", "–": "-", "·": "|"})))
+    if isinstance(followup, (str, MembraneNotice)):
+        text = followup if isinstance(followup, str) else followup.text
+        print(text.translate(str.maketrans({"Å": "A", "–": "-", "·": "|"})))
         return followup
     if isinstance(followup, CandidateCavity):
         prepare_fn = (
@@ -731,18 +742,48 @@ def _show_mass(api, source, chains):
         api.show("cartoon", chain)
 
 
-def _surface_overlay(api, source, selection, state, transparency, label):
+def _surface_overlay(api, source, selection, state, transparency, label, *, show=True):
     name = api.get_unused_name(f"{source}_{label}_surface")
     api.create(name, selection, source_state=state, target_state=1, zoom=0)
     api.hide("everything", f"%{name}")
     api.set("transparency", transparency, name)
-    api.show("surface", f"%{name}")
+    if show:
+        api.show("surface", f"%{name}")
     return name
 
 
-def _show_chain_surface(api, source, transparency):
+def _show_contact_patches(api, names, cutoff):
+    """Limit visibility to heavy atoms near a different chain of this object."""
+    pool = api.get_unused_name("_pp_chain_heavy")
+    patch = api.get_unused_name("_pp_chain_contacts")
+    visible = 0
+    try:
+        # All copies use state 1. Exclude the original and any unrelated scene objects.
+        copies = " or ".join(f"%{name}" for name in names)
+        api.select(pool, f"({copies}) and not hydro", enable=0)
+        for name in names:
+            local = f"(%{pool} and %{name})"
+            others = f"(%{pool} and not %{name})"
+            count = api.select(patch, f"{local} within {cutoff} of {others}", state=1, enable=0)
+            if not count:
+                api.delete(name)
+                continue
+            # Keep the rest of the chain in the surface calculation to avoid cut faces.
+            api.set("surface_mode", 2, name)
+            api.set("surface_proximity", 0, name)
+            api.show("surface", f"%{patch}")
+            visible += 1
+    finally:
+        api.delete(patch)
+        api.delete(pool)
+    return visible
+
+
+def _show_chain_surface(api, source, transparency, cutoff=None):
     """Calculate each chain's surface in isolation, including its buried faces."""
     state = api.get_object_state(source)
+    if cutoff is not None and state == 0:
+        state = min(api.get_state(), api.count_states(source))
     indices = {}
     carbon_colors = {}
 
@@ -762,20 +803,26 @@ def _show_chain_surface(api, source, transparency):
     palettes = {frozenset(colors) for colors in carbon_colors.values()}
     color_by_chain = len(indices) > 1 and len(palettes) <= 1
     selection = api.get_unused_name("_pp_surface_atoms")
+    names = []
     for number, (chain, atoms) in enumerate(sorted(indices.items())):
         label = api.get_legal_name(chain) if chain else "blank"
         try:
             # Index lists also handle blank, case-sensitive and multi-character chain IDs.
             api.select_list(selection, source, atoms, mode="index")
             name = _surface_overlay(
-                api, source, f"%{selection}", state, transparency, f"chain_{label}"
+                api, source, f"%{selection}", state, transparency, f"chain_{label}",
+                show=cutoff is None,
             )
         finally:
             api.delete(selection)
         api.mask(f"%{name}")
         if color_by_chain:
             api.set("surface_color", reference_color(number), name)
+        names.append(name)
+    visible = len(names) if cutoff is None else _show_contact_patches(api, names, cutoff)
     api.hide("surface", f"%{source}")
+    if not visible:
+        return f"No interchain contacts within {cutoff:g} Å for {source}."
 
 
 def _show_overview(api, source, surface, transparency, nucleic):

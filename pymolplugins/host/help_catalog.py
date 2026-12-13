@@ -371,7 +371,7 @@ _COMMAND_ROWS = {
     "pp_view": (
         "Open Structure views, toggle Interactive focus, or apply overview, chain_surface, interface, membrane or mass to a loaded object.",
         "pp_view [PRESET, OBJECT [, mode=auto|protein|ligand] [, radius=4|6] "
-        "[, scope=nearby|interacting] [, target_chain=ID] [, binder_chain=ID] [, transparency=0..1]]",
+        "[, scope=nearby|interacting] [, target_chain=ID] [, binder_chain=ID] [, transparency=0..1] [, cutoff=Å]]",
         "pp_view interface, model, radius=6, target_chain=A, binder_chain=B",
         True,
         "Apply pp_view cartoon, OBJECT to clear preset overlays and show a basic view.",
@@ -1100,8 +1100,8 @@ _PRESET_ROWS = (
     (
         "chain_surface",
         ("surface by chain", "分链表面"),
-        "Show independent chain surfaces for the current state. Toggle each face in the object list.",
-        "pp_view chain_surface, model, transparency=0.5",
+        "Show independent chain surfaces. Set cutoff in Å to show only contacts between heavy atoms on different chains.",
+        "pp_view chain_surface, model, cutoff=5, transparency=0.5",
         "Select the source object in Scene view and click Undo view.",
         ("view", "surface", "interface"),
     ),

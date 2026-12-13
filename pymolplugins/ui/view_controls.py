@@ -20,6 +20,21 @@ class ViewLayers(QtWidgets.QWidget):
         self.transparency.setSuffix("%")
         self.transparency.setEnabled(False)
         self.surface.toggled.connect(self.transparency.setEnabled)
+        self.contacts_only = QtWidgets.QCheckBox("Interchain contacts only")
+        self.cutoff = QtWidgets.QDoubleSpinBox()
+        self.cutoff.setAccessibleName("Interchain contact distance")
+        self.cutoff.setRange(0.01, 999.99)
+        self.cutoff.setSingleStep(0.5)
+        self.cutoff.setValue(5.0)
+        self.cutoff.setSuffix(" Å")
+        self.cutoff.setEnabled(False)
+        self.contacts_only.toggled.connect(self.cutoff.setEnabled)
+        detail = (
+            "Show surface atoms within this distance of a heavy atom on another chain. "
+            "Solvent and hydrogens are excluded."
+        )
+        self.contacts_only.setToolTip(detail)
+        self.cutoff.setToolTip(detail)
         self.chain_hint = QtWidgets.QLabel(
             "Toggle individual chains in the PyMOL object list to inspect their contact surfaces."
         )
@@ -29,6 +44,7 @@ class ViewLayers(QtWidgets.QWidget):
         self.nucleic = QtWidgets.QCheckBox("Show DNA/RNA sticks")
         self.nucleic.setChecked(True)
         form.addRow(self.surface)
+        form.addRow(self.contacts_only, self.cutoff)
         form.addRow("Surface transparency", self.transparency)
         form.addRow(self.chain_hint)
         form.addRow(self.nucleic)
@@ -37,14 +53,22 @@ class ViewLayers(QtWidgets.QWidget):
         by_chain = view == "chain_surface"
         self.setVisible(view in {"overview", "interface", "chain_surface"})
         self.chain_hint.setVisible(by_chain)
+        self.contacts_only.setVisible(by_chain)
+        self.cutoff.setVisible(by_chain)
         self.surface.setVisible(not by_chain)
         self.transparency.setEnabled(by_chain or self.surface.isChecked())
         self.surface.setText("Show interface surface" if view == "interface" else "Show surface")
         self.nucleic.setVisible(view == "overview")
 
     def arguments(self):
-        return {"surface": self.surface.isChecked(), "transparency": str(self.transparency.value() / 100),
-                "nucleic": self.nucleic.isChecked()}
+        options = {
+            "surface": self.surface.isChecked(),
+            "transparency": str(self.transparency.value() / 100),
+            "nucleic": self.nucleic.isChecked(),
+        }
+        if not self.contacts_only.isHidden() and self.contacts_only.isChecked():
+            options["cutoff"] = self.cutoff.value()
+        return options
 
 
 class CavityControls(QtWidgets.QWidget):

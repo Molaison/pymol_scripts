@@ -39,6 +39,7 @@ def _build_command(
         surface=opts["surface"],
         transparency=opts["transparency"],
         nucleic=opts["nucleic"],
+        cutoff=opts["cutoff"],
     )
 
 
