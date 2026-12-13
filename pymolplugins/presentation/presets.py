@@ -19,7 +19,7 @@ from pymolplugins.interactions.interface_atoms import (
     show_interface_sticks,
 )
 from .membrane import MembraneNotice, draw_membrane, estimate_membrane
-from .reference_style import AppearanceSnapshot
+from .reference_style import AppearanceSnapshot, reference_color
 from .selections import CandidateCavity, LIPID_SELECTION, chain_selection
 
 
@@ -32,7 +32,7 @@ QUICK_VIEWS = {
     "membrane": "Membrane topology",
     "mass": "MASS",
 }
-SHOW_PRESETS = QUICK_VIEWS
+SHOW_PRESETS = {**QUICK_VIEWS, "chain_surface": "Surface by chain"}
 _OVERVIEW_ALIASES = {
     "cartoon": (False, 0.5, False),
     "surface": (True, 0.25, False),
@@ -121,6 +121,8 @@ def show_preset_command(
     if view not in SHOW_PRESETS and view not in _OVERVIEW_ALIASES:
         raise ValueError("Choose " + ", ".join(SHOW_PRESETS))
     options = ()
+    if view == "chain_surface":
+        options = (f"transparency={transparency}",)
     if view in ("interface", "mass"):
         options = (
             mode,
@@ -154,6 +156,8 @@ def _preset_fields(name, raw):
         else:
             defaults[keys[index]] = option
     mode, radius, scope, target, binder, surface, transparency, nucleic = defaults.values()
+    if view == "chain_surface":
+        return view, source, (_surface_alpha(transparency),)
     if view == "overview":
         return view, source, (as_bool(surface), _surface_alpha(transparency), as_bool(nucleic))
     if view == "interface":
@@ -251,6 +255,8 @@ def parse_review_command(line, api):
                 raise
         return _show_overview, source, (surface, transparency, nucleic)
     source = _source_object(api, source)
+    if view == "chain_surface":
+        return _show_chain_surface, source, args
     protein = f"%{source} and polymer.protein"
     if not api.count_atoms(protein):
         raise ValueError("This preset requires protein atoms")
@@ -304,7 +310,7 @@ def parse_review_command(line, api):
 
 def execute_review_command(line, api, *, exclusive=False, cavity_runner=None):
     source, action, compute, draw = prepare_review_command(line, api)
-    if action in (_show_overview, _draw_interface, _show_mass, draw_membrane):
+    if action in (_show_overview, _show_chain_surface, _draw_interface, _show_mass, draw_membrane):
         capture_review_view_base(api, source)
     followup = draw_review_view(
         api, source, action, draw, compute() if compute else None, exclusive=exclusive
@@ -731,6 +737,45 @@ def _surface_overlay(api, source, selection, state, transparency, label):
     api.hide("everything", f"%{name}")
     api.set("transparency", transparency, name)
     api.show("surface", f"%{name}")
+    return name
+
+
+def _show_chain_surface(api, source, transparency):
+    """Calculate each chain's surface in isolation, including its buried faces."""
+    state = api.get_object_state(source)
+    indices = {}
+    carbon_colors = {}
+
+    def collect(chain, index, elem, color):
+        indices.setdefault(chain, []).append(index)
+        if elem == "C":
+            carbon_colors.setdefault(chain, set()).add(color)
+
+    api.iterate_state(
+        state, f"%{source} and not solvent", "collect(chain, index, elem, color)",
+        space={"collect": collect},
+    )
+    if not indices:
+        raise ValueError("No non-solvent atoms in the current state.")
+
+    # Keep distinct input palettes. Give uniformly colored chains contrasting faces.
+    palettes = {frozenset(colors) for colors in carbon_colors.values()}
+    color_by_chain = len(indices) > 1 and len(palettes) <= 1
+    selection = api.get_unused_name("_pp_surface_atoms")
+    for number, (chain, atoms) in enumerate(sorted(indices.items())):
+        label = api.get_legal_name(chain) if chain else "blank"
+        try:
+            # Index lists also handle blank, case-sensitive and multi-character chain IDs.
+            api.select_list(selection, source, atoms, mode="index")
+            name = _surface_overlay(
+                api, source, f"%{selection}", state, transparency, f"chain_{label}"
+            )
+        finally:
+            api.delete(selection)
+        api.mask(f"%{name}")
+        if color_by_chain:
+            api.set("surface_color", reference_color(number), name)
+    api.hide("surface", f"%{source}")
 
 
 def _show_overview(api, source, surface, transparency, nucleic):

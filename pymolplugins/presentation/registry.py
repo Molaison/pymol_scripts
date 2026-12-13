@@ -101,6 +101,15 @@ BUILTIN_VIEW_SPECS = (
         tags=frozenset({"quick_view", "show_preset"}),
     ),
     ViewSpec(
+        id="chain_surface",
+        title="Surface by chain",
+        supports_reference=True,
+        preserve_heteroatom_colors=True,
+        tint_reference_context=False,
+        allows_camera_focus=False,
+        tags=frozenset({"show_preset", "surface"}),
+    ),
+    ViewSpec(
         id="interface",
         title="Interface & pocket",
         supports_reference=True,

@@ -14,7 +14,7 @@ from .presets import (
 from .reconciler import SceneReconciler
 
 
-BUILTIN_HANDLER_VIEWS = ("overview", "interface", "membrane", "mass")
+BUILTIN_HANDLER_VIEWS = ("overview", "interface", "membrane", "mass", "chain_surface")
 
 
 def _build_command(
@@ -65,7 +65,7 @@ def register_builtin_view_handlers(
     *,
     defaults: Optional[Mapping[str, object]] = None,
 ) -> SceneReconciler:
-    """Register real Stage 1 handlers for overview, interface, membrane, and mass."""
+    """Register the built-in structure view handlers."""
     for view_id in BUILTIN_HANDLER_VIEWS:
         if view_id in reconciler.views:
             reconciler.register_view_handler(

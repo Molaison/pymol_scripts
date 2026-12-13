@@ -154,8 +154,6 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.resize(560, 620)
         self.request = 0
         self._scene, self._reconciler = shared_preset_engine()
-        self._view_applied = False
-        self._view_applied_object = ""
         self._build()
         self.jobs = ViewJobs(self, self._is_current, self._prepare, self._draw)
         self.finished.connect(lambda _result: self.jobs.close())
@@ -349,7 +347,6 @@ class ShowPresetsDialog(QtWidgets.QDialog):
 
     def _object_changed(self):
         source = self.objects.currentData()
-        self._view_applied = bool(source) and self._view_applied_object == source
         self._refresh_scope()
         self.jobs.cancel()
         chains = cmd.get_chains(f"%{source} and polymer.protein") if source else []
@@ -393,7 +390,6 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.copy.setEnabled(ready)
         self.structure_undo.setEnabled(
             ready
-            and self._view_applied
             and (
                 self._reconciler.has_snapshot(current_target)
                 or review_view_undoable(cmd, current_target)
@@ -428,8 +424,6 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         if source in self._scene:
             self._reconciler.restore_object(cmd, source)
         undo_review_view(cmd, source)
-        self._view_applied = False
-        self._view_applied_object = ""
         self.structure_undo.setEnabled(False)
         self.quick_view_status.setText(f"{self.preset.currentText()} view cleared for {source}.")
 
@@ -464,14 +458,14 @@ class ShowPresetsDialog(QtWidgets.QDialog):
 
     def _draw(self, owner, source, action, draw, data, exclusive):
         if isinstance(data, MembraneNotice) and not data.placed:
-            self._view_applied = True
-            self._view_applied_object = source
             self.structure_undo.setEnabled(
                 self._reconciler.has_snapshot(source) or review_view_undoable(cmd, source)
             )
             return data
 
         self._scene.prune_missing(cmd)
+        if review_view_undoable(cmd, source):
+            undo_review_view(cmd, source)
         self._scene.register(
             SceneObject(source, SceneRole.PRIMARY, owner="show_presets"),
             api=cmd,
@@ -491,13 +485,9 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         )
         followup = captured[0] if captured else None
         if isinstance(followup, MembraneNotice):
-            self._view_applied = True
-            self._view_applied_object = source
             self.structure_undo.setEnabled(True)
             return followup
         if not isinstance(followup, CandidateCavity):
-            self._view_applied = True
-            self._view_applied_object = source
             self.structure_undo.setEnabled(True)
             self.jobs.warnings.append(f"{self.preset.currentText()} applied to {owner}.")
             return
@@ -514,14 +504,12 @@ class ShowPresetsDialog(QtWidgets.QDialog):
             if source in self._scene and created:
                 self._reconciler.track_derived(cmd, source, created, tags=("cavity",))
             self.cavities.show_result(rendered)
-            self._view_applied = True
-            self._view_applied_object = source
             self.structure_undo.setEnabled(True)
             return "", rendered.tooltip
 
         self.jobs.start_cavity(followup.title, compute, show_cavity)
 
-def show_presets(tab=None, source=None, palette=None):
+def show_presets(tab=None, source=None, palette=None, preset=None):
     from pymol.gui import get_qtwindow
 
     if not isinstance(QtWidgets.QApplication.instance(), QtWidgets.QApplication):
@@ -539,6 +527,8 @@ def show_presets(tab=None, source=None, palette=None):
         _dialog.appearance_objects.set_objects(loaded_molecules(cmd), [source])
     if tab is not None:
         _dialog.tabs.setCurrentIndex({"structure": 0, "color": 1, "lighting": 2}[tab])
+    if preset is not None:
+        _dialog.preset.setCurrentIndex(_dialog.preset.findData(preset))
     if palette is not None:
         control = _dialog.color_page.preset
         control.setCurrentIndex(control.findData(palette))

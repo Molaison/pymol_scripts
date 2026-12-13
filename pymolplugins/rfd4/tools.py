@@ -57,6 +57,12 @@ class ViewTools(QtWidgets.QDialog):
         self.charge_labels.toggled.connect(self._toggle_charge_labels)
         disp_form.addRow("表示方式", self.representation)
         disp_form.addRow(self.visible)
+        self.chain_surface_button = QtWidgets.QPushButton("分链表面…")
+        self.chain_surface_button.setAutoDefault(False)
+        self.chain_surface_button.clicked.connect(
+            lambda: self._open_appearance("structure", preset="chain_surface")
+        )
+        disp_form.addRow(self.chain_surface_button)
         disp_form.addRow(self.sequence_view)
         disp_form.addRow(self.charge_labels)
 
@@ -270,14 +276,14 @@ class ViewTools(QtWidgets.QDialog):
         except Exception as error:
             self.error_banner.show_message(str(error))
 
-    def _open_appearance(self, tab):
+    def _open_appearance(self, tab, **options):
         from pymolplugins.core.ui_actions import invoke_ui_action
 
         try:
             self.error_banner.clear()
             display_key = self._active_display_key()
             source = self._resolve_display_object(display_key)
-            invoke_ui_action("show_presets", tab=tab, source=source)
+            invoke_ui_action("show_presets", tab=tab, source=source, **options)
         except Exception as error:
             self.error_banner.show_message(str(error))
             return

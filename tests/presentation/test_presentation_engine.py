@@ -617,6 +617,31 @@ class RealPyMOLPresentationTests(unittest.TestCase):
         self.cmd.iterate("%complex", "atoms[index] = (color, reps)", space={"atoms": after_atoms})
         self.assertEqual(after_atoms, orig_atoms)
 
+    def test_chain_surfaces_include_buried_faces_and_restore_original_surface(self):
+        cmd = self.cmd
+        cmd.read_pdbstr(_TWO_CHAIN_PDB, "complex")
+        cmd.show("surface", "%complex")
+        cmd.set("dot_solvent", 1)
+        combined_area = cmd.get_area("%complex")
+        original_view = cmd.get_view()
+        command = presets.show_preset_command("chain_surface", "complex", transparency=0.35)
+        for _ in range(2):
+            presets.execute_review_command(command, cmd, exclusive=True)
+            names = presets.review_view_overlays(cmd, "complex")
+            self.assertEqual(len(names), 2)
+            self.assertEqual(set(cmd.get_names("objects")), names | {"complex"})
+            self.assertEqual(presets.loaded_molecules(cmd), ["complex"])
+            self.assertEqual(cmd.count_atoms("%complex and rep surface"), 0)
+            self.assertGreater(sum(cmd.get_area("%" + n) for n in names), combined_area)
+            self.assertEqual({tuple(cmd.get_chains(n)) for n in names}, {("A",), ("B",)})
+            for name in names:
+                self.assertEqual(cmd.count_atoms("%" + name + " and rep surface"), cmd.count_atoms(name))
+                self.assertAlmostEqual(cmd.get_setting_float("transparency", name), 0.35)
+        self.assertEqual(cmd.get_view(), original_view)
+        self.assertTrue(presets.undo_review_view(cmd, "complex"))
+        self.assertEqual(cmd.get_names("objects"), ["complex"])
+        self.assertEqual(cmd.count_atoms("%complex and rep surface"), cmd.count_atoms("%complex"))
+
     def test_multi_reference_reconcile_scene_and_hidden_toggle_in_real_pymol(self):
         self.cmd.read_pdbstr(_TWO_CHAIN_PDB, "cand")
         self.cmd.read_pdbstr(_TWO_CHAIN_PDB, "ref1")

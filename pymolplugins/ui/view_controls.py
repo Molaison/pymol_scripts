@@ -20,14 +20,25 @@ class ViewLayers(QtWidgets.QWidget):
         self.transparency.setSuffix("%")
         self.transparency.setEnabled(False)
         self.surface.toggled.connect(self.transparency.setEnabled)
+        self.chain_hint = QtWidgets.QLabel(
+            "Toggle individual chains in the PyMOL object list to inspect their contact surfaces."
+        )
+        self.chain_hint.setWordWrap(True)
+        self.chain_hint.setProperty("role", "muted")
+        self.chain_hint.hide()
         self.nucleic = QtWidgets.QCheckBox("Show DNA/RNA sticks")
         self.nucleic.setChecked(True)
         form.addRow(self.surface)
         form.addRow("Surface transparency", self.transparency)
+        form.addRow(self.chain_hint)
         form.addRow(self.nucleic)
 
     def set_view(self, view):
-        self.setVisible(view in {"overview", "interface"})
+        by_chain = view == "chain_surface"
+        self.setVisible(view in {"overview", "interface", "chain_surface"})
+        self.chain_hint.setVisible(by_chain)
+        self.surface.setVisible(not by_chain)
+        self.transparency.setEnabled(by_chain or self.surface.isChecked())
         self.surface.setText("Show interface surface" if view == "interface" else "Show surface")
         self.nucleic.setVisible(view == "overview")
 
