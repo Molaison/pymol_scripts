@@ -164,6 +164,9 @@ class StructureAnnotatorStateStoreTests(unittest.TestCase):
             with open(upper, "w", encoding="utf-8") as handle:
                 handle.write("structure_path,id\nb.pdb,b\n")
 
+            if os.path.samefile(lower, upper):
+                self.skipTest('filesystem cannot represent case-distinct CSV siblings')
+
             lower_id = csv_dataset_id(lower)
             upper_id = csv_dataset_id(upper)
             self.assertNotEqual(lower_id, upper_id)

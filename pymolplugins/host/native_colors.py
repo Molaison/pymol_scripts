@@ -68,7 +68,11 @@ def _add_apply_to_target(form, api):
 
 def install_color_dialog():
     """Adapt the current native Colors form before its signal handlers are connected."""
-    from pymol.gui import get_qtwindow
+    try:
+        from pymol.gui import get_qtwindow
+    except ImportError:
+        # Console-only hosts still register the commands and menus.
+        return
 
     window = get_qtwindow()
     if window is None or not hasattr(window, "load_form"):

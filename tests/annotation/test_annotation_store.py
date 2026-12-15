@@ -67,6 +67,9 @@ class RowAnnotationStoreTests(unittest.TestCase):
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write("structure_path\nmodel.pdb\n")
 
+            if os.path.samefile(lower, upper):
+                self.skipTest('filesystem cannot represent case-distinct CSV siblings')
+
             lower_sidecar = annotation_sidecar_path(lower)
             upper_sidecar = annotation_sidecar_path(upper)
 

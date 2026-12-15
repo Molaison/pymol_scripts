@@ -8,6 +8,7 @@ the same controller to Host PyMOL.
 from __future__ import annotations
 
 from collections import defaultdict
+from contextvars import ContextVar
 from dataclasses import dataclass, replace as replace_fields
 from functools import wraps
 import hashlib
@@ -2546,8 +2547,13 @@ class InteractionController:
 _CONTROLLER: Optional[InteractionController] = None
 
 
+_console_api = ContextVar("interaction_console_api", default=None)
+
+
 def get_controller(cmd_api: Any = None) -> InteractionController:
     global _CONTROLLER
+    if cmd_api is None:
+        cmd_api = _console_api.get()
     if cmd_api is not None:
         selected = cmd_api
     elif _PYMOL_CMD is not None:
@@ -2895,11 +2901,12 @@ def _console_error_text(exc: Exception) -> str:
     return str(exc)
 
 
-def _interaction_console_guard(command_name: str, function: Any) -> Any:
+def _interaction_console_guard(command_name: str, function: Any, cmd_api: Any) -> Any:
     """Keep expected PyMOL console mistakes to one actionable error record."""
 
     @wraps(function)
     def guarded(*args: Any, **kwargs: Any) -> Any:
+        token = _console_api.set(cmd_api)
         try:
             return function(*args, **kwargs)
         except Exception as exc:
@@ -2959,6 +2966,8 @@ def _interaction_console_guard(command_name: str, function: Any) -> Any:
                 "action": action,
                 "scene_preserved": scene_preserved,
             }
+        finally:
+            _console_api.reset(token)
 
     return guarded
 
@@ -2975,7 +2984,7 @@ def register_commands(cmd_api: Any = None) -> None:
         ("pp_interact_clear", pp_interact_clear),
         ("pp_interact_export", pp_interact_export),
     ):
-        extend_command(selected, name, _interaction_console_guard(name, function))
+        extend_command(selected, name, _interaction_console_guard(name, function, selected))
     extend_command(selected, "pp_interact_backend_status", pp_interact_backend_status)
 
 

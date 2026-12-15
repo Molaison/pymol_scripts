@@ -61,7 +61,7 @@ def _sasa(obj, state, conformers, protein_keys):
         cmd.create(temporary, "model %s and not solvent and not hydro" % quoted(obj),
                    source_state=state, target_state=1, zoom=0)
         unwanted = [a.index for a in cmd.get_model(temporary, 1).atom
-                    if a.q <= 0 or not _keep(a, conformers)]
+                    if not _keep(a, conformers)]
         if unwanted:
             cmd.select_list(dropped, temporary, unwanted, mode="index")
             cmd.remove("?" + dropped)

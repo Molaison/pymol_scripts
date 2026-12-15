@@ -14,7 +14,7 @@ class CsvHeaderTests(unittest.TestCase):
     def test_header_discovery_does_not_require_path_column_or_valid_data_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "scores.tsv"
-            path.write_text('\ufeff"structure file"\t"score\nvalue"\n"unfinished', encoding="utf-8")
+            path.write_bytes('\ufeff"structure file"\t"score\nvalue"\n"unfinished'.encode("utf-8"))
             header = read_csv_header(str(path))
             self.assertEqual(header["columns"], ("structure file", "score\nvalue"))
             self.assertEqual(header["delimiter"], "\t")

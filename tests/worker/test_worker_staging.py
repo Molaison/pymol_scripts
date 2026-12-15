@@ -156,6 +156,15 @@ class WorkerStagingTests(unittest.TestCase):
         )
         self.assertNotIn(self.root, json.dumps(payload))
 
+    def _directory_error(self):
+        # Windows can reject the directory before descriptor validation.
+        try:
+            descriptor = os.open(os.path.join(self.root, 'nested'), os.O_RDONLY)
+        except PermissionError:
+            return 403, 'stage_file_unreadable'
+        os.close(descriptor)
+        return 400, 'stage_not_regular_file'
+
     def test_batch_stat_returns_ordered_mixed_results_without_server_paths(self):
         with self.batch_request(
             ["nested/sample.pdb", "nested/missing.pdb", "nested"]
@@ -177,7 +186,7 @@ class WorkerStagingTests(unittest.TestCase):
         )
         self.assertEqual(
             payload["results"][2]["error"]["code"],
-            "stage_not_regular_file",
+            self._directory_error()[1],
         )
         self.assertNotIn(self.root, json.dumps(payload))
 
@@ -223,7 +232,7 @@ class WorkerStagingTests(unittest.TestCase):
             self.error("nested/missing.pdb"),
             (404, "stage_file_not_found"),
         )
-        self.assertEqual(self.error("nested"), (400, "stage_not_regular_file"))
+        self.assertEqual(self.error("nested"), self._directory_error())
         with open(os.path.join(self.root, "large.pdb"), "wb") as handle:
             handle.write(b"x" * 1025)
         self.assertEqual(

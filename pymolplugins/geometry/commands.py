@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import traceback
+import uuid
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 try:
@@ -1706,13 +1707,6 @@ def _rollback_orientation(
     return failures
 
 
-def _new_orientation_id(objects: Sequence[str]) -> str:
-    seed = "{}\0{}".format("\0".join(objects), time.time_ns())
-    return "orient_{}".format(
-        hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
-    )
-
-
 def _orientation_ttt_fingerprint(
     values: Mapping[str, Optional[Sequence[float]]]
 ) -> str:
@@ -1787,7 +1781,7 @@ def _apply_orientation(
             )
         committed = {name: _ttt_value(name) for name in unique_objects}
         record = OrientationRecord(
-            id=_new_orientation_id(unique_objects),
+            id="orient_" + uuid.uuid4().hex[:12],
             created_at=time.time(),
             objects=unique_objects,
             baseline_ttt=dict(baselines),

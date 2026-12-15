@@ -57,6 +57,9 @@ class CsvDatasetSourceTests(unittest.TestCase):
             ).load().entries[0].id
             self._write(upper, content)
 
+            if os.path.samefile(lower, upper):
+                self.skipTest('filesystem cannot represent case-distinct CSV siblings')
+
             lower_entry_id = CsvDatasetSource(
                 lower, "path", id_column="id"
             ).load().entries[0].id
