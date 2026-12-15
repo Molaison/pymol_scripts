@@ -28,7 +28,7 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from pymolplugins.dataset.filtering import compile_filter, compile_view
+from pymolplugins.dataset.filtering import ANNOTATION, compile_filter, compile_view, uses_annotation
 from pymolplugins.dataset.file_annotations import (
     OBJECT_PREFIX,
     REMARK_PREFIX,
@@ -81,6 +81,7 @@ from pymolplugins.annotation.review_file import (
     is_legacy_bundle_step, recover_review_view, validate_review_columns, write_review_override,
 )
 from pymolplugins.dataset.path_formats import rewrite_path
+from pymolplugins.core import review_timing
 from pymolplugins.core.exec_checked import _execute_checked
 from pymolplugins.core.source_paths import clean_pasted_path, file_url_path, is_file_url
 from pymolplugins.remote.ssh import (
@@ -163,6 +164,7 @@ from pymolplugins.navigation.model import (
     NavigationSession,
 )
 
+from pymolplugins.presentation.review_camera import camera_fixed, review_camera, without_camera_commands
 from pymolplugins.annotation.state import (
     AnnotatorState,
     REVIEW_STATUS_LABEL,
@@ -371,6 +373,12 @@ def _csv_annotation_baseline(
     return baseline
 
 
+def _filter_annotations(query):
+    if uses_annotation(query) and STATE.row_annotation_store is not None:
+        return STATE.row_annotation_store.snapshot_for_label(_active_annotation_key(), refresh=False)
+    return None
+
+
 def _view_entries(
     entries: Sequence[AnnotationEntry],
     *,
@@ -378,6 +386,7 @@ def _view_entries(
     sort_column: Optional[str] = None,
     sort_descending: Optional[bool] = None,
     hidden_rows=None,
+    annotations=None,
 ) -> List[AnnotationEntry]:
     active_filter = STATE.filter_text if filter_text is None else str(filter_text)
     active_sort = STATE.sort_column if sort_column is None else str(sort_column)
@@ -390,6 +399,7 @@ def _view_entries(
     return _filter_and_sort_entries(
         entries,
         filter_text=active_filter,
+        annotations=annotations if annotations is not None else _filter_annotations(active_filter),
         sort_column=active_sort,
         sort_descending=active_descending,
         hidden_ids=hidden,
@@ -405,7 +415,7 @@ def _table_view_entries(
 
     if view is None:
         columns = tuple(entries[0].metadata) if entries else ()
-        view = compile_view(STATE.filter_text, columns)
+        view = compile_view(STATE.filter_text, columns, annotations=_filter_annotations(STATE.filter_text))
     predicate, ranking = view
     if ranking:
         return list(STATE.entries)
@@ -451,7 +461,7 @@ def _install_entries(
 
 def _runtime_snapshot() -> Dict[str, object]:
     names = (
-        "group_candidates", "scene_groups", "scene_parent",
+        "group_candidates", "scene_groups", "scene_parent", "camera_source",
         "source_mode", "dataset_dir", "csv_path", "path_column", "id_column",
         "display_columns", "csv_encoding", "csv_delimiter", "source_base",
         "mapping_profile", "filter_text", "sort_column", "sort_descending",
@@ -1782,6 +1792,10 @@ def _evict_decompressed_except(keep_indices: set) -> None:
         _bg_decompress_futures.pop(idx, None)
 
 
+def _camera_locked():
+    return STATE.fixed_camera and STATE.camera_source == (STATE.source_mode, _active_source_reference())
+
+
 def _separate_view_recipes(template):
     from .ai_commands import COMMANDS as display_commands
     from .review_view_presets import REVIEW_VIEW_COMMANDS
@@ -1802,7 +1816,7 @@ def _separate_view_recipes(template):
     return "\n".join(native), views
 
 
-def _run_pymol_commands(template: str, context: Dict[str, str], *, owner=None, view_run=None) -> None:
+def _run_pymol_commands(template: str, context: Dict[str, str], *, owner=None, view_run=None, manual=False) -> None:
     if not str(template).strip():
         return
     owner = owner or context.get("candidate") or context.get("object")
@@ -1818,7 +1832,7 @@ def _run_pymol_commands(template: str, context: Dict[str, str], *, owner=None, v
     lines = format_commands(template, context)
     if warnings is None and owner in STATE.managed_objects:
         _candidate_bundles.check_command_references(owner, lines)
-    with _capture_command_products(owner):
+    with review_camera(cmd, not manual and _camera_locked()), _capture_command_products(owner):
         _execute_pymol_commands(lines, owner, warnings)
 
 
@@ -1855,6 +1869,10 @@ def _execute_pymol_commands(lines, owner, warnings):
     from .review_view_presets import REVIEW_VIEW_COMMANDS, execute_review_command
 
     for number, formatted in lines:
+        if camera_fixed.get():
+            formatted = without_camera_commands(formatted)
+            if not formatted:
+                continue
         name = formatted.split(None, 1)[0]
         try:
             if warnings is not None and owner in STATE.managed_objects:
@@ -2403,12 +2421,10 @@ def _sync_row_reference_alignment():
     reference = STATE.step_context.get(step_name) if STATE.reference_auto_align and step_name else None
     try:
         scene = getattr(_panel, "_scene", None) if _panel is not None else None
-        if scene is not None:
-            _row_reference_alignment.sync(
-                cmd, owner, reference, _candidate_bundles.products.get(owner, ()), scene=scene
-            )
-        else:
-            _row_reference_alignment.sync(cmd, owner, reference, _candidate_bundles.products.get(owner, ()))
+        _row_reference_alignment.sync(
+            cmd, owner, reference, _candidate_bundles.products.get(owner, ()),
+            scene=scene, center=not _camera_locked(),
+        )
     except Exception as exc:
         traceback.print_exc()
         detail = str(exc).strip() or type(exc).__name__
@@ -2433,6 +2449,13 @@ def _fixed_reference_step_name():
 
 
 def _load_current_structure(*, trust_materialized: bool = False) -> str:
+    with review_camera(cmd, _camera_locked()):
+        loaded = _display_current_structure(trust_materialized=trust_materialized)
+    STATE.camera_source = (STATE.source_mode, _active_source_reference())
+    return loaded
+
+
+def _display_current_structure(*, trust_materialized: bool) -> str:
     if not STATE.current_file():
         raise RuntimeError("Structure Annotator: no dataset loaded")
     if _panel is not None and not _panel._closed and _panel.comparison.pocket.track.active:
@@ -2502,6 +2525,7 @@ def _navigate_annotation(method: str, *args, refresh: bool = False) -> str:
         STATE.step_materialized.update(prepared["cache"])
     session.goto(target)
     STATE.index = session.cursor
+    display_started = review_timing.begin()
     try:
         loaded = _load_current_structure()
         if _panel is not None and not _panel._closed:
@@ -2519,6 +2543,8 @@ def _navigate_annotation(method: str, *args, refresh: bool = False) -> str:
             (cmd.enable if name in previous_enabled else cmd.disable)(name)
         cmd.set_view(previous_view)
         raise
+    finally:
+        review_timing.finish("navigate", display_started)
 
 
 def _annotations_for_index(index: int, *, refresh: bool = True) -> Dict[str, str]:
@@ -3486,10 +3512,25 @@ def _prepare_csv_load(
     if next_sort_column not in set(dataset.columns):
         next_sort_column = ""
         next_sort_descending = False
+    row_annotation_store = None
+    annotations = None
+    if uses_annotation(next_filter):
+        row_annotation_store = _csv_annotation_store(dataset)
+        fields = (persisted_config or {}).get("annotation_fields") or runtime.annotation_fields
+        label = (persisted_config or {}).get("label_name") or runtime.label_name or "quality"
+        key = fields[0]["name"] if fields else normalize_label_key(label)
+        context = _MaterializationContext(
+            generation=runtime.materialization_generation, cache_enabled=runtime.cache_enabled,
+            stage_root=effective_stage_root, stage_alias=effective_stage_alias,
+        )
+        _, tokens = _labeled_view_ids(dataset.entries, row_annotation_store, context, cancel_event)
+        _bind_unobserved_annotations(row_annotation_store, tokens)
+        annotations = row_annotation_store.snapshot_for_label(key, refresh=False)
     active_entries = _view_entries(
         dataset.entries, filter_text=next_filter, sort_column=next_sort_column,
-        sort_descending=next_sort_descending, hidden_rows=hidden,
+        sort_descending=next_sort_descending, hidden_rows=hidden, annotations=annotations,
     )
+    empty_annotation_view = False
     if not active_entries and next_filter:
         unfiltered = _view_entries(
             dataset.entries,
@@ -3498,12 +3539,13 @@ def _prepare_csv_load(
             sort_descending=next_sort_descending,
             hidden_rows=hidden,
         )
-        if unfiltered:
+        empty_annotation_view = bool(unfiltered) and annotations is not None
+        if unfiltered and not empty_annotation_view:
             next_filter = ""
             active_entries = unfiltered
     has_hidden_candidates = bool(hidden and not active_entries and _view_entries(
         dataset.entries, filter_text="", sort_column="", hidden_rows=()))
-    if not active_entries and not has_hidden_candidates:
+    if not active_entries and not has_hidden_candidates and not empty_annotation_view:
         if not getattr(dataset, "count", 0):
             raise RuntimeError(
                 "This CSV has no data rows. Add at least one structure row, then open it again."
@@ -3532,7 +3574,7 @@ def _prepare_csv_load(
             raise RuntimeError("CSV contains no readable structure paths; check the path column and mapping")
         dataset = replace(dataset, entries=tuple(replacements.get(entry.id, entry) for entry in dataset.entries))
         active_entries = _view_entries(dataset.entries, filter_text=next_filter, sort_column=next_sort_column,
-                                      sort_descending=next_sort_descending, hidden_rows=hidden)
+                                      sort_descending=next_sort_descending, hidden_rows=hidden, annotations=annotations)
         requested_entry = selected_entry.id
     _check_csv_preparation_cancelled(cancel_event)
     if progress:
@@ -3557,11 +3599,8 @@ def _prepare_csv_load(
     _check_csv_preparation_cancelled(cancel_event)
     # Read annotations last so a slow remote materialization does not leave the
     # prepared progress snapshot stale for the duration of the download/copy.
-    annotation_baseline = _csv_annotation_baseline(dataset)
-    row_annotation_store = RowAnnotationStore(
-        annotation_sidecar_path(dataset.source_path),
-        baseline=annotation_baseline, versioned=True, unversioned_labels=(REVIEW_STATUS_LABEL,),
-    )
+    if row_annotation_store is None:
+        row_annotation_store = _csv_annotation_store(dataset)
     if review_config:
         persisted_config = dict(persisted_config or {})
         if not same_active_csv and not persisted:
@@ -4395,6 +4434,26 @@ def _validate_export_destination(out_path: str) -> str:
     return destination
 
 
+def sa_export_labels(out_path: str = "") -> Optional[str]:
+    """Export the full active CSV to labels.jsonl using the selected Row ID."""
+    from .review_export import write_labels
+
+    if STATE.source_mode != "csv" or STATE.dataset is None or STATE.row_annotation_store is None:
+        raise ValueError("Open a CSV before exporting labels")
+    if not out_path:
+        if is_ssh_path(STATE.csv_path):
+            raise ValueError("Specify a local .jsonl destination for a remote CSV")
+        out_path = os.path.join(os.path.dirname(STATE.csv_path), "labels.jsonl")
+    if not str(out_path).lower().endswith(".jsonl") or "://" in str(out_path):
+        raise ValueError("Choose a local .jsonl destination")
+    destination = _validate_export_destination(out_path)
+    annotations = STATE.row_annotation_store.snapshot()
+    write_labels(destination, STATE.dataset, annotations, _review_status_ids(refresh=False),
+                 REVIEW_STATUS_LABEL)
+    print(f"Structure Annotator: exported {len(STATE.dataset.entries)} label rows to {destination}")
+    return destination
+
+
 def sa_export_csv(out_path: str = "") -> Optional[str]:
     """
     Export all annotations in the current dataset to a CSV file.
@@ -4440,10 +4499,16 @@ def sa_export_csv(out_path: str = "") -> Optional[str]:
                 if name not in header:
                     header.append(_unique_csv_column(name, used_headers))
                 annotation_indices[label] = header.index(name)
+            from .review_export import export_path, local_path_columns
+            path_indices, resolver = local_path_columns(
+                STATE, destination, _configured_steps(), _mapping_profile
+            )
             rows = []
             for entry in STATE.dataset.entries:
                 values = list(entry.raw_values)
                 values.extend([""] * (len(header) - len(values)))
+                for index in path_indices:
+                    values[index] = export_path(values[index], entry.source_base, resolver)
                 for label, index in annotation_indices.items():
                     values[index] = annotations.get(entry.id, {}).get(label, "")
                 rows.append(values)
@@ -4769,6 +4834,13 @@ def sa_filter(
     return result
 
 
+def _csv_annotation_store(dataset):
+    return RowAnnotationStore(
+        annotation_sidecar_path(dataset.source_path),
+        baseline=_csv_annotation_baseline(dataset), versioned=True, unversioned_labels=(REVIEW_STATUS_LABEL,),
+    )
+
+
 def _labeled_view_ids(entries, store, context, cancel_event):
     if store is None:
         return (), {}
@@ -4790,14 +4862,14 @@ def _labeled_view_ids(entries, store, context, cancel_event):
 def _prepare_view(entries, query, sort_column, descending, current_id,
                   current_index, materialized, context, *, sampling=None, cluster_scope=None, cancel_event=None,
                   dataset=None, steps=None, step_cmd="", mapping=None, step_materialized=None,
-                  hidden_rows=(), reference_track=None, annotation_store=None):
+                  hidden_rows=(), reference_track=None, annotation_store=None, annotations=None):
     """Filter immutable rows and prepare the selected structure off the GUI thread."""
     _check_csv_preparation_cancelled(cancel_event)
     columns = tuple(entries[0].metadata) if entries else ()
     if sort_column and sort_column not in columns:
         raise ValueError(f"Unknown sort column {sort_column!r}; choose a CSV column")
     active = _view_entries(entries, filter_text=query, sort_column=sort_column,
-                           sort_descending=bool(descending), hidden_rows=hidden_rows)
+                           sort_descending=bool(descending), hidden_rows=hidden_rows, annotations=annotations)
     filtered_count = len(active)
     sampling = dict(sampling or {})
     cluster_scope = dict(cluster_scope or {})
@@ -5158,6 +5230,7 @@ def _submit_csv_async_job(
     )
     _CSV_ASYNC_JOBS[job_id] = {
         "kind": str(kind),
+        "timing_start": review_timing.begin(),
         "panel": weakref.ref(panel),
         "epoch": int(epoch),
         "arguments_fingerprint": tuple(arguments_fingerprint),
@@ -5198,6 +5271,8 @@ def _complete_csv_async_job(job_id: str, result, error) -> None:
         traceback.print_exc()
         panel._clear_csv_task()
         panel._show_error(f"Could not finish import: {exc}")
+    finally:
+        review_timing.finish(job["kind"], job.get("timing_start"))
 
 
 class _HistoryCompletionFilter(QtCore.QObject if _HAS_QT_ASYNC else object):
@@ -5363,6 +5438,8 @@ def _qt_class_enum(owner, group: str, name: str):
 class _DatasetTableModel(QtCore.QAbstractTableModel):
     """Lazy Scores table; cells are rendered from row data on demand."""
 
+    annotationsChanged = QtCore.Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._mode = "active"
@@ -5372,6 +5449,7 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         self._column_kinds = {}
         self._source_mode = "directory"
         self._annotation_values: Dict[str, str] = {}
+        self._annotation_key = None
         self._entry_id_to_row: Dict[str, int] = {}
         self._selectable_ids = frozenset()
         self._comparison_icons = {}
@@ -5390,8 +5468,17 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         """Return the row snapshot and metadata columns for the header worker."""
         preview = self._mode == "preview"
         filters = read_header_filters("" if preview else STATE.filter_text)
-        source = tuple(STATE.all_entries) if filters.selections and self._display_columns else ()
-        return self._rows, self._display_columns, self._column_kinds, preview, filters, source
+        offset = self.columnCount() - len(self._display_columns)
+        sections = dict(enumerate(self._display_columns, offset))
+        annotations = None
+        if not preview and offset >= 4:
+            sections[3] = ANNOTATION
+            annotations = dict(self._annotation_values)
+        source = ()
+        if filters.selections:
+            hidden = hidden_reference_rows(STATE.reference_track)
+            source = tuple(entry for entry in STATE.all_entries if entry.id not in hidden)
+        return self._rows, sections, self._column_kinds, preview, filters, source, annotations
 
     def reorder_active(self, rows):
         self.layoutAboutToBeChanged.emit()
@@ -5528,6 +5615,9 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         if role not in (display, tooltip):
             return None
         if orientation == _qt_enum("Orientation", "Horizontal"):
+            column = self.sortable_column(section)
+            if column and column.casefold() == self._headers[3].casefold():
+                return f"{column} (CSV)"
             return self._headers[section] if 0 <= section < len(self._headers) else None
         if orientation == _qt_enum("Orientation", "Vertical") and 0 <= section < len(self._rows):
             row = self._rows[section]
@@ -5583,6 +5673,8 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         label_key: str,
         annotation_values: Mapping[str, str],
     ) -> None:
+        field_changed = self._annotation_key is not None and self._annotation_key != label_key
+        self._annotation_key = label_key
         headers = ["Source row", "Status", "Structure"]
         self._selectable_ids = frozenset(entry.id for entry in STATE.entries)
         headers.append(label_key.replace("_", " ").capitalize())
@@ -5598,6 +5690,8 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
             annotation_values=annotation_values,
             column_kinds={spec.name: spec.kind for spec in STATE.dataset.column_specs} if STATE.dataset else None,
         )
+        if field_changed:
+            self.annotationsChanged.emit()
 
     def clear_rows(self) -> None:
         self._reset(
@@ -5631,13 +5725,17 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
                 self.dataChanged.emit(model_index, model_index, [display_role])
             except TypeError:
                 self.dataChanged.emit(model_index, model_index)
+        if changed:
+            self.annotationsChanged.emit()
         return changed
 
     def update_annotation_entries(self, values):
         """Update a saved batch without copying the complete annotation mapping."""
         role = _qt_enum("ItemDataRole", "DisplayRole")
+        changed = False
         for entry_id, value in values.items():
             previous = self._annotation_values.get(entry_id, "")
+            changed |= previous != (value or "")
             if value:
                 self._annotation_values[entry_id] = value
             else:
@@ -5646,6 +5744,8 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
             if row is not None and previous != (value or ""):
                 index = self.index(row, 3)
                 self.dataChanged.emit(index, index, [role])
+        if changed:
+            self.annotationsChanged.emit()
 
 
 def _panel_presentation_engine(panel):
@@ -5751,6 +5851,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._reference_results = {}
         self._fixed_reference_appearances = {}
         _panel_presentation_engine(self)
+        self._initial_camera = None
         self._view_jobs = ViewJobs(self, self._view_is_current, self._prepare_candidate_view, self._draw_candidate_view)
         from .review_controller import ReviewController
         self.review = ReviewController(self, sys.modules[__name__])
@@ -6197,8 +6298,39 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         finally:
             selection.updating = False
 
+    def _queue_annotation_filter_refresh(self):
+        if self._table_mode != "active" or not uses_annotation(STATE.filter_text):
+            return
+        store, query = STATE.row_annotation_store, STATE.filter_text
+
+        def refresh():
+            if self._closed or store is not STATE.row_annotation_store or query != STATE.filter_text:
+                return
+            if self._pending_navigation is not None or self._csv_task_kind == "steps":
+                QtCore.QTimer.singleShot(50, refresh)
+                return
+            if self._csv_task_id:
+                return
+            # The view transaction changes dataset_generation and clears transient actions.
+            undo = STATE.undo_history[-1] if STATE.undo_history else None
+            feedback = self.feedback_bar
+            restore_undo = undo and feedback.action_button.isVisible() and feedback.action_button.text() == "Undo"
+            message = self.status_label.text()
+
+            def applied():
+                if restore_undo and STATE.undo_history and STATE.undo_history[-1] is undo:
+                    generation = STATE.dataset_generation
+                    feedback.show_transient(message, action_text="Undo", on_action=lambda: self._undo_specific_event(
+                        store, undo, expected_generation=generation,
+                    ))
+
+            self._apply_view(refresh_annotations=True, on_applied=applied)
+
+        # Let the annotation transaction finish, including optional auto-advance.
+        QtCore.QTimer.singleShot(0, refresh)
+
     def _apply_header_filters(self, filters):
-        if self._table_mode != "active" or self._csv_task_id or STATE.dataset is None:
+        if self._table_mode != "active" or self._csv_task_id or not STATE.all_entries:
             return
         query = filters.query()
         if query == STATE.filter_text:
@@ -8450,7 +8582,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.review.refresh()
 
     def _apply_view(self, *, sampling=None, cluster_scope=None, reference_id=None, on_applied=None,
-                    reference_track=None) -> None:
+                    reference_track=None, refresh_annotations=False) -> None:
         if not STATE.all_entries or self._table_mode == "preview":
             self._show_error("Load the CSV before applying a filter.")
             return
@@ -8460,7 +8592,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._cancel_csv_task(announce=False)
         arguments = self._view_arguments()
         config = STATE.reference_track if reference_track is None else reference_track
-        if reference_track is not None:
+        if reference_track is not None or refresh_annotations:
             query, sort, descending = STATE.filter_text, STATE.sort_column, STATE.sort_descending
             cluster_scope = STATE.cluster_scope
         elif cluster_scope is not None:
@@ -8482,6 +8614,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             "sampling": dict(STATE.sampling if sampling is None else sampling),
             "cluster_scope": dict(cluster_scope),
             "annotation_store": STATE.row_annotation_store,
+            "annotations": _filter_annotations(query),
             "hidden_rows": hidden_reference_rows(config),
             "reference_track": copy.deepcopy(reference_track),
         })
@@ -8840,7 +8973,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.pocket_reference_action.setEnabled(bool(dialog.configs and owner))
         self._start_candidate_views()
         active_keys = {reference_alignment_key(config) for config in dialog.configs}
-        if owner and previous_anchor is not None and reference_alignment_key(previous_anchor) not in active_keys:
+        if (not _camera_locked() and owner and previous_anchor is not None
+                and reference_alignment_key(previous_anchor) not in active_keys):
             selection = previous_anchor["row_selection"] or "all"
             cmd.center(f"%{owner} and ({selection})", state=1, origin=0, animate=0)
 
@@ -8913,7 +9047,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     track.load(cmd, key, path, config["selection"])
                 scene, _ = _panel_presentation_engine(self)
                 result = track.apply(
-                    cmd, owner, config, self._reference_products(owner), scene=scene
+                    cmd, owner, config, self._reference_products(owner),
+                    scene=scene, center=not camera_fixed.get(),
                 )
             except Exception as exc:
                 raise ValueError(f"Reference {label} · {exc}") from exc
@@ -9093,7 +9228,13 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             _candidate_bundles.check_command_references(owner, [(1, line)])
         if line.split(None, 1)[0] in REVIEW_VIEW_COMMANDS:
             return prepare_review_command(line, cmd)
-        return owner, None, None, lambda _: _execute_checked(cmd, line)
+
+        def run_saved_command(_):
+            command = without_camera_commands(line) if camera_fixed.get() else line
+            if command:
+                _execute_checked(cmd, command)
+
+        return owner, None, None, run_saved_command
 
     def _draw_candidate_view(self, owner, source, action, draw, data, exclusive):
         from pymolplugins.presentation.bundle_view import _draw_bundle
@@ -9136,7 +9277,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
         def _render_and_track():
             before = set(cmd.get_names("objects")) if is_primary_draw else None
-            result = self._render_candidate_view(owner, source, action, draw, data, exclusive)
+            # A delayed first frame may still fit the new dataset until the user moves.
+            initial = self._initial_camera
+            framing = initial is not None and initial == tuple(cmd.get_view())
+            with review_camera(cmd, _camera_locked() and not framing):
+                result = self._render_candidate_view(owner, source, action, draw, data, exclusive)
+            self._initial_camera = tuple(cmd.get_view()) if framing and self._view_jobs.queue else None
             if is_primary_draw and source in scene:
                 created = sorted(set(cmd.get_names("objects")) - before)
                 if created:
@@ -9273,6 +9419,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             title = title or "References"
         if owner and self._quick_view and self._review_preferences["reference_follows_view"]:
             recipes = [*recipes, *self._fixed_reference_view_recipes(owner)]
+        first_frame = STATE.fixed_camera and not _camera_locked()
+        self._initial_camera = tuple(cmd.get_view()) if first_frame and recipes else None
         self._view_jobs.start(self._view_identity(), recipes, title=title,
                               warnings=warnings, exclusive=bool(self._quick_view))
 
@@ -9397,7 +9545,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 raise ValueError("The current candidate is not available in PyMOL; reload it and retry.")
             if not format_commands(template, context):
                 raise ValueError("The Live session On-open command draft has no commands.")
-            _run_pymol_commands(template, context)
+            _run_pymol_commands(template, context, manual=True)
         except Exception as exc:
             traceback.print_exc()
             self.live_command_status_label.setText("Preview stopped at the reported error.")
@@ -9497,6 +9645,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.save_on_label_click_cb.setChecked(bool(STATE.save_on_label_click))
         self.antibody_cdrs_cb.setChecked(self._review_preferences["antibody_cdrs"])
         self.reference_follows_view_cb.setChecked(self._review_preferences["reference_follows_view"])
+        self.fixed_camera_cb.setChecked(STATE.fixed_camera)
         self.show_source_row_action.setChecked(bool(STATE.show_source_row))
         self.show_file_status_action.setChecked(bool(STATE.show_file_status))
         self.column_profiles_action.setChecked(self._review_preferences["score_distributions"])
@@ -9749,6 +9898,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                            if key != REVIEW_STATUS_LABEL}
             entries.append({
                 "entry_id": entry.id,
+                "id": entry.metadata.get(STATE.id_column) if STATE.id_column else None,
                 "row_number": entry.row_number or entry.ordinal + 1,
                 "name": entry.display_name,
                 "source_path": entry.source_path,
@@ -9758,6 +9908,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             })
         payload = {
             "schema": "pymolplugins.review-handoff/1",
+            "id_column": STATE.id_column or None,
             "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "source": source,
             "source_mode": STATE.source_mode,
@@ -9854,10 +10005,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         available_columns = STATE.dataset.columns if STATE.dataset is not None else (
             tuple(all_entries[0].metadata) if all_entries else ()
         )
-        view = compile_view(STATE.filter_text, available_columns)
-        _, ranking = view
-        if ranking and ranking.column not in display_columns:
-            display_columns.insert(0, ranking.column)
         label_key = _active_annotation_key()
         source_token, signature = self._current_table_identity()
         store = STATE.row_annotation_store
@@ -9871,6 +10018,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         annotation_values: Dict[str, str] = {}
         if store is not None and (reset_model or annotations_changed):
             annotation_values = store.snapshot_for_label(label_key, refresh=False)
+
+        view = compile_view(STATE.filter_text, available_columns, annotations=annotation_values or None)
+        _, ranking = view
+        if ranking and ranking.column not in display_columns:
+            display_columns.insert(0, ranking.column)
 
         if reset_model:
             selection = self.review.selection
@@ -9901,7 +10053,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             for column, width in enumerate((130, 110, 220, 170)):
                 self.dataset_table.setColumnWidth(column, width)
             self.dataset_table.setColumnWidth(2, 175)
-            self.dataset_table.setColumnWidth(3, 80)
+            self.dataset_table.setColumnWidth(3, 155)
             self._display_source_columns()
             columns = STATE.dataset.columns if STATE.dataset is not None else tuple(entries[0].metadata) if entries else ()
             self.column_picker.set_columns(columns, list(STATE.display_columns))
@@ -10063,8 +10215,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._entry_id_to_active_index = {}
             self._entries_by_id = {}
             if STATE.all_entries:
-                self._dataset_model.set_active((), STATE.display_columns, STATE.source_mode,
-                                               normalize_label_key(STATE.label_name), {})
+                label_key = _active_annotation_key()
+                store = STATE.row_annotation_store
+                values = store.snapshot_for_label(label_key, refresh=False) if store is not None else {}
+                self._dataset_model.set_active((), STATE.display_columns, STATE.source_mode, label_key, values)
                 self._display_source_columns()
                 self.view_summary_label.hide()
                 self.view_scope_label.setText(f"0 / {len(STATE.all_entries):,} rows")
@@ -10156,6 +10310,7 @@ extend_command(cmd, "sa_undo", sa_undo)
 extend_command(cmd, "sa_goto", sa_goto)
 extend_command(cmd, "sa_next_unannotated", sa_next_unannotated)
 extend_command(cmd, "sa_export_csv", sa_export_csv)
+extend_command(cmd, "sa_export_labels", sa_export_labels)
 extend_command(cmd, "sa_save_state", sa_save_state)
 extend_command(cmd, "sa_state_status", sa_state_status)
 extend_command(cmd, "sa_history_search", sa_history_search)

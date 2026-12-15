@@ -187,7 +187,7 @@ class RowReferenceAlignment(ReversibleAlignment):
         super().__init__()
         self.key = None
 
-    def sync(self, api, owner, reference, products, *, scene=None):
+    def sync(self, api, owner, reference, products, *, scene=None, center=True):
         key = None
         if owner and reference:
             key = (owner, molecule_identity(api, owner), reference, molecule_identity(api, reference))
@@ -197,7 +197,7 @@ class RowReferenceAlignment(ReversibleAlignment):
         self.restore_transform(api)
         self.key = None
         if key is None:
-            if owner and owner == previous_owner:
+            if center and owner and owner == previous_owner:
                 api.center(_scope(owner, ""), state=1, origin=0, animate=0)
             return
         ca = "polymer.protein and name CA"
@@ -209,7 +209,8 @@ class RowReferenceAlignment(ReversibleAlignment):
         self.owner, self.delta = owner, fit_rigid_transform(rows, refs).matrix
         try:
             self.move_products(api, owner, {owner, *products}, scene=scene)
-            api.center(target, state=1, origin=0, animate=0)
+            if center:
+                api.center(target, state=1, origin=0, animate=0)
         except Exception:
             self.restore_transform(api)
             raise
@@ -269,7 +270,7 @@ class ReferenceTrack(ReversibleAlignment):
         finally:
             api.delete(source)
 
-    def apply(self, api, owner, config, products, *, scene=None):
+    def apply(self, api, owner, config, products, *, scene=None, center=True):
         self.suspend(api)
         ref_name = self.name
         ref = _scope(ref_name, "")
@@ -295,10 +296,10 @@ class ReferenceTrack(ReversibleAlignment):
                 {owner, *products} if move_row else {ref_name},
                 scene=scene if move_row else None,
             )
-            if move_row:
-                api.center(ref, state=1, origin=0, animate=0)
-            else:
+            if not move_row:
                 self.delta = None
+            elif center:
+                api.center(ref, state=1, origin=0, animate=0)
             self.protein = protein
             self.restore_view(api)
         except Exception:

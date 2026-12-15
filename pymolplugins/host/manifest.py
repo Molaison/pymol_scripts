@@ -24,7 +24,10 @@ CANONICAL_MODULES = (
 )
 
 CANONICAL_COMMANDS = {
-    "toolkit": ("pp_view", "pp_palette", "pp_help", "pp_wizard", "pp_review_groups", "pp_doctor", "pp_capabilities", "pp_load", "pp_reload"),
+    "toolkit": (
+        "pp_view", "pp_palette", "pp_perf", "pp_bundle_validate", "pp_help",
+        "pp_wizard", "pp_review_groups", "pp_doctor", "pp_capabilities", "pp_load", "pp_reload",
+    ),
     "tasks": (
         "pp_show", "pp_nav", "pp_align", "pp_orient",
         "pp_contacts", "pp_metrics", "pp_jobs", "pp_undo",

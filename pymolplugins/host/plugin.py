@@ -737,6 +737,26 @@ def toggle_interactive_focus():
     return toggle_focus(cmd)
 
 
+def pp_bundle_validate(source, path_column="", id_column=""):
+    """Check a local review folder, manifest or score table without opening a panel."""
+    from pymolplugins.annotation.review_check import pp_bundle_validate as validate
+
+    return validate(source, path_column, id_column)
+
+
+def pp_perf(action="show"):
+    """Start or stop review timing, show recent samples, or clear them."""
+    from pymolplugins.core.review_timing import report
+
+    snapshot = report(action)
+    print("Review timing {} · {} of {} samples".format(
+        "on" if snapshot["enabled"] else "off", len(snapshot["samples"]), snapshot["limit"]))
+    if str(action).strip().lower() == "show":
+        for sample in snapshot["samples"]:
+            print("{operation:<18} {ms:9.3f} ms".format(**sample))
+    return snapshot
+
+
 def pp_palette(query=""):
     """Open the global Command Palette, or print matching commands when headless.
 
@@ -886,6 +906,8 @@ _register_host_command("pp_doctor", pp_doctor)
 _register_host_command("pp_capabilities", pp_capabilities)
 _register_host_command("pp_help", pp_help)
 _register_host_command("pp_palette", pp_palette)
+_register_host_command("pp_perf", pp_perf)
+_register_host_command("pp_bundle_validate", pp_bundle_validate)
 _register_host_command("pp_wizard", pp_wizard)
 _register_host_command("pp_review_groups", pp_review_groups)
 _register_host_command("pp_view", pp_view)

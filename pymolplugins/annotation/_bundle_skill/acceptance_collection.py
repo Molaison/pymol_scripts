@@ -240,7 +240,7 @@ def acc_collection_open(
 
 
 def _ligand_view(config, root, path_column, *, store_scene=True, step_scene="", calculate_cavity=True,
-                 membrane_renderer=None):
+                 membrane_renderer=None, keep_camera=False):
     from acceptance_bundle import asset_name
     from acceptance_recipes import ligand_pocket_review
 
@@ -303,7 +303,7 @@ def _ligand_view(config, root, path_column, *, store_scene=True, step_scene="", 
             membrane=membrane_options, show_cavity=config.get("show_cavity", True),
             cavity_centers=cavity_centers, overview_scene="",
             focus_scene=(step_scene or asset_name(identity, "live_focus")) if store_scene else "",
-            bind_keys=False, membrane_renderer=membrane_renderer,
+            bind_keys=False, membrane_renderer=membrane_renderer, keep_camera=keep_camera,
         )
         return result if membrane_renderer is not None else True
 

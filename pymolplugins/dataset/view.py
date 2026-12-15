@@ -49,11 +49,12 @@ def filter_and_sort_entries(
     sort_column: str = "",
     sort_descending: bool = False,
     hidden_ids: Sequence[str] = (),
+    annotations=None,
     source_path_fn: Optional[Callable[[AnnotationEntry], str]] = None,
 ) -> List[AnnotationEntry]:
     """Filter navigable, error-free entries and apply optional ranking & sort."""
     columns = tuple(entries[0].metadata) if entries else ()
-    predicate, ranking = compile_view(filter_text, columns)
+    predicate, ranking = compile_view(filter_text, columns, annotations=annotations)
     hidden = frozenset(hidden_ids)
     get_source_path = source_path_fn or (lambda item: item.resolved_path or item.source_path)
     visible = [

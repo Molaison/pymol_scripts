@@ -3,7 +3,7 @@
 import ast
 from dataclasses import dataclass, field
 from .filtering import (
-    _and_terms, _column_name, _condition_ast, _condition_text, _is_group_ranking, _quoted_columns,
+    ANNOTATION, is_annotation, _and_terms, _column_name, _condition_ast, _condition_text, _is_group_ranking, _quoted_columns,
     column_expression, filter_parentheses, remove_unmatched_parentheses,
 )
 
@@ -53,7 +53,7 @@ class HeaderFilters:
         clauses = []
         for name, choices in self.selections.items():
             if name != without:
-                column = column_expression(name)
+                column = "annotation()" if name is ANNOTATION else column_expression(name)
                 clauses.append("header_filter(" + " or ".join(choice.expression(column) for choice in choices) + ")")
         if not clauses:
             return self.base
@@ -62,6 +62,10 @@ class HeaderFilters:
             if source.strip():
                 clauses.insert(0, f"({source})")
         return "where:" + " and ".join(clauses)
+
+
+def _header_column(node):
+    return ANNOTATION if is_annotation(node) else _column_name(node)
 
 
 def _read_comparison(node, aliases):
@@ -74,7 +78,7 @@ def _read_comparison(node, aliases):
             return aliases.get(column, column), HeaderChoice("range", limits)
     if len(node.ops) != 1:
         raise ValueError("Expected one header comparison")
-    column = _column_name(node.left)
+    column = _header_column(node.left)
     operator, value = node.ops[0], ast.literal_eval(node.comparators[0])
     if isinstance(operator, ast.Eq) and isinstance(value, str):
         return aliases.get(column, column), HeaderChoice("category", value)
@@ -90,13 +94,13 @@ def _read_choice(node, aliases):
     if (not isinstance(missing, ast.Compare) or len(missing.ops) != 1
             or not isinstance(missing.ops[0], ast.IsNot) or ast.literal_eval(missing.comparators[0]) is not None):
         raise ValueError("Expected the Other category")
-    name = _column_name(missing.left)
+    name = _header_column(missing.left)
     column = aliases.get(name, name)
     labels = []
     for value in excluded:
         if not isinstance(value, ast.Compare) or len(value.ops) != 1 or not isinstance(value.ops[0], ast.NotEq):
             raise ValueError("Expected an excluded category")
-        name = _column_name(value.left)
+        name = _header_column(value.left)
         if aliases.get(name, name) != column:
             raise ValueError("Expected an excluded category from the same column")
         label = ast.literal_eval(value.comparators[0])
@@ -228,7 +232,7 @@ def normalize_filter_query(query, *, restore=False):
         filters = read_header_filters(cleaned)
         if restore and not filters.selections:
             legacy = _legacy_choice(expression)
-            if legacy and legacy[1].expression(column_expression(legacy[0])) == expression:
+            if legacy and legacy[0] is not ANNOTATION and legacy[1].expression(column_expression(legacy[0])) == expression:
                 return HeaderFilters().change(*legacy).query()
         return filters.query()
     except (SyntaxError, ValueError):

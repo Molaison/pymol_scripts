@@ -533,6 +533,24 @@ _COMMAND_ROWS = {
         ("pp_help pp_nav_start", "pp_help surface", "pp_help publication"),
         ("usage", "examples", "search"),
     ),
+    "pp_bundle_validate": (
+        "Check local review paths, columns, IDs and filters without running review commands.",
+        "pp_bundle_validate SOURCE [, path_column [, id_column]]",
+        "pp_bundle_validate review.json",
+        False,
+        None,
+        ("pp_help", "pp_palette review"),
+        ("bundle", "validate", "review", "校验", "检查"),
+    ),
+    "pp_perf": (
+        "Record Structure Annotator timings in memory. Recording starts off and keeps the latest 256 samples.",
+        "pp_perf [on|off|show|clear]",
+        "pp_perf show",
+        False,
+        None,
+        ("pp_perf on", "pp_perf off", "pp_perf clear"),
+        ("performance", "timing", "review", "耗时", "切换"),
+    ),
     "pp_palette": (
         "Open the global Command Palette to search and launch tools, presets, and commands (Ctrl+Shift+P).",
         "pp_palette [QUERY]",
@@ -1036,6 +1054,7 @@ _COMMAND_ROWS = {
 
 
 _READ_ONLY_COMMANDS = {
+    "pp_bundle_validate",
     "pp_capabilities",
     "pp_doctor",
     "pp_help",

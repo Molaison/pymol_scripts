@@ -28,13 +28,14 @@
 ```json
 {
   "path_column": "structure_path",
+  "id_column": "id",
   "display_columns": ["score1", "score2", "score3", "score4"],
   "label_column": "label",
   "step_cmd": "hide everything, {object}\nshow cartoon, {object}\norient {object}\nzoom {object}"
 }
 ```
 - display_columns 优先选人工最需要的 4–6 项，按重要性排序；真实指标不足四项时如实列出，不补造字段。
-- 可在 review.json 里用 id_column 指定 CSV 的唯一标注身份列，也可在 Import options 中选择 Row ID column。
+- 生成时设置 id_column 指向唯一、非空、跨重排稳定的原表列。已有 CSV 可在 Import options 中选择 Row ID column。保留前导零，人工标签和显示名称都可能重复。
 - step_cmd 是整批共用模板。保留字面量 {object}/{selection}/{candidate}，它们都指当前候选；不写死 sa_* 临时对象名，不逐候选生成命令。
 - 保持共同坐标系审阅时，去掉 orient/zoom/center 和 align/super，只设置显示、颜色及对象级透明度。相机保持不动需要候选本来就在可比坐标系中；不要因此偷偷对齐。
 - 界面查看先确认真实链名；把命令限制在当前候选的蛋白链和指定参考。5 Å 邻域可用于显示接触区域，不能当成结合或成功的评分结论。不要创建无必要的命名 selection。
@@ -44,6 +45,7 @@
 ```json
 {
   "path_column": "structure_path",
+  "id_column": "id",
   "display_columns": ["score1", "score2", "score3", "score4"],
   "label_column": "label",
   "steps": [
@@ -73,11 +75,44 @@
 - 目标目录已有 bundle 时先比较变更；只更新本任务拥有的生成文件，未知来源的文件不得覆盖。
 
 6. 验收与交付
+- 从仓库根目录运行 python -m pymolplugins.annotation.review_check "<bundle 目录>"，记录退出码及 JSON 的 rows、paths_checked、errors、warnings 和 issues。缺少稳定 ID 时先确认身份列再导出标签。
 - 用完整 CSV 检查所有结构/参考路径、ID 唯一性、结构/raw 配对和列名；检查 JSON、steps 顺序、命令占位符及筛选表达式。可用插件的 validate_review_config/validate_review_columns 与 compile_filter 做合同检查。
 - 有真实 PyMOL 时，在隔离会话验证打开、至少两条候选切换、固定参考复用与坐标不动、命令作用范围、人工修改保存后重开。可能干扰当前桌面的 GUI 操作在独立隐藏桌面进行，先验证真实渲染可取证，不切换用户输入桌面。
 - 未运行的项目如实写“未验证”；解析成功不等于真实 PyMOL 验收通过，不声称候选有实验活性。
 - 最终只保留必要的 structures/、可选 references/、sum_scores.csv、review.json、简洁 README.md 和必要溯源/验收证据。README 写清来源、候选粒度与数量、指标方向、参考/链对应、命令是否移动候选、分组依据与数量、异常和实际验收范围，以及可复制的打开方式。返回 bundle 路径与尚未解决的缺口。
 ````
+
+## 无界面校验与导出
+
+从仓库根目录运行以下命令。三个入口共用同一检查器，校验过程只读本地文件，模板命令仅检查语法和占位符。
+
+```sh
+python -m pymolplugins.annotation.review_check "D:/review"
+python -m pymolplugins.annotation.review_check "D:/review/review.json"
+python -m pymolplugins.annotation.review_check "D:/review/sum_scores.csv" --path-column structure_path --id-column id
+```
+
+目录和配置入口优先使用 `mode: "bundle"` 声明的同目录 `scores_file`，默认 `sum_scores.csv`。普通配置缺少默认表时，按路径列查找唯一匹配表。多表有歧义时传具体表路径。显式列参数仅对本次校验生效。
+
+[review.json 的 JSON Schema](review.schema.json) 使用 Draft 2020-12，供编辑器和生成工具校验字段、类型及步骤结构。CLI 通过插件自身的规则检查配置、相邻 override、真实表头、行 ID、文件、步骤和筛选条件。正常完成时标准输出为 JSON。退出码 0 表示 `status=passed`，1 表示 `status=failed`。检查 `issues` 中的 `severity`、`location`、`message`。每个实际检查的非空参考路径也计入 `paths_checked`。旧表未选 ID 列会产生警告。
+
+在 PyMOL 命令行中，第一条可独立执行。其余命令使用已打开的 CSV 和当前标注。
+
+```text
+pp_bundle_validate "D:/review"
+sa_export_csv "D:/handoff/reviewed.csv"
+sa_export_labels "D:/handoff/labels.jsonl"
+```
+
+跨目录导出 CSV 时，主路径列、`reference_column` 和对象步骤声明的本地相对路径会转为原文件的绝对路径。远端源、自定义来源基目录、暂存和映射路径保留原值。导出保留原始其他列及 `pymol_annotation_*` 列。CSV 导出只写表格，跨机器移交还需安排文件和配置。
+
+`sa_export_labels` 默认在本地 CSV 父目录写 `labels.jsonl`。远端 CSV 必须显式指定本地目标。每个原始数据行对应一行 UTF-8 JSON，包含未标注行和筛选隐藏行。缺少 ID 列、ID 为空或重复时导出失败，已有目标文件保留。示例中 `entry_id` 为示意值。
+
+```json
+{"schema":"pymolplugins.labels/1","id_column":"id","id":"0007","entry_id":"csv:example","row_number":8,"annotations":{"quality":"Good"},"review_status":""}
+```
+
+按原始字符串 `id` 关联同一数据集。`entry_id` 是插件内部标识，`row_number` 用于回查。`annotations` 存放人工标签，`review_status` 为 `later` 或空字符串。交接摘要 JSON 也提供顶层 `id_column` 和各条目的 `id`，未选择 ID 列时为 null。
 
 ## 导入并标注
 
@@ -91,6 +126,16 @@
 配体口袋先显示，空腔随后在后台计算。青点表示水大小的探针可从外部进入、较大探针进不去的凹槽。紫点表示水大小的探针能放进去、但无法沿当前构象通到外部的封闭空间。**Review** 显示两类区域的探针中心体积。输入结构或算法变更时重新计算。缺少 NumPy 或 SciPy 时，插件从 PyPI 自动准备本地计算依赖。任何依赖或计算错误只影响空腔层。
 
 插件安装包自带 Bundle 渲染器。更新 PyMOL skill 的 Bundle 渲染时，同步更新插件 `pymolplugins/annotation/_bundle_skill/` 的脚本和 skill 的 `references/BUNDLE_MODE.md`，再运行 `python scripts/package_plugin.py`。
+
+## 连续审阅
+
+点 **Quality** 表头下的标签进行筛选。可同时勾选多个标签，**Missing** 代表未标注。双击 **Quality** 标题只清除这一列的条件。CSV 中同名的列显示为 **Quality (CSV)**，可与标注条件组合。修改或撤销标注后，候选列表会按当前条件更新。
+
+在 **Review → View** 勾选 **Keep camera fixed**。每个新来源的首个结构会先取景，之后可手动旋转、平移和缩放。切换、返回或自动前进时保留最近一次手动视角。开关会保存在本机。固定相机时仍可使用参考叠合，将坐标系不同的结构放在同一位置。
+
+按 **Ctrl+Shift+P** 搜索审阅动作。多选后搜索 **Save annotation draft**，核对选区行数再保存。按键冲突时也能从面板执行该动作。
+
+在 PyMOL 命令行输入 `pp_perf on` 开始记录，`pp_perf show` 显示最近 256 次操作的耗时，`pp_perf off` 停止，`pp_perf clear` 清空。记录默认关闭。异步操作从任务提交计到主线程处理完成，`navigate` 记录候选的显示及状态更新。后台准备和屏幕重绘可能在该区间之外。
 
 ## 用 Step commands 预设调整显示
 

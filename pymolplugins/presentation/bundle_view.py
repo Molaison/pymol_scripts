@@ -19,6 +19,7 @@ from pymolplugins.core.windows_paths import windows_long_path
 from pymolplugins.presentation.bundle_manifest import bundle_matches_table, bundle_table_name
 from pymolplugins.presentation.presets import register_cavity_renderer
 from pymolplugins.presentation.selections import CandidateCavity
+from pymolplugins.presentation.review_camera import camera_fixed
 from pymolplugins.remote.ssh import SshClient, is_ssh_path, parse_ssh_path
 
 
@@ -176,7 +177,7 @@ def _ligand_renderer(modules, request, root, assets, focus, membrane_renderer=No
         sys.modules.update(modules)
         renderer = modules["acceptance_collection"]._ligand_view(
             config, root, column, store_scene=bool(focus), step_scene=focus, calculate_cavity=False,
-            membrane_renderer=membrane_renderer
+            membrane_renderer=membrane_renderer, keep_camera=camera_fixed.get(),
         )
     return renderer, {column: request.row_path}
 

@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 import math
 
-from .filtering import compile_view_filter
+from .filtering import ANNOTATION, compile_view_filter
 from .model import COLUMN_INTEGER, COLUMN_TEXT, display_value, infer_column_kind
 
 
@@ -70,16 +70,21 @@ def _categories(present, selected):
     return len(counts), categories, other
 
 
-def _column_cells(metadata, column, filters, source):
+def _column_cells(rows, column, filters, source, annotations, preview=False):
     if source and filters and column in filters.selections:
-        predicate = compile_view_filter(filters.query(without=column), tuple(source[0].metadata))
-        return [entry.metadata.get(column, "") for entry in source if predicate(entry)]
-    return [row.get(column, "") for row in metadata]
+        predicate = compile_view_filter(filters.query(without=column), tuple(source[0].metadata),
+                                        annotations=annotations)
+        rows = (entry for entry in source if predicate(entry))
+    if column is ANNOTATION:
+        return [annotations.get(entry.id, "") for entry in rows]
+    if preview:
+        return [(row.get("metadata") or {}).get(column, "") for row in rows]
+    return [entry.metadata.get(column, "") for entry in rows]
 
 
-def other_category_counts(rows, column, displayed, filters, source):
+def other_category_counts(rows, column, displayed, filters, source, annotations=None):
     """List the categories represented by Other, including selected zero counts."""
-    cells = _column_cells([row.metadata for row in rows], column, filters, source)
+    cells = _column_cells(rows, column, filters, source, annotations)
     counts = Counter(value for value in cells if value.strip() and value not in displayed)
     for choice in filters.selections.get(column, ()):
         if choice.kind == "category" and choice.value not in displayed:
@@ -87,18 +92,18 @@ def other_category_counts(rows, column, displayed, filters, source):
     return tuple(counts.most_common())
 
 
-def build_column_profiles(rows, columns, kinds, *, preview=False, cancelled=None, filters=None, source=()):
+def build_column_profiles(rows, columns, kinds, *, preview=False, cancelled=None, filters=None, source=(),
+                          annotations=None):
     """Compute exact proportions and histograms over the table's row snapshot."""
-    metadata = [row.get("metadata") or {} for row in rows] if preview else [row.metadata for row in rows]
     profiles = []
     for column in columns:
         if cancelled is not None and cancelled.is_set():
             break
         selected = filters.selections.get(column, ()) if filters else ()
-        cells = _column_cells(metadata, column, filters, source)
+        cells = _column_cells(rows, column, filters, source, annotations, preview)
         present = [value for value in cells if value.strip()]
         total, missing = len(cells), len(cells) - len(present)
-        categorical = any(choice.kind in ("category", "other") for choice in selected)
+        categorical = column is ANNOTATION or any(choice.kind in ("category", "other") for choice in selected)
         kind = COLUMN_TEXT if categorical else kinds.get(column) or infer_column_kind(present)
         if not present or kind == COLUMN_TEXT:
             distinct, categories, other = _categories(present, selected)

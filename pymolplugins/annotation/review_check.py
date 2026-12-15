@@ -2,6 +2,10 @@
 
 from dataclasses import replace
 import json
+import os
+
+from pymolplugins.presentation.bundle_manifest import bundle_table_name
+from pymolplugins.remote.ssh import is_ssh_path, normalize_source_path
 
 from .command_templates import STEP_FIELDS, format_commands
 from .filtering import compile_view_filter, validate_filter_presets
@@ -11,7 +15,7 @@ from .review_file import (
     validate_review_columns, review_table_layer,
 )
 from .review_steps import effective_steps, validate_steps
-from .sources.csv_source import CsvDatasetSource, read_csv_header, CsvReadCancelled
+from .sources.csv_source import CsvDatasetSource, read_csv_header, CsvReadCancelled, CsvSourceError
 
 
 def _cancel(cancel_event):
@@ -27,9 +31,21 @@ def _attempt(issues, location, action):
         return None
 
 
+def _declared_table(raw):
+    if not isinstance(raw, dict) or raw.get("mode") != "bundle":
+        return ""
+    name = bundle_table_name(raw)
+    if (not name or name != raw.get("scores_file", name) or ":" in name
+            or not name.lower().endswith((".csv", ".tsv", ".tab"))):
+        raise ValueError("scores_file must name a CSV, TSV or TAB file in the bundle directory")
+    return name
+
+
 def _check_layers(review, table, issues):
     inherited = {}
     for path, raw in review.layers:
+        if os.path.basename(path) == "review.json":
+            _attempt(issues, path, lambda: _declared_table(raw))
         raw = review_table_layer(path, raw, table)
         if not isinstance(raw, dict):
             _attempt(issues, path, lambda: validate_review_config(raw))
@@ -80,7 +96,9 @@ def check_bundle(csv_path, *, resolve_dataset, path_column=None, id_column="",
     try:
         review = read_review_file(csv_path, cancel_event=cancel_event, validate=False)
         _check_layers(review, csv_path, issues)
-        config = review.config
+        config = validate_review_config(review.config, validate_order=False)
+        if not isinstance(config.get("steps", []), list):
+            raise ValueError("steps must be an ordered list")
     except (OSError, UnicodeError, ValueError) as exc:
         issues.append({"severity": "error", "location": "review files", "message": str(exc)})
         config = {}
@@ -118,6 +136,8 @@ def check_bundle(csv_path, *, resolve_dataset, path_column=None, id_column="",
     paths_checked = 0
     candidates = dataset.entries
     path_columns = [selected_path] if selected_path in columns else []
+    if config.get("reference_column") in columns:
+        path_columns.append(config["reference_column"])
     path_columns += [step["path_column"] for step in steps or []
                      if step["type"] == "object" and step["name"] != "candidate"]
     for column in dict.fromkeys(path_columns):
@@ -161,14 +181,47 @@ def check_bundle(csv_path, *, resolve_dataset, path_column=None, id_column="",
             "scope": "Paths, IDs, columns, step ordering and filters only; no commands executed."}
 
 
-def main():
-    import argparse
+def _local_table(source, path_column):
+    if not str(source).strip():
+        raise ValueError("Specify a review directory, review.json or table")
+    source = normalize_source_path(source)
+    if is_ssh_path(source):
+        raise ValueError("This check requires a local source")
+    if not os.path.isdir(source) and os.path.basename(source).lower() != "review.json":
+        return source
+    if not os.path.exists(source):
+        raise FileNotFoundError(source)
+    folder = source if os.path.isdir(source) else os.path.dirname(source)
+    manifest = os.path.join(folder, "review.json")
+    if os.path.isfile(manifest):
+        with open(manifest, encoding="utf-8-sig") as handle:
+            raw = json.load(handle)
+        name = _declared_table(raw)
+        if name:
+            return os.path.join(folder, name)
+    tables = sorted(entry.path for entry in os.scandir(folder)
+                    if entry.name.lower().endswith((".csv", ".tsv", ".tab")) and entry.is_file())
+    for table in tables:
+        if os.path.basename(table).lower() == "sum_scores.csv":
+            return table
+    if not tables:
+        raise ValueError("No score table in " + folder)
+    column = path_column or read_review_file(tables[0]).config.get("path_column", "structure_path")
+    matches = []
+    for table in tables:
+        try:
+            if column in read_csv_header(table)["columns"]:
+                matches.append(table)
+        except CsvSourceError:
+            continue
+    if len(matches) != 1:
+        raise ValueError("Specify one score table explicitly in " + folder)
+    return matches[0]
+
+
+def pp_bundle_validate(source, path_column="", id_column=""):
+    """Check a local directory, review.json or score table and print its JSON report."""
     from .path_resolver import PathResolver
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("table")
-    parser.add_argument("--path-column")
-    parser.add_argument("--id-column", default="")
-    args = parser.parse_args()
     resolver = PathResolver(rules=[], target_format="custom")
 
     def resolve(dataset):
@@ -176,9 +229,28 @@ def main():
             resolver.resolve(entry.source_path, source_base=entry.source_base, require_exists=True))
             for entry in dataset.entries))
 
-    report = check_bundle(args.table, path_column=args.path_column,
-                          id_column=args.id_column, resolve_dataset=resolve)
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    table = str(source)
+    try:
+        table = _local_table(source, path_column)
+        report = check_bundle(table, path_column=path_column,
+                              id_column=id_column, resolve_dataset=resolve)
+    except (OSError, ValueError, RuntimeError, LookupError) as exc:
+        report = {"status": "failed", "table": table, "rows": 0, "paths_checked": 0,
+                  "id_column": id_column, "errors": 1, "warnings": 0, "filters": [],
+                  "issues": [{"severity": "error", "location": "source", "message": str(exc)}],
+                  "scope": "Local source validation failed; no commands executed."}
+    print(json.dumps(report, indent=2))
+    return report
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("table", help="Local review directory, review.json or score table")
+    parser.add_argument("--path-column")
+    parser.add_argument("--id-column", default="")
+    args = parser.parse_args()
+    report = pp_bundle_validate(args.table, args.path_column, args.id_column)
     return 1 if report["errors"] else 0
 
 

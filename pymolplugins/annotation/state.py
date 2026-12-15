@@ -63,6 +63,7 @@ _REVIEW_CHECKBOX_PREFERENCES = {
     "auto_advance": "auto_advance_cb",
     "antibody_cdrs": "antibody_cdrs_cb",
     "reference_follows_view": "reference_follows_view_cb",
+    "fixed_camera": "fixed_camera_cb",
     "keep_previous": "keep_previous_cb",
     "prefer_gz": "prefer_gz_cb",
     "skip_annotated": "skip_annotated_cb",
@@ -181,6 +182,8 @@ class AnnotatorState:
     state_path: str = ""
     review_reference: dict = field(default_factory=dict)
     bundle_view: Optional[dict] = None
+    fixed_camera: bool = False
+    camera_source: Optional[tuple] = None
 
     def values(self) -> List[str]:
         return _split_values(self.values_text) or ["Good", "Bad"]

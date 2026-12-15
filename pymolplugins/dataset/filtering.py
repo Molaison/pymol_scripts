@@ -110,6 +110,23 @@ def _quoted_columns(expression):
     return "".join(result), aliases
 
 
+# A non-string key cannot collide with a CSV header, even "annotation()".
+ANNOTATION = object()
+
+
+def is_annotation(node):
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "annotation" and not node.args and not node.keywords)
+
+
+def uses_annotation(query):
+    """Check for a label operand, excluding quoted CSV names and string literals."""
+    if not query.startswith("where:") or "annotation" not in query:
+        return False
+    node, _ = _condition_ast(query[6:])
+    return any(is_annotation(part) for part in ast.walk(node))
+
+
 def _column_name(node):
     if isinstance(node, ast.Name):
         return node.id
@@ -167,18 +184,30 @@ def _text_search(text):
     )
 
 
-def compile_view_filter(query, columns):
+@dataclass(frozen=True)
+class _EntryContext:
+    entry: object
+    annotation: str
+
+    def __iter__(self):
+        # Keep text_search limited to the original source and metadata.
+        return iter((self.entry.display_name, self.entry.source_path, self.entry.resolved_path))
+
+
+def compile_view_filter(query, columns, *, annotations=None):
     """Compile only the row conditions of a saved view."""
-    return compile_view(query, columns)[0]
+    return compile_view(query, columns, annotations=annotations)[0]
 
 
-def compile_view(query, columns):
+def compile_view(query, columns, *, annotations=None):
     """Compile row conditions and optional ranking to apply to the matched rows."""
     text = str(query or "")
     predicate, ranking = (_compile_condition(text[6:], columns) if text.startswith("where:")
                           else (_text_search(text), None))
 
     def matches(entry):
+        if annotations is not None:
+            return bool(predicate(entry.metadata, _EntryContext(entry, annotations.get(entry.id, ""))))
         return bool(predicate(entry.metadata, (entry.display_name, entry.source_path, entry.resolved_path)))
 
     return matches, ranking
@@ -323,6 +352,8 @@ class GroupRanking:
 
 
 def _compile_node(node, columns, aliases):
+    if is_annotation(node):
+        return lambda row, extra=(): getattr(extra, "annotation", "")
     if isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float, bool, type(None))):
         return lambda row, extra=(): node.value
     if isinstance(node, (ast.Name, ast.Attribute)):

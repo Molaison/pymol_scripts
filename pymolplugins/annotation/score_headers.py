@@ -9,18 +9,20 @@ from pymol.Qt import QtCore, QtGui, QtWidgets
 from .category_picker import OtherCategoryPicker
 from .column_profiles import build_column_profiles, format_proportion, other_category_counts
 from .header_filters import HeaderChoice
+from .filtering import ANNOTATION
 from .model import COLUMN_INTEGER, COLUMN_NUMBER, format_numeric_cell
 
 
 class ScoreProfileHeader(QtWidgets.QHeaderView):
-    filterRequested = QtCore.Signal(str, object)
-    choicesRequested = QtCore.Signal(str, object)
+    filterRequested = QtCore.Signal(object, object)
+    choicesRequested = QtCore.Signal(object, object)
     sortRequested = QtCore.Signal(str)
 
     def __init__(self, table, model, get_executor):
         super().__init__(QtCore.Qt.Horizontal, table)
         self._table = table
         self.profiles = {}
+        self._sections = {}
         self.selections = {}
         self._other_popup = None
         self.can_filter = False
@@ -39,6 +41,7 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         self.setSectionsClickable(True)
         self.sectionClicked.connect(self._sort_section)
         model.modelReset.connect(self._refresh)
+        model.annotationsChanged.connect(self._refresh)
         model.layoutChanged.connect(self._refresh_sort_indicator)
 
     def mouseReleaseEvent(self, event):
@@ -75,20 +78,20 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         self._future = None
         self.profiles = {}
         self._brush.reset()
-        rows, columns, kinds, preview, filters, source = self.model().profile_input()
+        rows, self._sections, kinds, preview, filters, source, annotations = self.model().profile_input()
+        columns = tuple(self._sections.values())
         self.can_filter = not preview
         self.has_profiles = bool(columns and (rows or filters.selections))
         self._expanded = self._show_profiles and self.has_profiles
-        self._first_profile = self.model().columnCount() - len(columns)
         self.selections = {index: filters.selections[column]
-                           for index, column in enumerate(columns, self._first_profile)
+                           for index, column in self._sections.items()
                            if column in filters.selections}
         self._refresh_sort_indicator()
         if self._expanded:
             self._cancel = Event()
             self._future = self._get_executor().submit(
                 build_column_profiles, rows, columns, kinds, preview=preview, cancelled=self._cancel,
-                filters=filters, source=source,
+                filters=filters, source=source, annotations=annotations,
             )
             self._timer.start()
         self.updateGeometry()
@@ -101,7 +104,7 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         self._timer.stop()
         future, self._future = self._future, None
         try:
-            self.profiles = dict(enumerate(future.result(), self._first_profile))
+            self.profiles = dict(zip(self._sections, future.result()))
         except Exception:
             traceback.print_exc()
         lines = max((self._profile_height_in_lines(index, profile)
@@ -136,13 +139,14 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
 
     def open_other(self, index, point):
         profile = self.profiles[index]
-        name = self.model().headerData(index, QtCore.Qt.Horizontal, QtCore.Qt.DisplayRole)
+        name = self._sections[index]
         displayed = tuple(label for label, _ in profile.categories)
         choices = self.selections.get(index, ())
         explicit = {choice.value for choice in choices if choice.kind == "category"}
         remainder = next((choice.value for choice in choices if choice.kind == "other"), None)
-        rows, _columns, _kinds, _preview, filters, source = self.model().profile_input()
-        future = self._get_executor().submit(other_category_counts, rows, name, set(displayed), filters, source)
+        rows, _, _, _, filters, source, annotations = self.model().profile_input()
+        future = self._get_executor().submit(other_category_counts, rows, name, set(displayed), filters, source,
+                                             annotations)
         popup = OtherCategoryPicker(self, future, explicit, remainder, profile.total)
         self._other_popup = popup
         kept = tuple(choice for choice in choices if choice.kind in ("missing", "range")
@@ -292,6 +296,10 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
                 name = self.model().headerData(index, QtCore.Qt.Horizontal, QtCore.Qt.DisplayRole)
                 scope = "rows matching the other filters" if index in self.selections else "displayed rows"
                 lines = [str(name), f"{profile.total:,} {scope} · {profile.distinct:,} distinct"]
+                if self._sections[index] is ANNOTATION:
+                    lines.append("Current annotation · Missing means unannotated")
+                    if index in self.selections:
+                        lines.append("Double-click the title to clear this annotation filter")
                 if self.model().sortable_column(index):
                     lines.append("Click the column title to switch sort direction")
                 if profile.missing:
@@ -350,7 +358,7 @@ class _HeaderFilterInteraction(QtCore.QObject):
             self.header.filterRequested.emit(*click)
 
     def _column_name(self, index):
-        return self.header.model().headerData(index, QtCore.Qt.Horizontal, QtCore.Qt.DisplayRole)
+        return self.header._sections[index]
 
     def selected_bins(self, index):
         if self.pressed and self.pressed[:2] == (index, "bins"):
@@ -407,6 +415,11 @@ class _HeaderFilterInteraction(QtCore.QObject):
         if event_type == QtCore.QEvent.MouseButtonDblClick and event.button() == QtCore.Qt.LeftButton:
             point = event.pos()
             index = self.header.logicalIndexAt(point)
+            if (self.header._sections.get(index) is ANNOTATION and index in self.header.selections
+                    and point.y() < self._summary(index).top()):
+                self.reset()
+                self.header.choicesRequested.emit(ANNOTATION, ())
+                return True
             active_range = any(choice.kind == "range" for choice in self.header.selections.get(index, ()))
             target = self._hit(point)
             histogram = target and target[1] == "bins"

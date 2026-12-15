@@ -411,6 +411,12 @@ def _review_page(panel):
     panel.reference_follows_view_cb = QtWidgets.QCheckBox("Include references in View", view_popup.content)
     panel.reference_follows_view_cb.setToolTip("Apply the selected preset to each visible reference and display it as a translucent overlay.")
     view_layout.addWidget(panel.reference_follows_view_cb)
+    panel.fixed_camera_cb = QtWidgets.QCheckBox("Keep camera fixed", view_popup.content)
+    panel.fixed_camera_cb.setToolTip(
+        "Frame the first candidate, then keep your latest rotation, pan and zoom "
+        "when switching candidates or applying views. Reference alignment stays active."
+    )
+    view_layout.addWidget(panel.fixed_camera_cb)
     panel.view_colors_button = _button("Fixed colors…", panel._edit_view_colors, "compact")
     view_layout.addWidget(panel.view_colors_button)
     view_layout.addWidget(_interface_cavity_controls(panel))
@@ -488,6 +494,7 @@ def _review_page(panel):
     panel.dataset_table = ScoresTable()
     panel.dataset_table.setObjectName("candidateScores")
     panel._dataset_model = _DatasetTableModel(panel.dataset_table)
+    panel._dataset_model.annotationsChanged.connect(panel._queue_annotation_filter_refresh)
     header = ScoreProfileHeader(panel.dataset_table, panel._dataset_model, _get_bg_executor)
     header.setObjectName("candidateScoreHeader")
     header.filterRequested.connect(panel._change_header_filter)

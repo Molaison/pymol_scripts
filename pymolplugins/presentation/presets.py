@@ -12,6 +12,7 @@ from weakref import WeakKeyDictionary
 
 from pymolplugins.core.parameters import as_bool, as_float
 from pymolplugins.scene import molecule_identity
+from pymolplugins.presentation.review_camera import camera_fixed
 
 from pymolplugins.interactions.interface_atoms import (
     draw_atom_markers,
@@ -679,7 +680,8 @@ def _draw_interface(
     draw_buried_unsatisfied(api, source, buried.values())
     if surface:
         _surface_overlay(api, source, f"({focus}) and polymer.protein", state, transparency, "interface")
-    api.zoom(focus, 5, state=state)
+    if not camera_fixed.get():
+        api.zoom(focus, 5, state=state)
     print(
         f"Interface: {len(polar)} polar contacts, {len(salt)} salt bridges, {len(pi_pairs)} π stacks"
     )

@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PyMOL review.json",
+  "description": "Table review defaults or a bundle manifest. Validate CSV columns, identity, files and command placeholders with review_check.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path_column": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "id_column": { "type": "string" },
+        "label_column": { "type": "string" },
+        "display_columns": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "step_cmd": { "type": "string" },
+        "reference_track": {
+          "oneOf": [
+            { "$ref": "#/$defs/track" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/$defs/track" }
+            }
+          ]
+        },
+        "view_colors": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "model": { "type": "string" },
+            "fixed": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            }
+          }
+        },
+        "reference_column": { "type": "string" },
+        "reference_auto_align": { "type": "boolean" },
+        "bucket_cmds": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "filter_text": { "type": "string" },
+        "sort_column": { "type": "string" },
+        "sort_descending": { "type": "boolean" },
+        "filter_presets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "expression": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "sort_column": { "type": "string" },
+              "sort_descending": { "type": "boolean" }
+            },
+            "required": [
+              "name",
+              "expression"
+            ]
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/candidate" },
+              { "$ref": "#/$defs/object" },
+              { "$ref": "#/$defs/commands" }
+            ]
+          },
+          "if": {
+            "minItems": 1
+          },
+          "then": {
+            "contains": { "$ref": "#/$defs/candidate" },
+            "minContains": 1,
+            "maxContains": 1
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": { "const": "bundle" },
+        "scores_file": {
+          "type": "string",
+          "pattern": "^[^/\\\\:]+\\.(?:[cC][sS][vV]|[tT][sS][vV]|[tT][aA][bB])$"
+        },
+        "path_column": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "id_column": { "type": "string" },
+        "label_column": { "type": "string" },
+        "display_columns": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "step_cmd": { "type": "string" },
+        "reference_track": {
+          "oneOf": [
+            { "$ref": "#/$defs/track" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/$defs/track" }
+            }
+          ]
+        },
+        "view_colors": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "model": { "type": "string" },
+            "fixed": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "object" },
+        "name": { "const": "candidate" },
+        "fixed": { "const": false },
+        "path_column": {
+          "const": ""
+        },
+        "on_load_cmd": { "type": "string" }
+      },
+      "required": [
+        "type",
+        "name"
+      ]
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "object" },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+          "not": { "const": "candidate" }
+        },
+        "path_column": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "fixed": { "type": "boolean" },
+        "on_load_cmd": { "type": "string" }
+      },
+      "required": [
+        "type",
+        "name",
+        "path_column"
+      ]
+    },
+    "commands": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "commands" },
+        "commands": { "type": "string" }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "enum": [
+            "row",
+            "file",
+            "pdb"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "selection": { "type": "string" },
+        "row_selection": { "type": "string" },
+        "direction": {
+          "enum": [
+            "row_to_reference",
+            "reference_to_row"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "auto",
+            "protein",
+            "ligand"
+          ]
+        },
+        "show_in_table": { "type": "boolean" },
+        "color": { "type": "string" }
+      },
+      "anyOf": [
+        {
+          "maxProperties": 0
+        },
+        {
+          "required": [
+            "source",
+            "value"
+          ]
+        }
+      ]
+    }
+  }
+}

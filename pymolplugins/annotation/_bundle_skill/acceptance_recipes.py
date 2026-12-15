@@ -299,6 +299,7 @@ def ligand_pocket_review(
     bind_keys=True,
     cavity_centers=None,
     membrane_renderer=None,
+    keep_camera=False,
 ) -> Dict[str, object]:
     """Create stable overview and pocket scenes from verified semantic roles.
 
@@ -422,21 +423,24 @@ def ligand_pocket_review(
             message.append("Rims: hydrophobic core boundaries")
         if overlay["bias_labels"]:
             message.append("Labeled sticks: bias-matched side chains")
-        cmd.reset()
-        cmd.turn("x", 70)
-        cmd.zoom(f"({protein}) or ({ligand_name})", float(focus_padding) + 4)
+        if not keep_camera:
+            cmd.reset()
+            cmd.turn("x", 70)
+            cmd.zoom(f"({protein}) or ({ligand_name})", float(focus_padding) + 4)
         if focus_scene:
             cmd.scene(focus_scene, "store", message="\n".join(message))
     else:
         focus_selection = f"({ligand_name}) or ({pocket_name})"
-        if focus_scene:
+        if keep_camera and focus_scene:
+            cmd.scene(focus_scene, "store", message="\n".join(message))
+        elif focus_scene:
             acc_store_scene(
                 focus_scene,
                 zoom_selection=focus_selection,
                 padding=float(focus_padding),
                 message="\n".join(message),
             )
-        else:
+        elif not keep_camera:
             cmd.orient(focus_selection)
             cmd.zoom(focus_selection, float(focus_padding))
 
