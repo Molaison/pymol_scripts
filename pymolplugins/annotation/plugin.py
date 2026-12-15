@@ -9409,8 +9409,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._element_stick_sources = set()
         self._suspend_reference_tracks()
         self._restore_fixed_reference_views()
-        self.align_to_first_cb.setEnabled(_first_alignment_available())
         warning = _sync_row_reference_alignment()
+        alignment_available = _first_alignment_available()
+        self.align_to_first_cb.setEnabled(alignment_available)
+        self.alignment_chain_combo.setEnabled(
+            alignment_available and STATE.align_to_first and STATE.first_structure is not None
+        )
         if warning:
             warnings = (*warnings, warning)
         owner = STATE.current_object
@@ -9506,6 +9510,26 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._sync_active_mode_chips()
         if STATE.current_object:
             self._start_candidate_views()
+
+    def _fill_alignment_chains(self):
+        combo = self.alignment_chain_combo
+        combo.clear()
+        combo.addItem("All chains", None)
+        first = STATE.first_structure
+        if first is not None:
+            for chain in first.chains:
+                combo.addItem(f"Chain {chain or '(blank)'}", chain)
+                if chain == first.chain:
+                    combo.setCurrentIndex(combo.count() - 1)
+
+    def _choose_alignment_chain(self, index):
+        first = STATE.first_structure
+        chain = self.alignment_chain_combo.itemData(index)
+        if first is None or chain == first.chain:
+            return
+        first.chain = chain
+        self.comparison.close_pocket()
+        self._start_candidate_views()
 
     def _fill_mass_view_menu(self, menu):
         menu.clear()

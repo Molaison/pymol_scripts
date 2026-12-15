@@ -189,14 +189,21 @@ class FirstStructure:
     def __init__(self, api, owner, entry_id):
         self.entry_id = entry_id
         self.model = api.get_model(_scope(owner, _PROTEIN_CA), state=1)
+        self.chains = tuple(dict.fromkeys(atom.chain for atom in self.model.atom))
+        self.chain = None
+
+    def _anchors(self, model, label):
+        atoms = model.atom
+        if self.chain is not None:
+            atoms = [atom for atom in atoms if atom.chain == self.chain]
+            label += f" chain {self.chain or '(blank)'}"
+        if len(atoms) < 3:
+            raise ValueError(f"{label} needs at least three protein Cα atoms (found {len(atoms)})")
+        return atoms
 
     def pairs(self, api, owner, mobile):
-        target = self.model.atom
-        if len(target) < 3:
-            raise ValueError("First structure needs at least three protein Cα atoms")
-        atoms = api.get_model(mobile, state=1).atom
-        if len(atoms) < 3:
-            raise ValueError("Candidate needs at least three protein Cα atoms")
+        target = self._anchors(self.model, "First structure")
+        atoms = self._anchors(api.get_model(mobile, state=1), "Candidate")
         if len(atoms) == len(target) and all(
             (a.segi, a.chain, a.resi, a.resn, a.alt) == (b.segi, b.chain, b.resi, b.resn, b.alt)
             for a, b in zip(atoms, target)
@@ -205,10 +212,22 @@ class FirstStructure:
 
         # A different residue order or numbering needs PyMOL's sequence matcher.
         name = f"sa_first_{uuid4().hex}"
+        selections = []
         try:
             api.load_model(self.model, name, state=1, zoom=0, quiet=1)
-            return _protein_pairs(api, mobile, _scope(name, ""), owner, name)
+            if self.chain is None:
+                return _protein_pairs(api, mobile, _scope(name, ""), owner, name)
+            # The temporary object has its own atom indices. Match exact chain
+            # IDs in Python, including blank IDs and chains differing by case.
+            loaded = self._anchors(api.get_model(_scope(name, ""), state=1), "First structure")
+            for model, anchors in ((owner, atoms), (name, loaded)):
+                selection = f"{name}_{len(selections)}"
+                selections.append(selection)
+                api.select_list(selection, model, [a.index for a in anchors], mode="index", quiet=1)
+            return _protein_pairs(api, *selections, owner, name)
         finally:
+            for selection in selections:
+                api.delete(selection)
             api.delete(name)
 
 
@@ -222,9 +241,8 @@ class RowReferenceAlignment(ReversibleAlignment):
     def sync(self, api, owner, reference, products, *, scene=None, center=True):
         key = None
         if owner and reference:
-            target_id = reference if isinstance(reference, FirstStructure) else (
-                reference, molecule_identity(api, reference)
-            )
+            identity = reference.chain if isinstance(reference, FirstStructure) else molecule_identity(api, reference)
+            target_id = (reference, identity)
             key = (owner, molecule_identity(api, owner), target_id)
         if key == self.key:
             return

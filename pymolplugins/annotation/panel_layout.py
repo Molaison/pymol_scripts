@@ -422,7 +422,15 @@ def _review_page(panel):
         "Superpose imported candidates on the first displayed structure using matched protein Cα atoms. "
         "An explicit row-to-reference alignment takes priority."
     )
-    view_layout.addWidget(panel.align_to_first_cb)
+    panel.alignment_chain_combo = QtWidgets.QComboBox(view_popup.content)
+    panel.alignment_chain_combo.setAccessibleName("Alignment chain")
+    panel.alignment_chain_combo.setToolTip(
+        "Fit only the selected chain to the same chain in the first structure. "
+        "The entire candidate moves together. Missing chains skip alignment."
+    )
+    panel.alignment_chain_combo.activated.connect(panel._choose_alignment_chain)
+    view_popup.aboutToShow.connect(panel._fill_alignment_chains)
+    view_layout.addWidget(_row(panel.align_to_first_cb, panel.alignment_chain_combo))
     panel.view_colors_button = _button("Fixed colors…", panel._edit_view_colors, "compact")
     view_layout.addWidget(panel.view_colors_button)
     view_layout.addWidget(_interface_cavity_controls(panel))
