@@ -136,7 +136,9 @@ sa_export_labels "D:/handoff/labels.jsonl"
 - **Keep camera fixed** 在新来源首次取景后，保留最近一次手动旋转、平移和缩放。切换、返回和自动前进都沿用这个视角。
 - **Align to first structure** 以本次打开 CSV 或目录后最先显示的结构为基准。切换时按匹配的蛋白 Cα 做刚体叠合，排序和筛选保留基准。关闭后恢复当前候选的原始姿态。变换只应用于 PyMOL 场景。若可匹配的 Cα 少于三个，面板显示跳过原因。
 
-**按 target 链比较 binder**。在 **Align to first structure** 右侧把 **All chains** 改为首个结构中的 target 链，例如 **Chain A**。插件只用两边 A 链的 Cα 计算旋转和平移，再将同一变换应用于整个候选。这样能看到 binder 相对于 target 的位置和朝向差异。缺少同名链或配对不足时跳过叠合并显示原因。筛选和排序保留选链，重新导入时恢复 **All chains**。
+**按 target 链比较 binder**。在 **Align to first structure** 右侧把 **All chains** 改为首个结构中的 target 链，例如 **Chain A**。插件只用两边 A 链的 Cα 计算旋转和平移，再将同一变换应用于整个候选。这样能看到 binder 相对于 target 的位置和朝向差异。
+
+插件为每个 CSV 或结构目录单独保存选链。筛选、排序、重新打开和重启 PyMOL 都会保留选择。首次打开时默认为 **All chains**，选回这一项即可清除指定链。若重开时首个结构缺少已选链，菜单标记 **(missing)** 并保留选择。缺少同名链或配对不足时跳过叠合并显示原因。
 
 指定候选到参考结构的对齐或在 Review steps 设置对齐命令时，优先使用指定设置。已有场景组沿用其原始摆放。需要让不同链名互相对应时，用 **References** 指定两边的选择。
 

@@ -47,10 +47,13 @@ def pending_errors():
             return errors
 
 
-def flush_writes(timeout=30):
-    """Wait at test/process handoff, never from a navigation click handler."""
+def flush_writes(timeout=30, *, key=None):
+    """Wait at handoff or before rereading a destination, never on navigation."""
     with _lock:
-        futures = list(_pending.items())
+        futures = [
+            (destination, future) for destination, future in _pending.items()
+            if key is None or destination == key
+        ]
     for _key, future in futures:
         if not future.cancelled():
             try:
@@ -59,6 +62,6 @@ def flush_writes(timeout=30):
                 if not future.done():
                     raise
     with _lock:
-        for key, future in futures:
-            if _pending.get(key) is future:
-                _pending.pop(key, None)
+        for destination, future in futures:
+            if _pending.get(destination) is future:
+                _pending.pop(destination, None)

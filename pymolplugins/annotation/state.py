@@ -186,6 +186,7 @@ class AnnotatorState:
     fixed_camera: bool = True
     align_to_first: bool = True
     first_structure: Optional[FirstStructure] = None
+    alignment_chain: Optional[str] = None
     camera_source: Optional[tuple] = None
 
     def values(self) -> List[str]:
@@ -346,6 +347,7 @@ class _PreparedCsvLoad:
     bundle_view: Optional[dict] = None
     step_assets: dict = field(default_factory=dict)
     step_materialized: dict = field(default_factory=dict)
+    alignment_chain: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -359,6 +361,7 @@ class _PreparedDirectoryLoad:
     annotated_ids: frozenset
     navigation_session: NavigationSession
     state_path: str
+    alignment_chain: Optional[str] = None
 
 
 def _validate_persisted_config(raw: object) -> Dict[str, object]:

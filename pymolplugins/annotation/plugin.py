@@ -462,6 +462,7 @@ def _install_entries(
 def _runtime_snapshot() -> Dict[str, object]:
     names = (
         "group_candidates", "scene_groups", "scene_parent", "camera_source", "first_structure",
+        "alignment_chain",
         "source_mode", "dataset_dir", "csv_path", "path_column", "id_column",
         "display_columns", "csv_encoding", "csv_delimiter", "source_base",
         "mapping_profile", "filter_text", "sort_column", "sort_descending",
@@ -579,12 +580,14 @@ def _reviewed(fields, values):
 def _read_persisted_dataset_state(
     source_reference: str, source_mode: str = "directory"
 ) -> Optional[Dict[str, object]]:
+    kwargs = (
+        {"source_mode": "csv", "csv_path": source_reference}
+        if source_mode == "csv"
+        else {"source_mode": "directory"}
+    )
+    state_path = dataset_state_path(source_reference, **kwargs)
+    flush_writes(key=("state", state_path))
     try:
-        kwargs = (
-            {"source_mode": "csv", "csv_path": source_reference}
-            if source_mode == "csv"
-            else {"source_mode": "directory"}
-        )
         payload = read_dataset_state(source_reference, **kwargs)
         if payload is None:
             return None
@@ -601,16 +604,24 @@ def _read_persisted_dataset_state(
         }
     except StateStoreError as exc:
         print(f"Structure Annotator: ignoring invalid state file: {exc}")
-        kwargs = (
-            {"source_mode": "csv", "csv_path": source_reference}
-            if source_mode == "csv"
-            else {"source_mode": "directory"}
-        )
-        invalid_path = dataset_state_path(source_reference, **kwargs)
         with _PENDING_INVALID_STATE_LOCK:
-            _PENDING_INVALID_STATE_PATHS.add(_path_identity(invalid_path))
-        print(f"  State path: {invalid_path}")
+            _PENDING_INVALID_STATE_PATHS.add(_path_identity(state_path))
+        print(f"  State path: {state_path}")
         return None
+
+
+def _saved_alignment_chain(saved):
+    # An empty string selects an unnamed chain. Only null means all chains.
+    chain = (saved or {}).get("view", {}).get("alignment_chain")
+    return chain if isinstance(chain, str) else None
+
+
+def _begin_dataset_view(plan):
+    # A same-source reload can precede the queued write of the latest selection.
+    if STATE.state_path != plan.state_path:
+        STATE.alignment_chain = plan.alignment_chain
+    STATE.state_path = plan.state_path
+    STATE.first_structure = None
 
 
 def _relative_current_file(dataset_dir: str) -> str:
@@ -682,6 +693,7 @@ def _write_persisted_dataset_state(source_reference: str, *, background=False, f
                 "stage_alias": STATE.stage_alias,
             },
             "view": {
+                "alignment_chain": STATE.alignment_chain,
                 "display_columns": list(STATE.display_columns),
                 "filters": {"text": STATE.filter_text},
                 "sort": {
@@ -2446,8 +2458,12 @@ def _sync_row_reference_alignment():
         scene = getattr(_panel, "_scene", None) if _panel is not None else None
         _row_reference_alignment.sync(
             cmd, owner, reference, _candidate_bundles.products.get(owner, ()),
-            scene=scene, center=not _camera_locked(),
+            scene=scene, center=not _camera_locked(), first_chain=STATE.alignment_chain,
         )
+        first = STATE.first_structure
+        if (first and STATE.align_to_first and STATE.alignment_chain is not None
+                and STATE.alignment_chain not in first.chains and _first_alignment_available()):
+            return f"First structure lacks chain {STATE.alignment_chain or '(blank)'} · Choose a chain in View"
     except Exception as exc:
         if not isinstance(exc, ValueError):
             traceback.print_exc()
@@ -3359,7 +3375,7 @@ def _prepare_csv_load(
         and _path_identity(runtime.csv_path) == _path_identity(canonical_csv)
     )
     saved_state = (_read_persisted_dataset_state(canonical_csv, "csv")
-                   if restore_saved or not same_active_csv else None)
+                   if restore_saved or not same_active_csv or not runtime.entry_id else None)
     persisted = saved_state if restore_saved else None
     resume_saved_view = persisted is not None and config_override is not None
     saved_csv = dict(persisted.get("csv") or {}) if persisted else {}
@@ -3704,6 +3720,7 @@ def _prepare_csv_load(
         annotated_entry_ids=annotated_entry_ids,
         source_fingerprint=after,
         state_path=dataset_state_path(canonical_csv, source_mode="csv", csv_path=canonical_csv),
+        alignment_chain=_saved_alignment_chain(saved_state),
         review_config=review.config,
         bundle_view=bundle_view,
         step_assets=prepared_assets, step_materialized=prepared_cache,
@@ -3751,12 +3768,11 @@ def _commit_prepared_csv_load(plan: _PreparedCsvLoad) -> Dict[str, object]:
         STATE.sampling = {}
         STATE.cluster_scope = {}
         STATE.filtered_count = len(plan.active_entries)
-        STATE.state_path = plan.state_path
+        _begin_dataset_view(plan)
         STATE.review_reference = {key: copy.deepcopy(getattr(STATE, key)) for key in REVIEW_KEYS}
         STATE.review_reference.update(copy.deepcopy(plan.review_config))
         STATE.bundle_view = plan.bundle_view
         STATE.all_entries = list(dataset.entries)
-        STATE.first_structure = None
         STATE.row_annotation_store = plan.row_annotation_store
         STATE.undo_history.clear()
         _install_entries(
@@ -3955,7 +3971,8 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
     dataset = AnnotationDataset(source_kind="directory", source_path=directory, source_base=directory,
                                 entries=tuple(all_entries), columns=("structure_path", "name", "relative_path"), path_column="structure_path")
     return _PreparedDirectoryLoad(dataset, entries, config, index, materialized, store, annotated,
-                                  _new_navigation_session(entries, index), dataset_state_path(directory))
+                                  _new_navigation_session(entries, index), dataset_state_path(directory),
+                                  alignment_chain=_saved_alignment_chain(saved))
 
 
 def _commit_prepared_directory_load(plan):
@@ -3993,11 +4010,10 @@ def _commit_prepared_directory_load(plan):
         STATE.stage_root = ""
         STATE.stage_alias = ""
         STATE.dataset = plan.dataset
-        STATE.state_path = plan.state_path
+        _begin_dataset_view(plan)
         STATE.review_reference = {}
         STATE.bundle_view = None
         STATE.all_entries = list(plan.entries)
-        STATE.first_structure = None
         STATE.row_annotation_store = plan.annotation_store
         _install_entries(plan.entries, index=plan.index, active_entries=plan.entries, navigation_session=plan.navigation_session)
         STATE.materialized_paths[plan.entries[plan.index].id] = plan.materialized
@@ -4135,6 +4151,7 @@ def sa_load_groups(parent: str = "", review_path: str = "scene-review.json", res
             _apply_persisted_config(config)
         STATE.source_mode = "groups"
         STATE.first_structure = None
+        STATE.alignment_chain = None
         STATE.bundle_view = None
         STATE.scene_groups, STATE.scene_parent = names, parent
         STATE.dataset_dir, STATE.csv_path, STATE.state_path = os.path.dirname(path), "", path
@@ -9519,15 +9536,19 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if first is not None:
             for chain in first.chains:
                 combo.addItem(f"Chain {chain or '(blank)'}", chain)
-                if chain == first.chain:
-                    combo.setCurrentIndex(combo.count() - 1)
+            selected = STATE.alignment_chain
+            if selected is not None:
+                if selected not in first.chains:
+                    combo.addItem(f"Chain {selected or '(blank)'} (missing)", selected)
+                combo.setCurrentIndex(combo.findData(selected))
 
     def _choose_alignment_chain(self, index):
         first = STATE.first_structure
         chain = self.alignment_chain_combo.itemData(index)
-        if first is None or chain == first.chain:
+        if first is None or chain == STATE.alignment_chain:
             return
-        first.chain = chain
+        STATE.alignment_chain = chain
+        _save_current_dataset_state(background=True)
         self.comparison.close_pocket()
         self._start_candidate_views()
 
