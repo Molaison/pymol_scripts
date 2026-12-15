@@ -122,6 +122,80 @@ def _open_show_presets(tab: Optional[str] = None) -> Any:
     return show_presets(tab=tab)
 
 
+# Use the live review controls so the palette follows the same enablement,
+# selection and persistence rules as the docked and floating workspaces.
+_REVIEW_ACTIONS = (
+    ("filter_button", "Filter / sort candidates", "筛选 排序", ""),
+    ("next_btn", "Next candidate", "下一条 下一个", "Alt+Right"),
+    ("prev_btn", "Previous candidate", "上一条 上一个", "Alt+Left"),
+    ("next_unann_btn", "Next unreviewed", "未审阅 未标注", ""),
+    ("save_button", "Save annotation draft", "保存 标注 草稿 批量", "Save"),
+    ("undo_btn", "Undo annotation save", "撤销 标注", "Alt+Z"),
+    ("batch_mark_later_btn", "Mark selected for later", "选区 批量 稍后", ""),
+)
+
+
+def _review_actions():
+    for name, title, keywords, binding in _REVIEW_ACTIONS:
+        yield {
+            "id": f"review:{name}",
+            "kind": "gui",
+            "category": "review",
+            "title": title,
+            "subtitle": "Structure Annotator",
+            "keywords": ("review", "审阅", *keywords.split()),
+            "review_control": name,
+            "binding": binding,
+        }
+
+
+def _review_state(entry):
+    module = sys.modules.get("pymolplugins.annotation.plugin")
+    panel = getattr(module, "_panel", None)
+    if not _is_widget_alive(panel) or panel._closed or not panel.isVisible():
+        return None, "Open Structure Annotator first.", None
+    if panel._csv_task_id or panel._pending_navigation or panel._batch_is_busy():
+        return None, "Wait for the current review operation to finish.", None
+    if module.STATE.dataset is None or not panel.dataset_table.isVisible():
+        return None, "Open a dataset in the candidate table first.", None
+
+    name = entry["review_control"]
+    saving = name == "save_button"
+    button = panel.review.form.save_button if saving else getattr(panel, name)
+    token = (id(panel), module.STATE.dataset_generation)
+    scope = ""
+    if saving or name == "batch_mark_later_btn":
+        selected = panel._selected_table_entry_ids()
+        if saving and (not selected or selected != panel.review.targets()):
+            return None, "Select the rows to annotate first.", None
+        if not saving and len(selected) < 2:
+            return None, "Select at least two rows in the candidate table.", None
+        scope = f"{len(selected)} selected"
+        token += (selected,)
+    if not button.isVisible() or not button.isEnabled():
+        reason = "Complete the annotation draft first." if saving else ""
+        if name == "undo_btn":
+            reason = button.toolTip()
+        return None, reason or "Unavailable in the current review.", None
+    binding = _review_binding(panel, entry["binding"])
+    return button, " · ".join(filter(None, (scope, binding))), token
+
+
+def _review_binding(panel, binding):
+    if not binding:
+        return ""
+    sequence = QtGui.QKeySequence(QtGui.QKeySequence.Save if binding == "Save" else binding)
+    shortcut_type = getattr(QtWidgets, "QShortcut", None) or QtGui.QShortcut
+    shortcuts = getattr(panel._qt_shortcuts, "shortcuts", ())
+    active = next((key for key in shortcuts if key.isEnabled() and key.key() == sequence), None)
+    if active is None:
+        return ""
+    matches = [key for key in panel.window().findChildren(shortcut_type)
+               if key.isEnabled() and key.key() == sequence]
+    label = active.key().toString(QtGui.QKeySequence.NativeText)
+    return f"{label} (shortcut conflict)" if len(matches) > 1 else label
+
+
 def _default_gui_actions() -> List[Dict[str, Any]]:
     """Curated GUI quick-launch actions with bilingual keywords."""
     return [
@@ -441,6 +515,7 @@ def _normalize_palette_entry(raw: Dict[str, Any], scene_objects: Sequence[str]) 
         "keywords": tuple(kw_list),
         "action": action,
         "command_template": template,
+        **{key: raw[key] for key in ("review_control", "binding") if key in raw},
     }
 
 
@@ -452,6 +527,8 @@ def build_palette_entries(
 ) -> List[Dict[str, Any]]:
     """Merge curated GUI quick-launch actions with help_catalog tasks, commands, and presets."""
     actions = list(_default_gui_actions()) if gui_actions is None else list(gui_actions)
+    if gui_actions is None:
+        actions.extend(_review_actions())
     catalog = list(all_help_entries()) if catalog_entries is None else list(catalog_entries)
 
     merged: List[Dict[str, Any]] = []
@@ -648,7 +725,8 @@ def _format_item_label(entry: Dict[str, Any], is_recent: bool) -> str:
     parts = [kind_text]
     if category and category.lower() != kind_text.lower() and category.lower() != "gui":
         parts.append(category)
-    parts.append(safety)
+    if "review_control" not in entry:
+        parts.append(safety)
     if is_recent:
         parts.insert(0, "Recent")
     return f"{entry['title']}   ·   {' · '.join(parts)}"
@@ -701,7 +779,8 @@ class CommandPaletteDialog(_DialogBase):
         header.setSpacing(SPACING["sm"])
         title_label = QtWidgets.QLabel("Command Palette", self)
         title_label.setObjectName("datasetTitle")
-        shortcut_hint = QtWidgets.QLabel("Ctrl+Shift+P · ↑/↓ Navigate · Enter Run · Esc Close", self)
+        palette_key = QtGui.QKeySequence("Ctrl+Shift+P").toString(QtGui.QKeySequence.NativeText)
+        shortcut_hint = QtWidgets.QLabel(f"{palette_key} · ↑/↓ Move · Enter Run · Esc Close", self)
         shortcut_hint.setProperty("role", "muted")
         self.scene_badge = ScopeBadge("No structures loaded", tone="scene", parent=self)
         header.addWidget(title_label)
@@ -963,10 +1042,19 @@ class CommandPaletteDialog(_DialogBase):
         self.usage_label.setText(f"Usage: {usage}" if usage else "")
 
         template = entry.get("command_template") or ""
-        self.command_input.setEnabled(True)
+        self.command_input.setEnabled("review_control" not in entry)
         self.command_input.blockSignals(True)
         self.command_input.setText(template)
         self.command_input.blockSignals(False)
+        if "review_control" in entry:
+            button, message, self._review_token = _review_state(entry)
+            self.usage_label.setText(message)
+            self._set_badge_tone("Review" if button else "Unavailable", "neutral")
+            self.safety_badge.show()
+            self.undo_label.clear()
+            self.run_button.setEnabled(button is not None)
+            self.copy_button.setEnabled(False)
+            return
         self._sync_command_preview()
 
     def selected_entry(self) -> Optional[Dict[str, Any]]:
@@ -1010,7 +1098,16 @@ class CommandPaletteDialog(_DialogBase):
         open_generation = self._open_generation
 
         try:
-            if callable(action) and (not command_text or command_text == default_template):
+            if "review_control" in entry:
+                button, reason, token = _review_state(entry)
+                if button is None or token != self._review_token:
+                    self._update_preview(entry)
+                    self.error_banner.show_message(
+                        reason if button is None else "Review context changed. Check the selected rows and retry."
+                    )
+                    return False
+                button.click()
+            elif callable(action) and (not command_text or command_text == default_template):
                 action()
             elif command_text:
                 if callable(self._command_runner):
