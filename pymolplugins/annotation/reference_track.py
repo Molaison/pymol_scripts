@@ -17,7 +17,7 @@ from pymolplugins.alignment import (
     protein_ca_anchor_pairs as _protein_pairs,
     selection_coordinates as _coordinates,
 )
-from pymolplugins.core.math3d import fit_rigid_transform
+from pymolplugins.core.math3d import apply_matrix, fit_rigid_transform
 from pymolplugins.core.windows_paths import windows_long_path
 from pymolplugins.presentation import (
     REFERENCE_COLORS as _REFERENCE_COLORS,
@@ -186,9 +186,15 @@ _PROTEIN_CA = "polymer.protein and name CA"
 class FirstStructure:
     """Keep the first displayed pose independent of filtering and object eviction."""
 
-    def __init__(self, api, owner, entry_id):
+    def __init__(self, api, owner, entry_id, alignment=None):
         self.entry_id = entry_id
         self.model = api.get_model(_scope(owner, _PROTEIN_CA), state=1)
+        # A resumed row may have been displayed far from its file coordinates.
+        # Keep the snapshot and subsequent fits in the saved camera's frame.
+        self.restored = alignment is not None
+        if self.restored:
+            for atom in self.model.atom:
+                atom.coord = list(apply_matrix(alignment, atom.coord))
         self.chains = tuple(dict.fromkeys(atom.chain for atom in self.model.atom))
 
     @staticmethod

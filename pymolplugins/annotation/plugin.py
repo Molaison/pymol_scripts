@@ -19,7 +19,7 @@ import uuid
 import weakref
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from functools import partial
 from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 import traceback
@@ -167,6 +167,7 @@ from pymolplugins.navigation.model import (
 from pymolplugins.presentation.review_camera import camera_fixed, review_camera, without_camera_commands
 from pymolplugins.annotation.state import (
     AnnotatorState,
+    DatasetCamera,
     REVIEW_STATUS_LABEL,
     REVIEW_STATUS_LATER,
     STRUCTURE_PATTERN,
@@ -462,7 +463,7 @@ def _install_entries(
 def _runtime_snapshot() -> Dict[str, object]:
     names = (
         "group_candidates", "scene_groups", "scene_parent", "camera_source", "first_structure",
-        "alignment_chain",
+        "alignment_chain", "dataset_camera",
         "source_mode", "dataset_dir", "csv_path", "path_column", "id_column",
         "display_columns", "csv_encoding", "csv_delimiter", "source_base",
         "mapping_profile", "filter_text", "sort_column", "sort_descending",
@@ -620,6 +621,8 @@ def _begin_dataset_view(plan):
     # A same-source reload can precede the queued write of the latest selection.
     if STATE.state_path != plan.state_path:
         STATE.alignment_chain = plan.alignment_chain
+        STATE.dataset_camera = plan.dataset_camera
+    STATE.camera_source = None
     STATE.state_path = plan.state_path
     STATE.first_structure = None
 
@@ -660,6 +663,7 @@ def _write_persisted_dataset_state(source_reference: str, *, background=False, f
         return None
     try:
         state_path = STATE.state_path or dataset_state_path(source_reference, **_state_kwargs())
+        STATE.dataset_camera = _current_dataset_camera()
         position = {
             "index": int(STATE.index),
             "file": (
@@ -694,6 +698,7 @@ def _write_persisted_dataset_state(source_reference: str, *, background=False, f
             },
             "view": {
                 "alignment_chain": STATE.alignment_chain,
+                "camera": asdict(STATE.dataset_camera) if STATE.dataset_camera else None,
                 "display_columns": list(STATE.display_columns),
                 "filters": {"text": STATE.filter_text},
                 "sort": {
@@ -1804,7 +1809,27 @@ def _evict_decompressed_except(keep_indices: set) -> None:
         _bg_decompress_futures.pop(idx, None)
 
 
+def _current_dataset_camera():
+    if (STATE.source_mode == "groups" or not STATE.current_object or _batch_owns_scene()
+            or STATE.camera_source != (STATE.source_mode, _active_source_reference())):
+        return STATE.dataset_camera
+    if _panel is not None and (_panel.comparison.pocket.created or _panel.comparison.pocket.track.active):
+        return STATE.dataset_camera
+    alignment = None
+    if (_row_reference_alignment.owner == STATE.current_object and STATE.align_to_first
+            and _first_alignment_available()):
+        alignment = _row_reference_alignment.delta
+    return DatasetCamera(tuple(cmd.get_view()), STATE.current_entry_id(), alignment)
+
+
+def _save_changed_camera():
+    if _current_dataset_camera() != STATE.dataset_camera:
+        _save_current_dataset_state(background=True)
+
+
 def _camera_locked():
+    if STATE.camera_source is None:
+        return STATE.dataset_camera is not None
     return STATE.fixed_camera and STATE.camera_source == (STATE.source_mode, _active_source_reference())
 
 
@@ -2452,9 +2477,15 @@ def _sync_row_reference_alignment():
         if owner and STATE.source_mode != "groups":
             entry_id = STATE.current_entry_id()
             if STATE.first_structure is None:
-                STATE.first_structure = FirstStructure(cmd, owner, entry_id)
-            elif STATE.align_to_first and entry_id != STATE.first_structure.entry_id and _first_alignment_available():
-                reference = STATE.first_structure
+                camera = STATE.dataset_camera
+                alignment = None
+                if (camera and camera.entry_id == entry_id and STATE.align_to_first
+                        and _first_alignment_available()):
+                    alignment = camera.alignment
+                STATE.first_structure = FirstStructure(cmd, owner, entry_id, alignment)
+            first = STATE.first_structure
+            if STATE.align_to_first and (entry_id != first.entry_id or first.restored) and _first_alignment_available():
+                reference = first
         scene = getattr(_panel, "_scene", None) if _panel is not None else None
         _row_reference_alignment.sync(
             cmd, owner, reference, _candidate_bundles.products.get(owner, ()),
@@ -2490,8 +2521,17 @@ def _fixed_reference_step_name():
 
 
 def _load_current_structure(*, trust_materialized: bool = False) -> str:
-    with review_camera(cmd, _camera_locked()):
-        loaded = _display_current_structure(trust_materialized=trust_materialized)
+    restoring = STATE.camera_source is None and STATE.dataset_camera is not None
+    previous = cmd.get_view() if restoring else None
+    try:
+        if restoring:
+            cmd.set_view(STATE.dataset_camera.view, animate=0)
+        with review_camera(cmd, _camera_locked()):
+            loaded = _display_current_structure(trust_materialized=trust_materialized)
+    except Exception:
+        if restoring:
+            cmd.set_view(previous, animate=0)
+        raise
     STATE.camera_source = (STATE.source_mode, _active_source_reference())
     return loaded
 
@@ -3721,6 +3761,7 @@ def _prepare_csv_load(
         source_fingerprint=after,
         state_path=dataset_state_path(canonical_csv, source_mode="csv", csv_path=canonical_csv),
         alignment_chain=_saved_alignment_chain(saved_state),
+        dataset_camera=DatasetCamera.from_state(saved_state),
         review_config=review.config,
         bundle_view=bundle_view,
         step_assets=prepared_assets, step_materialized=prepared_cache,
@@ -3733,6 +3774,7 @@ def _prepare_csv_load(
 def _commit_prepared_csv_load(plan: _PreparedCsvLoad) -> Dict[str, object]:
     """Commit a prepared plan transactionally; call only on PyMOL main thread."""
 
+    _save_changed_camera()
     previous = _runtime_snapshot()
     parked: List[_ParkedManagedObject] = []
     scene_swap_started = False
@@ -3972,11 +4014,13 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
                                 entries=tuple(all_entries), columns=("structure_path", "name", "relative_path"), path_column="structure_path")
     return _PreparedDirectoryLoad(dataset, entries, config, index, materialized, store, annotated,
                                   _new_navigation_session(entries, index), dataset_state_path(directory),
-                                  alignment_chain=_saved_alignment_chain(saved))
+                                  alignment_chain=_saved_alignment_chain(saved),
+                                  dataset_camera=DatasetCamera.from_state(saved))
 
 
 def _commit_prepared_directory_load(plan):
     """Commit a fully prepared folder on the PyMOL thread, with scene rollback."""
+    _save_changed_camera()
     previous = _runtime_snapshot()
     parked: List[_ParkedManagedObject] = []
     scene_swap_started = False
@@ -4138,6 +4182,7 @@ def sa_load_groups(parent: str = "", review_path: str = "scene-review.json", res
         display_name=name, source_path=name, source_kind="groups",
         resolved_path=name, availability=AVAILABILITY_AVAILABLE,
         metadata={"group": name}) for index, name in enumerate(names))
+    _save_changed_camera()
     previous = _runtime_snapshot()
     enabled = set(cmd.get_names("objects", enabled_only=1))
     old_visibility = dict(_scene_visibility)
@@ -4150,6 +4195,7 @@ def sa_load_groups(parent: str = "", review_path: str = "scene-review.json", res
             config.pop("source_mode", None)
             _apply_persisted_config(config)
         STATE.source_mode = "groups"
+        STATE.dataset_camera = None
         STATE.first_structure = None
         STATE.alignment_chain = None
         STATE.bundle_view = None
@@ -5886,6 +5932,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._maintenance_timer.timeout.connect(self._preload_maintenance)
         self._error_poll_timer = QtCore.QTimer(self)
         self._error_poll_timer.timeout.connect(self._poll_background_errors)
+        self._camera_sample = None
+        self._error_poll_timer.timeout.connect(self._watch_camera)
         self._load_review_preferences()
         self._build_ui()
         self._connect_review_preferences()
@@ -5897,6 +5945,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._fixed_reference_appearances = {}
         _panel_presentation_engine(self)
         self._initial_camera = None
+        self._protect_restored_view = False
         self._view_jobs = ViewJobs(self, self._view_is_current, self._prepare_candidate_view, self._draw_candidate_view)
         from .review_controller import ReviewController
         self.review = ReviewController(self, sys.modules[__name__])
@@ -5911,6 +5960,34 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._syncing_widgets = False
         self._state_save_timer.stop()
         self._error_poll_timer.start(250)
+        from pymol.gui import get_qtwindow
+        self._host_window = get_qtwindow()
+        if self._host_window is not None:
+            self._host_window.installEventFilter(self)
+        QtWidgets.QApplication.instance().aboutToQuit.connect(self._save_camera_on_exit)
+
+    def _watch_camera(self):
+        # Only write once motion has stopped. A switch or close captures immediately.
+        if self._closed or self._csv_task_id or self._pending_navigation is not None:
+            return
+        sample = _current_dataset_camera()
+        if sample == self._camera_sample and sample != STATE.dataset_camera:
+            _save_current_dataset_state(background=True)
+        self._camera_sample = sample
+
+    def _save_camera_on_exit(self):
+        if self._closed or not STATE.state_path or STATE.source_mode == "groups":
+            return
+        try:
+            _save_changed_camera()
+            flush_writes(key=("state", STATE.state_path))
+        except Exception:
+            traceback.print_exc()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.Close and watched is self._host_window:
+            self._save_camera_on_exit()
+        return super().eventFilter(watched, event)
 
     def closeEvent(self, event) -> None:
         global _panel
@@ -5927,6 +6004,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         if self._block_dirty_close(event):
             return
+        STATE.dataset_camera = _current_dataset_camera()
+        if self._host_window is not None:
+            self._host_window.removeEventFilter(self)
+        QtWidgets.QApplication.instance().aboutToQuit.disconnect(self._save_camera_on_exit)
         self._closed = True
         if getattr(self.comparison, "_interaction_dialog", None) is not None:
             self.comparison._interaction_dialog.close()
@@ -9328,7 +9409,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             # A delayed first frame may still fit the new dataset until the user moves.
             initial = self._initial_camera
             framing = initial is not None and initial == tuple(cmd.get_view())
-            with review_camera(cmd, _camera_locked() and not framing):
+            with review_camera(cmd, self._protect_restored_view or (_camera_locked() and not framing)):
                 result = self._render_candidate_view(owner, source, action, draw, data, exclusive)
             self._initial_camera = tuple(cmd.get_view()) if framing and self._view_jobs.queue else None
             if is_primary_draw and source in scene:
@@ -9472,6 +9553,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             title = title or "References"
         if owner and self._quick_view and self._review_preferences["reference_follows_view"]:
             recipes = [*recipes, *self._fixed_reference_view_recipes(owner)]
+        self._protect_restored_view = STATE.camera_source is None and STATE.dataset_camera is not None
         first_frame = STATE.fixed_camera and not _camera_locked()
         self._initial_camera = tuple(cmd.get_view()) if first_frame and recipes else None
         self._view_jobs.start(self._view_identity(), recipes, title=title,

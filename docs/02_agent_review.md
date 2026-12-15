@@ -133,8 +133,10 @@ sa_export_labels "D:/handoff/labels.jsonl"
 
 **Review → View** 中两个选项默认开启，可分别关闭，选择会保存在本机。
 
-- **Keep camera fixed** 在新来源首次取景后，保留最近一次手动旋转、平移和缩放。切换、返回和自动前进都沿用这个视角。
+- **Keep camera fixed** 控制同一数据集内的视角。开启后，切换、返回和自动前进都沿用最近一次手动调整的视角。
 - **Align to first structure** 以本次打开 CSV 或目录后最先显示的结构为基准。切换时按匹配的蛋白 Cα 做刚体叠合，排序和筛选保留基准。关闭后恢复当前候选的原始姿态。变换只应用于 PyMOL 场景。若可匹配的 Cα 少于三个，面板显示跳过原因。
+
+**恢复视角**。每个 CSV 和结构目录分别记住上次的旋转、平移、缩放和裁剪范围。停止调整后自动保存，直接切换来源或关闭面板也会保存。普通打开会恢复视角，**Continue last review** 还会回到上次的候选。首次打开或视角记录无效时，按原有方式取景。即使关闭 **Keep camera fixed**，重开时仍恢复视角，后续切换候选按配置取景。
 
 **按 target 链比较 binder**。在 **Align to first structure** 右侧把 **All chains** 改为首个结构中的 target 链，例如 **Chain A**。插件只用两边 A 链的 Cα 计算旋转和平移，再将同一变换应用于整个候选。这样能看到 binder 相对于 target 的位置和朝向差异。
 

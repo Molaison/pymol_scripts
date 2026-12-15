@@ -7,9 +7,11 @@ imported, tested, and hot-reloaded without capturing PyMOL/Qt module stubs.
 from __future__ import annotations
 
 import copy
+import math
 from dataclasses import dataclass, field, fields
 from typing import Dict, List, Optional, Tuple, Union
 
+from pymolplugins.core.math3d import validate_rigid_matrix
 from pymolplugins.dataset.file_annotations import split_values as _split_values
 from pymolplugins.dataset.filtering import validate_filter_presets
 from pymolplugins.dataset.mapping_store import DEFAULT_PROFILE_NAME
@@ -106,6 +108,37 @@ _PERSISTED_SOURCE_STRING_FIELDS = (
 )
 
 
+@dataclass(frozen=True)
+class DatasetCamera:
+    """PyMOL view and the displayed row's reversible first-structure transform."""
+
+    view: tuple
+    entry_id: str
+    alignment: Optional[tuple] = None
+
+    @classmethod
+    def from_state(cls, saved):
+        camera = (saved or {}).get("view", {}).get("camera")
+        if not isinstance(camera, dict):
+            return None
+        view = camera.get("view")
+        if not isinstance(view, list) or len(view) != 18:
+            return None
+        try:
+            if not all(type(x) in (int, float) and math.isfinite(x) for x in view):
+                return None
+            if view[15] >= view[16]:
+                return None
+            validate_rigid_matrix((*view[:3], 0, *view[3:6], 0, *view[6:9], 0, 0, 0, 0, 1),
+                                  tolerance=1e-3)
+            alignment = camera.get("alignment")
+            if alignment is not None:
+                alignment = validate_rigid_matrix(alignment)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return cls(tuple(view), camera.get("entry_id", ""), alignment)
+
+
 @dataclass
 class AnnotatorState:
     source_mode: str = "directory"
@@ -188,6 +221,7 @@ class AnnotatorState:
     first_structure: Optional[FirstStructure] = None
     alignment_chain: Optional[str] = None
     camera_source: Optional[tuple] = None
+    dataset_camera: Optional[DatasetCamera] = None
 
     def values(self) -> List[str]:
         return _split_values(self.values_text) or ["Good", "Bad"]
@@ -348,6 +382,7 @@ class _PreparedCsvLoad:
     step_assets: dict = field(default_factory=dict)
     step_materialized: dict = field(default_factory=dict)
     alignment_chain: Optional[str] = None
+    dataset_camera: Optional[DatasetCamera] = None
 
 
 @dataclass(frozen=True)
@@ -362,6 +397,7 @@ class _PreparedDirectoryLoad:
     navigation_session: NavigationSession
     state_path: str
     alignment_chain: Optional[str] = None
+    dataset_camera: Optional[DatasetCamera] = None
 
 
 def _validate_persisted_config(raw: object) -> Dict[str, object]:
