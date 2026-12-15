@@ -417,6 +417,12 @@ def _review_page(panel):
         "when switching candidates or applying views. Reference alignment stays active."
     )
     view_layout.addWidget(panel.fixed_camera_cb)
+    panel.align_to_first_cb = QtWidgets.QCheckBox("Align to first structure", view_popup.content)
+    panel.align_to_first_cb.setToolTip(
+        "Superpose imported candidates on the first displayed structure using matched protein Cα atoms. "
+        "An explicit row-to-reference alignment takes priority."
+    )
+    view_layout.addWidget(panel.align_to_first_cb)
     panel.view_colors_button = _button("Fixed colors…", panel._edit_view_colors, "compact")
     view_layout.addWidget(panel.view_colors_button)
     view_layout.addWidget(_interface_cavity_controls(panel))
@@ -561,7 +567,8 @@ def _review_page(panel):
     panel.review_splitter.setStretchFactor(0, 1)
     panel.review_splitter.setStretchFactor(1, 0)
     panel.review_splitter.setChildrenCollapsible(False)
-    panel.review_splitter.setSizes([350, 205])
+    # Start at the form's content minimum. The splitter still allows manual expansion.
+    panel.review_splitter.setSizes([350, 1])
     layout.addWidget(panel.review_splitter, 1)
     install_score_footer(panel, page)
     return page
@@ -630,7 +637,7 @@ def _candidate_card(panel):
     current = card("reviewCard")
     current_layout = QtWidgets.QVBoxLayout(current)
     current_layout.setContentsMargins(10, 4, 10, 0)
-    current_layout.setSpacing(3)
+    current_layout.setSpacing(6)
     title_row = QtWidgets.QHBoxLayout()
     panel.current_title_label = ElidedLabel()
     panel.current_title_label.setObjectName("currentTitle")

@@ -69,11 +69,7 @@ class ChoicePicker(ColumnPicker):
 
 
 class _AnnotationScrollArea(QtWidgets.QScrollArea):
-    """Grow with the fields, leaving surplus space below the save controls."""
-
-    def __init__(self, primary_editor):
-        super().__init__()
-        self.primary_editor = primary_editor
+    """Reserve space for common forms and scroll larger field sets."""
 
     def sizeHint(self):
         hint = super().sizeHint()
@@ -82,7 +78,7 @@ class _AnnotationScrollArea(QtWidgets.QScrollArea):
 
     def minimumSizeHint(self):
         hint = super().minimumSizeHint()
-        hint.setHeight(max(42, self.primary_editor.minimumSizeHint().height() + 2 * self.frameWidth()))
+        hint.setHeight(max(38, min(self.widget().sizeHint().height(), 160)))
         return hint
 
     def eventFilter(self, watched, event):
@@ -91,26 +87,34 @@ class _AnnotationScrollArea(QtWidgets.QScrollArea):
         return super().eventFilter(watched, event)
 
 
+class _ChoiceButton(QtWidgets.QPushButton):
+    def paintEvent(self, event):
+        option = QtWidgets.QStyleOptionButton()
+        self.initStyleOption(option)
+        painter = QtWidgets.QStylePainter(self)
+        style = QtWidgets.QStyle
+        rect = self.style().subElementRect(style.SE_PushButtonContents, option, self)
+        width = rect.width() - (option.iconSize.width() + 4 if not option.icon.isNull() else 0)
+        option.text = self.fontMetrics().elidedText(option.text, QtCore.Qt.ElideMiddle, max(0, width))
+        painter.drawControl(style.CE_PushButton, option)
+
+
 class ChoiceButtons(QtWidgets.QWidget):
     chosen = QtCore.Signal(str, bool)
 
     def __init__(self, choices, *, shortcuts=False):
         super().__init__()
         self.buttons = []
-        longest = max(map(len, choices))
-        columns = 3 if len(choices) > 4 and longest <= 12 else 2 if longest <= 24 else 1
+        self.columns = 0
         row = QtWidgets.QGridLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
-        row.setColumnStretch(columns, 1)
         for index, choice in enumerate(choices):
-            button = QtWidgets.QPushButton(choice)
+            button = _ChoiceButton(choice, self)
             button.setProperty("role", "choice")
             button.setAutoDefault(False)
             button.setCheckable(True)
-            wide_choice = len(choice) > 24
-            if wide_choice:
-                button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+            button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
             tip = f"{choice} · {_SAVE_CLICK}: save and next."
             if shortcuts:
                 tip = f"{_SHORTCUT_MODIFIER}+{index + 1}: save {choice}. {_SAVE_CLICK}: save and next."
@@ -118,13 +122,31 @@ class ChoiceButtons(QtWidgets.QWidget):
                 button.setIconSize(QtCore.QSize(16, 16))
             button.setToolTip(tip)
             button.clicked.connect(lambda checked, value=choice: self.chosen.emit(value, checked))
-            span = columns + 1 if wide_choice else 1
-            row.addWidget(button, index // columns, index % columns, 1, span, QtCore.Qt.AlignLeft)
             self.buttons.append(button)
         self.previous = ElidedLabel()
         self.previous.setProperty("role", "muted")
         self.previous.hide()
-        row.addWidget(self.previous, row.rowCount(), 0, 1, columns + 1)
+        self._arrange()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange()
+
+    def _arrange(self):
+        grid = self.layout()
+        gap = grid.spacing()
+        widest = max(button.sizeHint().width() for button in self.buttons)
+        limit = 2 if len(self.buttons) == 4 else min(3, len(self.buttons))
+        columns = max(1, min(limit, (self.width() + gap) // (widest + gap)))
+        if columns == self.columns:
+            return
+        for col in range(max(columns, self.columns)):
+            grid.setColumnStretch(col, int(col < columns))
+        self.columns = columns
+        for index, button in enumerate(self.buttons):
+            grid.addWidget(button, index // columns, index % columns)
+        rows = (len(self.buttons) + columns - 1) // columns
+        grid.addWidget(self.previous, rows, 0, 1, columns)
 
     def set_choices(self, selected):
         visible = {button.text() for button in self.buttons}
@@ -160,7 +182,7 @@ class AnnotationForm(QtWidgets.QWidget):
         self.target_label.hide()
         content = QtWidgets.QWidget()
         form = self.content_layout = QtWidgets.QVBoxLayout(content)
-        form.setContentsMargins(0, 0, 10, 0)
+        form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(5)
         self.optional_content = QtWidgets.QWidget()
         optional = QtWidgets.QVBoxLayout(self.optional_content)
@@ -195,7 +217,7 @@ class AnnotationForm(QtWidgets.QWidget):
         self.optional_content.hide()
         form.addWidget(self.optional_content)
         form.addStretch()
-        scroll = self.scroll = _AnnotationScrollArea(self.editors[self.fields[0]["name"]])
+        scroll = self.scroll = _AnnotationScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setWidget(content)
@@ -225,10 +247,12 @@ class AnnotationForm(QtWidgets.QWidget):
         self.score_button.setChecked(True)
         self.score_button.setProperty("role", "compact")
         self.score_button.setToolTip("Show or hide candidate scores")
-        row.addWidget(self.optional_toggle)
         row.addWidget(self.score_button)
-        row.addWidget(self.hint_label, 1)
         row.addWidget(self.options_button)
+        row.addWidget(self.optional_toggle)
+        self.hint_label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        row.addWidget(self.hint_label, 1)
+        row.addSpacing(4)
         row.addWidget(self.save_button)
         layout.addLayout(row)
         # Keep saving beside the fields instead of at an auto-hidden taskbar edge.
@@ -320,8 +344,7 @@ class AnnotationForm(QtWidgets.QWidget):
     def load_annotations(self, values, mixed=(), drafts=None, required_filled=None):
         self.dirty.clear()
         self.required_filled = dict(required_filled or {})
-        saved = any(decode_value(field, values.get(field["name"])) for field in self.fields)
-        self.hint_label.setText("Mixed values" if mixed else "Saved" if saved else "")
+        self.hint_label.setText("Mixed values" if mixed else "")
         optional_visible = False
         for field in self.fields:
             self.set_value(field, decode_value(field, values.get(field["name"])))
@@ -566,7 +589,7 @@ class ScoreFooter(QtWidgets.QWidget):
                 box.setContentsMargins(2, 2, 6, 2)
                 box.setSpacing(1)
                 labels = [ElidedLabel() for _ in range(4)]
-                labels[0].setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+                labels[0].setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
                 labels[0].setProperty("role", "muted")
                 labels[1].setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
                 labels[1].setProperty("role", "scoreValue")
@@ -575,11 +598,17 @@ class ScoreFooter(QtWidgets.QWidget):
                 for label in labels:
                     label.setTextFormat(qt_enum("TextFormat", "PlainText"))
                 heading = QtWidgets.QHBoxLayout()
-                heading.addWidget(labels[0], 1)
+                heading.setSpacing(10)
+                heading.addWidget(labels[0])
                 heading.addWidget(labels[1])
+                if len(names) == 1:
+                    labels[3].setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+                    heading.addWidget(labels[3])
+                heading.addStretch(1)
                 box.addLayout(heading)
                 box.addWidget(labels[2])
-                box.addWidget(labels[3])
+                if len(names) > 1:
+                    box.addWidget(labels[3])
                 self.grid.addWidget(frame, index // self._grid_columns, index % self._grid_columns)
                 self.cards[name] = (frame, labels)
             self.scroll.verticalScrollBar().setValue(0)

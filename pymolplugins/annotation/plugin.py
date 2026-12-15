@@ -61,7 +61,7 @@ from pymolplugins.annotation.persistence import flush_writes, pending_errors, su
 from pymolplugins.dataset.sources.csv_source import CsvReadCancelled, CsvSourceError, read_csv_header
 from pymolplugins.annotation.review_config import default_fields, decode_value, encode_value, field_key, missing_required, validate_fields, validate_score_config
 from pymolplugins.annotation.reference_track import (
-    FixedReferenceAppearance, ReferenceTrack, ReferenceView, RowReferenceAlignment,
+    FirstStructure, FixedReferenceAppearance, ReferenceTrack, ReferenceView, RowReferenceAlignment,
     hidden_reference_rows, reference_alignment_key, reference_color, reference_track_configs,
     style_reference_overlay, validate_reference_tracks,
 )
@@ -461,7 +461,7 @@ def _install_entries(
 
 def _runtime_snapshot() -> Dict[str, object]:
     names = (
-        "group_candidates", "scene_groups", "scene_parent", "camera_source",
+        "group_candidates", "scene_groups", "scene_parent", "camera_source", "first_structure",
         "source_mode", "dataset_dir", "csv_path", "path_column", "id_column",
         "display_columns", "csv_encoding", "csv_delimiter", "source_base",
         "mapping_profile", "filter_text", "sort_column", "sort_descending",
@@ -2415,20 +2415,45 @@ def _process_preload_tick() -> None:
         _schedule_preload_tick()
 
 
+def _first_alignment_available():
+    if STATE.source_mode == "groups":
+        return False
+    if STATE.source_mode == "csv":
+        if STATE.reference_auto_align and _fixed_reference_step_name():
+            return False
+        if any(track["direction"] == "row_to_reference"
+               for track in reference_track_configs(STATE.reference_track)):
+            return False
+    for step in _configured_steps():
+        commands = (step.get("commands", STATE.step_cmd) if step["type"] == "commands"
+                    else step.get("on_load_cmd", ""))
+        if re.search(r"(?:^|;)\s*(?:align|super|cealign|fit|pair_fit)\s", commands, re.I | re.M):
+            return False
+    return True
+
+
 def _sync_row_reference_alignment():
     owner = STATE.current_object
     step_name = _fixed_reference_step_name()
     reference = STATE.step_context.get(step_name) if STATE.reference_auto_align and step_name else None
     try:
+        if owner and STATE.source_mode != "groups":
+            entry_id = STATE.current_entry_id()
+            if STATE.first_structure is None:
+                STATE.first_structure = FirstStructure(cmd, owner, entry_id)
+            elif STATE.align_to_first and entry_id != STATE.first_structure.entry_id and _first_alignment_available():
+                reference = STATE.first_structure
         scene = getattr(_panel, "_scene", None) if _panel is not None else None
         _row_reference_alignment.sync(
             cmd, owner, reference, _candidate_bundles.products.get(owner, ()),
             scene=scene, center=not _camera_locked(),
         )
     except Exception as exc:
-        traceback.print_exc()
+        if not isinstance(exc, ValueError):
+            traceback.print_exc()
         detail = str(exc).strip() or type(exc).__name__
-        return f"Reference alignment skipped · {detail.splitlines()[0]}"
+        label = "First structure" if isinstance(reference, FirstStructure) else "Reference"
+        return f"{label} alignment skipped · {detail.splitlines()[0]}"
     return ""
 
 
@@ -3731,6 +3756,7 @@ def _commit_prepared_csv_load(plan: _PreparedCsvLoad) -> Dict[str, object]:
         STATE.review_reference.update(copy.deepcopy(plan.review_config))
         STATE.bundle_view = plan.bundle_view
         STATE.all_entries = list(dataset.entries)
+        STATE.first_structure = None
         STATE.row_annotation_store = plan.row_annotation_store
         STATE.undo_history.clear()
         _install_entries(
@@ -3971,6 +3997,7 @@ def _commit_prepared_directory_load(plan):
         STATE.review_reference = {}
         STATE.bundle_view = None
         STATE.all_entries = list(plan.entries)
+        STATE.first_structure = None
         STATE.row_annotation_store = plan.annotation_store
         _install_entries(plan.entries, index=plan.index, active_entries=plan.entries, navigation_session=plan.navigation_session)
         STATE.materialized_paths[plan.entries[plan.index].id] = plan.materialized
@@ -4107,6 +4134,7 @@ def sa_load_groups(parent: str = "", review_path: str = "scene-review.json", res
             config.pop("source_mode", None)
             _apply_persisted_config(config)
         STATE.source_mode = "groups"
+        STATE.first_structure = None
         STATE.bundle_view = None
         STATE.scene_groups, STATE.scene_parent = names, parent
         STATE.dataset_dir, STATE.csv_path, STATE.state_path = os.path.dirname(path), "", path
@@ -6038,6 +6066,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._toggle_antibody_view(value)
         elif name == "reference_follows_view":
             self._toggle_reference_view(value)
+        elif name == "align_to_first" and STATE.current_object:
+            self.comparison.close_pocket()
+            self._start_candidate_views()
 
     def _show_overview(self):
         if not STATE.all_entries or self._csv_task_id:
@@ -9378,6 +9409,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._element_stick_sources = set()
         self._suspend_reference_tracks()
         self._restore_fixed_reference_views()
+        self.align_to_first_cb.setEnabled(_first_alignment_available())
         warning = _sync_row_reference_alignment()
         if warning:
             warnings = (*warnings, warning)
@@ -9646,6 +9678,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.antibody_cdrs_cb.setChecked(self._review_preferences["antibody_cdrs"])
         self.reference_follows_view_cb.setChecked(self._review_preferences["reference_follows_view"])
         self.fixed_camera_cb.setChecked(STATE.fixed_camera)
+        self.align_to_first_cb.setChecked(STATE.align_to_first)
         self.show_source_row_action.setChecked(bool(STATE.show_source_row))
         self.show_file_status_action.setChecked(bool(STATE.show_file_status))
         self.column_profiles_action.setChecked(self._review_preferences["score_distributions"])
@@ -10248,10 +10281,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         entry = STATE.current_entry()
         basename = entry.display_name if entry is not None else os.path.basename(path)
         annotated = len(STATE.annotated_indices)
-        total = len(STATE.files)
         later_count = self._visible_later_count(later_ids)
         self.position_label.setText(
-            f"{STATE.index + 1:,} / {total:,} · {annotated:,} reviewed"
+            f"{annotated:,} reviewed"
             + (f" · {later_count:,} later" if later_count else "")
         )
         badge = getattr(self, "position_jump_badge", None)

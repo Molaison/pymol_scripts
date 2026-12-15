@@ -22,7 +22,7 @@ from pymolplugins.navigation.model import NavigationSession
 
 from .annotation_store import RowAnnotationStore
 from .provenance import LoadedSourceVersion
-from .reference_track import validate_reference_tracks
+from .reference_track import FirstStructure, validate_reference_tracks
 from .review_config import validate_fields, validate_score_config
 from .review_steps import validate_steps
 from .view_colors import validate_view_colors
@@ -64,6 +64,7 @@ _REVIEW_CHECKBOX_PREFERENCES = {
     "antibody_cdrs": "antibody_cdrs_cb",
     "reference_follows_view": "reference_follows_view_cb",
     "fixed_camera": "fixed_camera_cb",
+    "align_to_first": "align_to_first_cb",
     "keep_previous": "keep_previous_cb",
     "prefer_gz": "prefer_gz_cb",
     "skip_annotated": "skip_annotated_cb",
@@ -182,7 +183,9 @@ class AnnotatorState:
     state_path: str = ""
     review_reference: dict = field(default_factory=dict)
     bundle_view: Optional[dict] = None
-    fixed_camera: bool = False
+    fixed_camera: bool = True
+    align_to_first: bool = True
+    first_structure: Optional[FirstStructure] = None
     camera_source: Optional[tuple] = None
 
     def values(self) -> List[str]:

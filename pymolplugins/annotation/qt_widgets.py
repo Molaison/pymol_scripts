@@ -557,6 +557,14 @@ class AnnotationShortcuts(QtCore.QObject):
         panel = self.panel
         if self.app.activeModalWidget() or self.app.activePopupWidget():
             return False
+        # PyMOL also binds Save. Claim the shortcut only inside the annotation form.
+        if event.matches(QtGui.QKeySequence.Save) and isinstance(widget, QtWidgets.QWidget):
+            form = panel.review.form
+            if widget is form or form.isAncestorOf(widget):
+                event.accept()
+                if event.type() == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
+                    panel.review.save()
+                return True
         non_shift = QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier | QtCore.Qt.MetaModifier
         if event.key() == QtCore.Qt.Key_Question and not (event.modifiers() & non_shift):
             show_help = getattr(panel, "_show_shortcut_cheatsheet", None)

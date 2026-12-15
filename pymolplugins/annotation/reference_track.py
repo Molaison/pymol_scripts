@@ -180,8 +180,40 @@ def fetch_pdb_reference(pdb_id, cache_dir):
     return str(dest)
 
 
+_PROTEIN_CA = "polymer.protein and name CA"
+
+
+class FirstStructure:
+    """Keep the first displayed pose independent of filtering and object eviction."""
+
+    def __init__(self, api, owner, entry_id):
+        self.entry_id = entry_id
+        self.model = api.get_model(_scope(owner, _PROTEIN_CA), state=1)
+
+    def pairs(self, api, owner, mobile):
+        target = self.model.atom
+        if len(target) < 3:
+            raise ValueError("First structure needs at least three protein Cα atoms")
+        atoms = api.get_model(mobile, state=1).atom
+        if len(atoms) < 3:
+            raise ValueError("Candidate needs at least three protein Cα atoms")
+        if len(atoms) == len(target) and all(
+            (a.segi, a.chain, a.resi, a.resn, a.alt) == (b.segi, b.chain, b.resi, b.resn, b.alt)
+            for a, b in zip(atoms, target)
+        ):
+            return [(a.coord, b.coord) for a, b in zip(atoms, target)]
+
+        # A different residue order or numbering needs PyMOL's sequence matcher.
+        name = f"sa_first_{uuid4().hex}"
+        try:
+            api.load_model(self.model, name, state=1, zoom=0, quiet=1)
+            return _protein_pairs(api, mobile, _scope(name, ""), owner, name)
+        finally:
+            api.delete(name)
+
+
 class RowReferenceAlignment(ReversibleAlignment):
-    """Fit the current CSV row to its existing reference object."""
+    """Fit the current candidate to the first pose or an explicit reference."""
 
     def __init__(self):
         super().__init__()
@@ -190,7 +222,10 @@ class RowReferenceAlignment(ReversibleAlignment):
     def sync(self, api, owner, reference, products, *, scene=None, center=True):
         key = None
         if owner and reference:
-            key = (owner, molecule_identity(api, owner), reference, molecule_identity(api, reference))
+            target_id = reference if isinstance(reference, FirstStructure) else (
+                reference, molecule_identity(api, reference)
+            )
+            key = (owner, molecule_identity(api, owner), target_id)
         if key == self.key:
             return
         previous_owner = self.owner
@@ -200,11 +235,15 @@ class RowReferenceAlignment(ReversibleAlignment):
             if center and owner and owner == previous_owner:
                 api.center(_scope(owner, ""), state=1, origin=0, animate=0)
             return
-        ca = "polymer.protein and name CA"
-        mobile, target = _scope(owner, ca), _scope(reference, ca)
-        if min(api.count_atoms(mobile, state=1), api.count_atoms(target, state=1)) < 3:
-            raise ValueError("Both structures need at least three protein Cα atoms")
-        pairs = _protein_pairs(api, mobile, target, owner, reference)
+        mobile = _scope(owner, _PROTEIN_CA)
+        if isinstance(reference, FirstStructure):
+            pairs = reference.pairs(api, owner, mobile)
+            target = mobile
+        else:
+            target = _scope(reference, _PROTEIN_CA)
+            if min(api.count_atoms(mobile, state=1), api.count_atoms(target, state=1)) < 3:
+                raise ValueError("Both structures need at least three protein Cα atoms")
+            pairs = _protein_pairs(api, mobile, target, owner, reference)
         rows, refs = zip(*pairs)
         self.owner, self.delta = owner, fit_rigid_transform(rows, refs).matrix
         try:
