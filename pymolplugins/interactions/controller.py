@@ -1154,8 +1154,8 @@ def _render_interface(
             cmd_api.set("transparency", 0.25, name)
         if _as_bool(parameters.get("labels", False)):
             cmd_api.label("(%s) and name CA" % name, "resn+resi")
-            cmd_api.set("label_color", "black", name)
-            cmd_api.set("label_size", 10, name)
+            cmd_api.set("label_color", "front", name)
+            cmd_api.set("label_size", 14, name)
     else:
         cmd_api.color("cyan", name)
     recorder.group(partners_group, name, "partners_group")

@@ -58,7 +58,8 @@ def _review_viewing_preset(name, target_chain, binder_chain, mode, radius, scope
         command = show_preset_command("interface", "{object}", mode, radius, scope, target_chain, binder_chain,
                                       surface=surface, transparency=transparency)
         note = ("Teal dashes: polar contacts. Thick pink dashes: salt bridges. "
-                "Blue beads: pi stacking. Cyan dots: accessible recesses. Violet dots: enclosed voids.")
+                "Blue beads: pi stacking. Cyan dots: accessible recesses. Violet dots: enclosed voids. "
+                "Orange spheres: buried unsatisfied polar atoms (when present).")
     elif name == "membrane_layer":
         command = show_preset_command("membrane", "{object}")
         note = "Shows membrane source, thickness, TM regions and key sidechains from modeled lipids or local TmDet."
