@@ -9155,6 +9155,40 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         path = value if os.path.isabs(value) else os.path.join(os.path.dirname(STATE.csv_path), value)
         return os.path.basename(value), lambda: path
 
+    _references_visible = True
+
+    def _hide_reference(self, name):
+        from pymolplugins.scene import ObjectPresentationState, ReferenceViewPolicy, SceneObject, SceneRole
+
+        scene, reconciler = _panel_presentation_engine(self)
+        scene.register(SceneObject(name, SceneRole.REFERENCE, owner="annotation",
+                                   view_policy=ReferenceViewPolicy.HIDDEN), api=cmd)
+        reconciler.reconcile_object(cmd, name, ObjectPresentationState())
+
+    def _toggle_reference_visibility(self, visible):
+        from pymolplugins.core.pymol_display import display_updates
+
+        self._references_visible = visible
+        self.reference_follows_view_cb.setEnabled(visible)
+        owner = STATE.current_object
+        tracks = [track for track in self._reference_tracks.values()
+                  if owner and track.owner == owner and track.loaded(cmd, track.key)]
+        with display_updates(cmd):
+            if not visible:
+                for name, _, _ in self._fixed_reference_objects():
+                    self._hide_reference(name)
+                    self._fixed_reference_appearances[name] = None
+                for track in tracks:
+                    self._hide_reference(track.name)
+                return
+            self._restore_fixed_reference_views()
+            _, reconciler = _panel_presentation_engine(self)
+            for track in tracks:
+                reconciler.restore_object(cmd, track.name)
+            self._apply_view_colors(owner)
+            if self._review_preferences["reference_follows_view"]:
+                self._toggle_reference_view(True)
+
     def _prepare_reference_track(self, owner, track):
         config = track.config
         key = (STATE.csv_path, config["source"], config["value"], config["selection"])
@@ -9187,7 +9221,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             status = self.reference_track_status
             status.setText(results[0] if len(results) == 1 else f"{len(results)} references aligned")
             status.setToolTip("\n".join(results))
-            if self._quick_view and self._review_preferences["reference_follows_view"]:
+            if not self._references_visible:
+                self._hide_reference(track.name)
+            elif self._quick_view and self._review_preferences["reference_follows_view"]:
                 request = ReferenceView(track.name, label, track.color, track)
                 self._view_jobs.queue.appendleft((owner, request))
 
@@ -9201,6 +9237,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         ]
 
     def _toggle_reference_view(self, enabled):
+        if not self._references_visible:
+            return
         if not enabled:
             names = set(self._fixed_reference_appearances) | {track.name for track in self._reference_tracks.values()}
             elements = getattr(self, "_element_stick_sources", set())
@@ -9263,7 +9301,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         )
 
         def is_current():
-            return (view and view == self._quick_view and self._review_preferences["reference_follows_view"]
+            return (self._references_visible and view and view == self._quick_view
+                    and self._review_preferences["reference_follows_view"]
                     and owner == STATE.current_object and name in cmd.get_names("objects", enabled_only=1)
                     and (track is None or (track.owner == owner and track.loaded(cmd, track.key))))
 
@@ -9517,6 +9556,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             warnings = (*warnings, warning)
         owner = STATE.current_object
         reference_recipes = self._reference_track_recipes(owner)
+        if not self._references_visible:
+            self._toggle_reference_visibility(False)
         self.comparison.sync()
         if self.comparison.pocket.created or self.comparison.pocket.track.active:
             return
