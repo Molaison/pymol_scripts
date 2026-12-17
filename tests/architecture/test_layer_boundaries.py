@@ -39,7 +39,6 @@ LAYER_2_WORKSPACES = frozenset(
         "annotation",
         "collections",
         "host",
-        "rfd4",
         "targets",
         "tasks",
     }
@@ -211,7 +210,7 @@ def _collect_cross_layer_violations() -> Set[Tuple[str, str, str]]:
                 violations.add((rel, dst_mod, "ui->workspace"))
             elif src == "host" and dst == "annotation":
                 violations.add((rel, dst_mod, "host->annotation"))
-            elif src in {"collections", "targets", "rfd4"} and dst == "annotation":
+            elif src in {"collections", "targets"} and dst == "annotation":
                 violations.add((rel, dst_mod, "workspace->annotation"))
     return violations
 

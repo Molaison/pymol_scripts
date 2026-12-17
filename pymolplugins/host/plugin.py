@@ -719,12 +719,6 @@ def show_updates_from_toolkit():
     show_updates()
 
 
-def show_rfd4_from_toolkit():
-    """Open the bundled design panel without loading a model into PyMOL."""
-    from pymolplugins.rfd4 import open_panel
-    return open_panel()
-
-
 def show_comparison_from_toolkit():
     from .compare_structures import show_compare
 
@@ -862,7 +856,6 @@ def __init_plugin__(app=None):
         ("Review structures…", "Review", "Open, label and export review data", show_structure_annotator_from_toolkit),
         ("Change scene view…", "Scene view", "Change a loaded object's view or the scene lighting", pp_view),
         ("Click to focus", "Click to focus", "Inspect contacts around a point in the scene", toggle_interactive_focus),
-        ("RFD4 · Proteina", "RFD4", "Open the RFD4 Studio workflow", show_rfd4_from_toolkit),
     )
     for label, _, _, callback in entries:
         addmenuitemqt("PymolPlugins|" + label, callback)

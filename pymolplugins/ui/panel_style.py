@@ -55,7 +55,7 @@ def _render_workspace_qss(t: ThemeTokens, dropdown_icon: str, dropdown_disabled_
     ctrl_h = HIT_TARGET["control_min_height"]
     return f"""
 QWidget {{ font-family: 'Segoe UI'; font-size: {f_body}pt; color: {t.text_primary}; }}
-QDialog, QWidget[workspace='true'], QWidget#annotationWorkspace, QWidget#batchWorkspace, QWidget#rfd4Workspace,
+QDialog, QWidget[workspace='true'], QWidget#annotationWorkspace, QWidget#batchWorkspace,
 QWidget#collectionsWorkspace, QWidget#showPresets, QWidget#compareStructures {{
     background: {t.surface_canvas};
 }}
@@ -210,7 +210,6 @@ QPushButton[role='chip'][tone='danger']:hover {{
 QPushButton[role='chip'][tone='danger']:checked {{
     background: {t.danger_hover_bg}; border-color: {t.danger_fg}; color: {t.danger_fg}; font-weight: 600;
 }}
-QWidget#rfd4Workspace QWidget {{ font-family: 'Microsoft YaHei UI', 'Segoe UI'; }}
 QWidget#contigBoard, QWidget#contigTracks, QScrollArea#contigScroll {{
     background: {t.surface_canvas}; border: 0;
 }}

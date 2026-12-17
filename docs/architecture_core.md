@@ -15,7 +15,7 @@ layers **never** import upper layers or Qt UI widgets.
 
 ```text
 Layer 2: Workspaces & UI (workflow orchestration, Qt panels, menu dispatch)
-  annotation/   collections/   targets/   rfd4/   host/   tasks/
+  annotation/   collections/   targets/   host/   tasks/
       │
       ▼
 Shared Qt UI Foundation (reusable Qt primitives; never imports Layer 2)
@@ -38,7 +38,7 @@ Layer 0: Kernel (pure Python, zero Qt)
 2. `pymolplugins/core/` may not add new dependencies on Layer 1 or Layer 2.
 3. Layer 1 engines (`alignment/`, `presentation/`, `dataset/`, `geometry/`,
    `interactions/`, etc.) must remain UI-agnostic and must not import Layer 2
-   workspaces (`annotation/`, `collections/`, `targets/`, `rfd4/`, `host/`).
+   workspaces (`annotation/`, `collections/`, `targets/`, `host/`).
 4. Shared tools in `host/` (e.g., `compare_structures`, `show_presets`,
    `focus_*`) must compose Layer 0/1 engines, not `annotation/` internals.
 5. All existing legacy violations are frozen in a **shrinking ratchet** inside

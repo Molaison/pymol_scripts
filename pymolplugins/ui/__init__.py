@@ -2,7 +2,7 @@
 
 Modules in this package may import Layer 0/1 packages and ``pymol.Qt``,
 and must NEVER import Layer 2 workspaces (``annotation``, ``collections``,
-``host``, ``rfd4``, ``targets``, ``tasks``).
+``host``, ``targets``, ``tasks``).
 """
 
 from .collapsible import CollapsibleSection, qt_enum

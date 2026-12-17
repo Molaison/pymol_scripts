@@ -98,7 +98,6 @@ assert set(menus) == {
     "PymolPlugins|Maintenance|Capabilities", "PymolPlugins|Command Help…",
     "PymolPlugins|Review structures…",
     "PymolPlugins|Structure Collections…",
-    "PymolPlugins|RFD4 · Proteina",
     "PymolPlugins|Maintenance|Updates",
 }, menus
 assert all(callable(callback) for callback in menus.values())

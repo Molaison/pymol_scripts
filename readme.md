@@ -1,6 +1,6 @@
 # PymolPlugins
 
-在 PyMOL 中查看、筛选和标注结构，分析残基暴露度、疏水性和接触，比较候选与参考，抽样展示结构集合，批量处理结构对，并连接 RFD4 后端设计蛋白。
+在 PyMOL 中查看、筛选和标注结构，分析残基暴露度、疏水性和接触，比较候选与参考，抽样展示结构集合，批量处理结构对。
 
 [安装](#安装) · [第一次审阅](#第一次审阅) · [命令](#使用命令) · [指南](#选择指南)
 
@@ -10,9 +10,9 @@
 
 1. 从 [正式 Release](https://github.com/Molaison/pymol_scripts/releases/latest) 下载附件 `PymolPlugins-<version>.zip`。不要选择 GitHub 自动生成的 Source code ZIP，也不要解压插件包。
 2. 在 PyMOL 选择 **Plugin → Plugin Manager → Install New Plugin**，选择下载的 ZIP。
-3. 完全退出并重启 PyMOL。在 **Plugin → PymolPlugins** 中打开 **Review structures…**、**Structure Collections…** 或 **RFD4 · Proteina**。在 Review 中通过 **Compare → Align loaded objects…** 对齐已加载对象，通过 **Tools → Compare or process structures…** 打开批处理。
+3. 完全退出并重启 PyMOL。在 **Plugin → PymolPlugins** 中打开 **Review structures…** 或 **Structure Collections…**。在 Review 中通过 **Compare → Align loaded objects…** 对齐已加载对象，通过 **Tools → Compare or process structures…** 打开批处理。
 
-0.19.0 将 RFD4 原生面板纳入同一插件包：输入、条件编辑、candidate 生成及下一轮、轨迹与氢键条件检查均在 PyMOL 内操作。模型通过 HTTPS 或 SSH 转发连接服务端，已有连接和登录配置沿用。见 [RFD4 使用与迁移](pymolplugins/rfd4/README.md)。
+从 0.27.0 起，RFD4 面板和网页版后端由独立仓库 `RFD4Studio` 提供。需要使用时，在 Plugin Manager 中另装 `rfd4_pymol.zip`，重启后打开 **Plugin → RFD4 · Proteina**。
 
 0.18.0 增加保持相机、界面表面、固定参考叠合和候选 Cα 对齐预设，并优化大场景切组时的分组读取，仍逐次识别手动改组。准备结构与评分表可直接使用 [review bundle 生成提示词](docs/02_agent_review.md)。其他功能见 [操作指南](docs/01_group_interaction_styles.md) 和 [SSH 指南](docs/structure_annotator_csv_walkthrough.md#连接-ssh-数据源)。
 
@@ -68,7 +68,6 @@ color pp_macaron_one, surface_hkr
 
 | 任务 | 指南 |
 | --- | --- |
-| 蛋白设计、candidate 下一轮、轨迹与局部条件检查 | [RFD4 · Proteina](pymolplugins/rfd4/README.md) |
 | 导入 CSV、SSH、筛选、Review steps、导出和缓存 | [Structure Annotator 完整指南](docs/structure_annotator_csv_walkthrough.md) |
 | 让 agent 整理已有结果，再导入和标注 | [整理并审阅运行产物](docs/02_agent_review.md) |
 | 候选对固定参考、逐行父本或优化路径 | [批量结构对照](docs/03_comparison_review.md) |

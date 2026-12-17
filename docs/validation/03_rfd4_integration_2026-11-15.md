@@ -1,6 +1,6 @@
 # RFD4 合并与正式安装
 
-0.19.0 将 RFD4-PyMOL 0.2.1 纳入 `pymolplugins.rfd4`。统一入口为 **Plugin → PymolPlugins: RFD4 · Proteina**，点击时才导入面板。配色、Contacts、序列选择直接使用同包工具；不再注册独立插件或 `rfd4_studio` 命令。使用方式和科学评估边界见 [RFD4 指南](../../pymolplugins/rfd4/README.md)。
+0.19.0 将 RFD4-PyMOL 0.2.1 纳入 `pymolplugins.rfd4`。统一入口为 **Plugin → PymolPlugins: RFD4 · Proteina**，点击时才导入面板。配色、Contacts、序列选择直接使用同包工具；不再注册独立插件或 `rfd4_studio` 命令。使用方式和科学评估边界见 [0.19.0 版 RFD4 指南](https://github.com/Molaison/pymol_scripts/blob/v0.19.0/pymolplugins/rfd4/README.md)。
 
 ## 实际验收
 

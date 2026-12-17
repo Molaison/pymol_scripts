@@ -36,7 +36,7 @@ PLAYBOOK_PATH = REPO_ROOT / "docs" / "ux_evaluation_playbook.md"
 GUIDELINES_PATH = REPO_ROOT / "docs" / "ui_design_guidelines.md"
 
 LAYER_2_WORKSPACES = frozenset(
-    {"annotation", "collections", "host", "rfd4", "targets", "tasks"}
+    {"annotation", "collections", "host", "targets", "tasks"}
 )
 HEX_LITERAL_RE = re.compile(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?\b")
 

@@ -103,3 +103,7 @@ reference当前合同（0.15.1）：用户明确要求常驻固定对象，已�
 ## 2026-11-26 残基分析
 
 0.23.0 的 CoreToSurf、疏水性和非局部 Cα 接触数共用统一残基分析入口；用法、来源、计算定义与通过的真实宿主验收见 [残基分析集成](docs/validation/05_residue_analysis_2026-11-26.md)。代码以 main 为 owner，不改独立脚本分支的 live UI 文件。
+
+## 2026-12-17 RFD4 独立安装
+
+自 0.27.0 起，客户端、插件打包和相关宿主验收移至独立仓库 `RFD4Studio`，与网页网关共同维护。PyMOL 通过 Plugin Manager 安装 `rfd4_pymol.zip`。PymolPlugins 只提供可选的外观、接触和序列工具。上文 0.19.0 的统一安装记录仅适用于历史版本。
