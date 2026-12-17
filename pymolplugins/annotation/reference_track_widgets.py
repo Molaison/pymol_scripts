@@ -2,12 +2,14 @@
 
 from ntpath import basename
 
-from pymol.Qt import QtWidgets
+from pymol.Qt import QtCore, QtWidgets
 
 from pymolplugins.ui.interactions import set_inline_validity
 from pymolplugins.ui.panel_style import ErrorBanner
 
-from .reference_track import parse_pdb_reference, validate_reference_track, validate_reference_tracks
+from .reference_track import (
+    parse_pdb_reference, reference_alignment_key, validate_reference_track, validate_reference_tracks,
+)
 
 
 class ReferenceTrackDialog(QtWidgets.QDialog):
@@ -161,19 +163,51 @@ class ReferenceTrackDialog(QtWidgets.QDialog):
         self.error_banner.clear()
         self.accept()
 
+
 class ReferenceTracksDialog(QtWidgets.QDialog):
-    def __init__(self, parent, configs, current, entries):
+    def __init__(self, parent, configs, current, entries, *, fixed=(), hidden=(),
+                 follows_view=True, align_target="", auto_align=False, colors=None):
         super().__init__(parent)
         self.setWindowTitle("References")
-        self.resize(520, 280)
+        self.setMinimumWidth(480)
+        self.colors = colors or {}
         self.configs = list(configs)
         self.current = current
         self.rows = {entry.id: entry for entry in entries}
+        self.hidden = set(hidden)
+        self.fixed = {}
         layout = QtWidgets.QVBoxLayout(self)
+        if fixed:
+            layout.addWidget(QtWidgets.QLabel("Fixed references"))
+        for label, column, path, loaded in fixed:
+            detail = basename(path) if path else "No file for this row"
+            if path and not loaded:
+                detail += " · Not loaded"
+            source = f"{label} · {column}" if column and column != label else label
+            checkbox = QtWidgets.QCheckBox()
+            title = checkbox.fontMetrics().elidedText(f"Show {source} · {detail}", QtCore.Qt.ElideMiddle, 485)
+            checkbox.setText(title.replace("&", "&&"))
+            checkbox.setToolTip(f"{source}\n{path}\nHiding this reference keeps its alignment.")
+            checkbox.setChecked(label not in self.hidden)
+            checkbox.setEnabled(loaded)
+            self.fixed[label] = checkbox
+            layout.addWidget(checkbox)
+        self.auto_align = QtWidgets.QCheckBox(f"Auto-align candidate to {align_target}")
+        self.auto_align.setChecked(auto_align)
+        self.auto_align.setVisible(bool(align_target))
+        layout.addWidget(self.auto_align)
+
+        layout.addWidget(QtWidgets.QLabel("Added references"))
         self.references = QtWidgets.QListWidget()
         self.references.setAccessibleName("Reference structures")
+        self.references.setMaximumHeight(140)
+        self.references.setToolTip("Check a reference to show it in PyMOL. Hidden references still align.")
         self.references.itemDoubleClicked.connect(self._edit)
+        self.references.itemChanged.connect(self._visibility_changed)
         layout.addWidget(self.references)
+        self.empty = QtWidgets.QLabel("Add a CSV row, structure file or PDB entry.")
+        self.empty.setProperty("role", "muted")
+        layout.addWidget(self.empty)
 
         actions = QtWidgets.QHBoxLayout()
         add = QtWidgets.QPushButton("Add…")
@@ -184,16 +218,44 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
             actions.addWidget(button)
         actions.addStretch()
         layout.addLayout(actions)
+        self.follows_view = QtWidgets.QCheckBox("Apply View style to references")
+        self.follows_view.setChecked(follows_view)
+        style_row = QtWidgets.QHBoxLayout()
+        style_row.addWidget(self.follows_view)
+        self.colors_button = QtWidgets.QPushButton("Fixed colors…")
+        self.colors_button.clicked.connect(self._edit_colors)
+        style_row.addWidget(self.colors_button)
+        layout.addLayout(style_row)
         self.error_banner = ErrorBanner(self)
         self.error_banner.label.setAccessibleName("References error")
         layout.addWidget(self.error_banner)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Apply")
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.references.currentRowChanged.connect(self._sync_buttons)
         self._refresh(0)
+
+    def _edit_colors(self):
+        from .view_color_widgets import choose_structure_colors
+
+        self.colors, self.configs = choose_structure_colors(
+            self, self.colors, self.fixed, self.configs, self.rows
+        )
+
+    def _visibility_changed(self, item):
+        key = item.data(QtCore.Qt.UserRole)
+        if item.checkState() == QtCore.Qt.Checked:
+            self.hidden.discard(key)
+        else:
+            self.hidden.add(key)
+
+    def _accept(self):
+        keys = {reference_alignment_key(config) for config in self.configs}
+        self.hidden.intersection_update(keys)
+        self.hidden.update(label for label, checkbox in self.fixed.items() if not checkbox.isChecked())
+        self.accept()
 
     def _sync_buttons(self):
         selected = self.references.currentRow() >= 0
@@ -202,18 +264,25 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
 
     def _refresh(self, selected):
         self.references.clear()
+        self.references.setVisible(bool(self.configs))
+        self.empty.setVisible(not self.configs)
+        self.edit.setVisible(bool(self.configs))
+        self.remove.setVisible(bool(self.configs))
+        self.follows_view.setEnabled(bool(self.configs or self.fixed))
         for config in self.configs:
             source, value = config["source"], config["value"]
             entry = self.rows.get(value) if source == "row" else None
             label = entry.display_name if entry is not None else basename(value) if source == "file" else value
             if config["selection"]:
                 label += " · " + config["selection"]
-            if config["direction"] == "row_to_reference":
-                label += " · Row → reference"
+            label += " · Row → reference" if config["direction"] == "row_to_reference" else " · Reference → row"
             if not config.get("show_in_table", True):
                 label += " · Hidden from candidates"
             item = QtWidgets.QListWidgetItem(label)
             item.setToolTip(value)
+            key = reference_alignment_key(config)
+            item.setData(QtCore.Qt.UserRole, key)
+            item.setCheckState(QtCore.Qt.Unchecked if key in self.hidden else QtCore.Qt.Checked)
             self.references.addItem(item)
         self.references.setCurrentRow(min(selected, len(self.configs) - 1))
         self._sync_buttons()
@@ -233,6 +302,9 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
                 self.error_banner.show_message(str(error))
             else:
                 self.error_banner.clear()
+                if config and reference_alignment_key(config) in self.hidden:
+                    self.hidden.discard(reference_alignment_key(config))
+                    self.hidden.add(reference_alignment_key(dialog.config))
                 self._refresh(index)
                 return
 
@@ -261,5 +333,6 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
         self.error_banner.clear()
         row = self.references.currentRow()
         if row >= 0:
+            self.hidden.discard(reference_alignment_key(self.configs[row]))
             del self.configs[row]
             self._refresh(row)

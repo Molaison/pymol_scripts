@@ -2,9 +2,38 @@
 
 from pymol import cmd
 from pymol.Qt import QtGui, QtWidgets
+from ntpath import basename
 
 from .panel_style import apply_style
-from .view_colors import normalize_view_color
+from .view_colors import normalize_view_color, validate_view_colors
+
+
+def choose_structure_colors(parent, colors, fixed_labels, tracks, entries):
+    """Edit a draft shared by View and References without changing the scene."""
+    rows = [(("model", ""), "Model", colors.get("model", ""))]
+    fixed = colors.get("fixed", {})
+    for i, label in enumerate(fixed_labels, 1):
+        rows.append((("fixed", label), f"Reference {i} · {label}", fixed.get(label, "")))
+    for i, config in enumerate(tracks):
+        value = config["value"]
+        entry = entries.get(value) if config["source"] == "row" else None
+        label = entry.display_name if entry else basename(value)
+        rows.append((("track", i), f"Reference {len(rows)} · {label}", config.get("color", "")))
+    dialog = StructureColorsDialog(parent, rows)
+    if dialog.exec_() != QtWidgets.QDialog.Accepted:
+        return colors, tracks
+    updated = validate_view_colors({
+        "model": dialog.colors["model", ""],
+        "fixed": {key: value for (kind, key), value in dialog.colors.items() if kind == "fixed"},
+    })
+    updated_tracks = [dict(config) for config in tracks]
+    for i, config in enumerate(updated_tracks):
+        color = dialog.colors["track", i]
+        if color:
+            config["color"] = color
+        else:
+            config.pop("color", None)
+    return updated, updated_tracks
 
 
 class StructureColorsDialog(QtWidgets.QDialog):

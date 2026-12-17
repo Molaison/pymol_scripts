@@ -65,7 +65,7 @@ from pymolplugins.annotation.reference_track import (
     hidden_reference_rows, reference_alignment_key, reference_color, reference_track_configs,
     style_reference_overlay, validate_reference_tracks,
 )
-from pymolplugins.annotation.view_colors import StructureColorLayer, validate_view_colors
+from pymolplugins.annotation.view_colors import StructureColorLayer
 from pymolplugins.annotation.review_steps import ReviewObjects, effective_steps, validate_steps
 from pymolplugins.annotation.scene_groups import CandidateBundles, ancestors, candidates as scene_candidates, delete_owned, group_parents, write_manifest
 from pymolplugins.annotation.review_actions import save_annotations, undo_annotations
@@ -9020,35 +9020,17 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._fixed_reference_appearances.clear()
 
     def _edit_view_colors(self):
-        from ntpath import basename
-        from .view_color_widgets import StructureColorsDialog
+        from .view_color_widgets import choose_structure_colors
 
         self.review_view_dialog.hide()
+        colors, tracks = choose_structure_colors(
+            self, STATE.view_colors, [step["name"] for step in _fixed_reference_steps()],
+            reference_track_configs(STATE.reference_track), {entry.id: entry for entry in STATE.all_entries},
+        )
+        self._commit_view_colors(colors, tracks)
+
+    def _commit_view_colors(self, view_colors, updated_tracks):
         tracks = reference_track_configs(STATE.reference_track)
-        fixed = STATE.view_colors.get("fixed", {})
-        rows = [(("model", ""), "Model", STATE.view_colors.get("model", ""))]
-        for i, step in enumerate(_fixed_reference_steps(), 1):
-            label = step["name"]
-            rows.append((("fixed", label), f"Reference {i} · {label}", fixed.get(label, "")))
-        entries = {entry.id: entry.display_name for entry in STATE.all_entries}
-        for i, config in enumerate(tracks):
-            value = config["value"]
-            label = entries.get(value, value) if config["source"] == "row" else basename(value)
-            rows.append((("track", i), f"Reference {len(rows)} · {label}", config.get("color", "")))
-        dialog = StructureColorsDialog(self, rows)
-        if dialog.exec_() != QtWidgets.QDialog.Accepted:
-            return
-        view_colors = validate_view_colors({
-            "model": dialog.colors["model", ""],
-            "fixed": {key: value for (kind, key), value in dialog.colors.items() if kind == "fixed"},
-        })
-        updated_tracks = [dict(config) for config in tracks]
-        for i, config in enumerate(updated_tracks):
-            color = dialog.colors["track", i]
-            if color:
-                config["color"] = color
-            else:
-                config.pop("color", None)
         if view_colors == STATE.view_colors and updated_tracks == tracks:
             return
         STATE.view_colors = view_colors
@@ -9143,24 +9125,63 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if self._csv_task_id or self._pending_navigation is not None:
             return
         configs = reference_track_configs(STATE.reference_track)
-        dialog = ReferenceTracksDialog(self, configs, STATE.current_entry(), STATE.all_entries)
-        if dialog.exec_() != QtWidgets.QDialog.Accepted or dialog.configs == configs:
+        current = STATE.current_entry()
+        metadata = current.metadata if current else {}
+        loaded = {label for _, label, _ in self._fixed_reference_objects()}
+        fixed = []
+        for step in _fixed_reference_steps():
+            label, column = step["name"], step.get("path_column", "")
+            fixed.append((label, column, str(metadata.get(column) or ""), label in loaded))
+        keys = {row[0] for row in fixed} | {reference_alignment_key(c) for c in configs}
+        hidden = {key for key in keys if not self._reference_visible(key)}
+        dialog = ReferenceTracksDialog(
+            self, configs, current, STATE.all_entries, fixed=fixed, hidden=hidden,
+            colors=STATE.view_colors,
+            follows_view=self.reference_follows_view_cb.isChecked(),
+            align_target=_fixed_reference_step_name(), auto_align=STATE.reference_auto_align,
+        )
+        if dialog.exec_() != QtWidgets.QDialog.Accepted:
             return
+
+        def apply_display():
+            self._commit_view_colors(dialog.colors, dialog.configs)
+            count = len(fixed) + len(dialog.configs)
+            if count and (hidden != dialog.hidden or len(keys) != count):
+                visible = len(dialog.hidden) < count
+                self._hidden_reference_keys = {
+                    (STATE.csv_path, key) for key in dialog.hidden
+                } if visible else set()
+                self.show_references_cb.setChecked(visible)
+                self._toggle_reference_visibility(visible)
+            follows = dialog.follows_view.isChecked()
+            if follows != self.reference_follows_view_cb.isChecked():
+                self.reference_follows_view_cb.setChecked(follows)
+                self._save_review_preference("reference_follows_view", follows)
+            align = dialog.auto_align.isChecked()
+            if align != STATE.reference_auto_align:
+                self.reference_auto_align_action.setChecked(align)
+                self._toggle_reference_auto_align(align)
+
         if hidden_reference_rows(dialog.configs) != hidden_reference_rows(configs):
             self.comparison.close_pocket()
-            self._apply_view(reference_track=dialog.configs)
+            self._apply_view(reference_track=dialog.configs, on_applied=apply_display)
             return
+        if list(map(reference_alignment_key, dialog.configs)) != list(map(reference_alignment_key, configs)):
+            self._replace_reference_tracks(dialog.configs)
+        apply_display()
+
+    def _replace_reference_tracks(self, configs):
         owner = STATE.current_object
         previous_anchor = next((
             track.config for track in self._reference_tracks.values()
             if track.owner == owner and track.config["direction"] == "row_to_reference"
         ), None)
-        STATE.reference_track = dialog.configs
+        STATE.reference_track = configs
         _save_current_dataset_state(background=True)
         self.comparison.close_pocket()
-        self.pocket_reference_action.setEnabled(bool(dialog.configs and owner))
+        self.pocket_reference_action.setEnabled(bool(configs and owner))
         self._start_candidate_views()
-        active_keys = {reference_alignment_key(config) for config in dialog.configs}
+        active_keys = {reference_alignment_key(config) for config in configs}
         if (not _camera_locked() and owner and previous_anchor is not None
                 and reference_alignment_key(previous_anchor) not in active_keys):
             selection = previous_anchor["row_selection"] or "all"
@@ -9216,6 +9237,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     _references_visible = True
 
+    def _reference_visible(self, key):
+        hidden = getattr(self, "_hidden_reference_keys", ())
+        return self._references_visible and (STATE.csv_path, key) not in hidden
+
     def _hide_reference(self, name):
         from pymolplugins.scene import ReferenceViewPolicy, SceneObject, SceneRole
 
@@ -9229,24 +9254,14 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
         self._references_visible = visible
         self.reference_follows_view_cb.setEnabled(visible)
-        owner = STATE.current_object
-        tracks = [track for track in self._reference_tracks.values()
-                  if owner and track.owner == owner and track.loaded(cmd, track.key)]
         with display_updates(cmd):
-            if not visible:
-                for name, _, _ in self._fixed_reference_objects():
-                    self._hide_reference(name)
-                    self._fixed_reference_appearances[name] = None
-                for track in tracks:
-                    self._hide_reference(track.name)
-                return
-            self._restore_fixed_reference_views()
-            _, reconciler = _panel_presentation_engine(self)
-            for track in tracks:
-                reconciler.restore_object(cmd, track.name)
-            self._apply_view_colors(owner)
-            if self._review_preferences["reference_follows_view"]:
-                self._toggle_reference_view(True)
+            self._toggle_reference_view(visible and self._review_preferences["reference_follows_view"])
+
+    def _hide_unselected_fixed_references(self):
+        for name, label, _ in self._fixed_reference_objects():
+            if not self._reference_visible(label):
+                self._hide_reference(name)
+                self._fixed_reference_appearances[name] = None
 
     def _prepare_reference_track(self, owner, track):
         config = track.config
@@ -9280,7 +9295,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             status = self.reference_track_status
             status.setText(results[0] if len(results) == 1 else f"{len(results)} references aligned")
             status.setToolTip("\n".join(results))
-            if not self._references_visible:
+            if not self._reference_visible(reference_alignment_key(config)):
                 self._hide_reference(track.name)
             elif self._quick_view and self._review_preferences["reference_follows_view"]:
                 request = ReferenceView(track.name, label, track.color, track)
@@ -9296,29 +9311,28 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         ]
 
     def _toggle_reference_view(self, enabled):
-        if not self._references_visible:
-            return
-        if not enabled:
-            names = set(self._fixed_reference_appearances) | {track.name for track in self._reference_tracks.values()}
-            elements = getattr(self, "_element_stick_sources", set())
-            elements.difference_update(names)
-            self._restore_view_colors(names)
-            self._restore_fixed_reference_views()
-            scene, reconciler = _panel_presentation_engine(self)
-            for track in self._reference_tracks.values():
-                if track.name:
-                    reconciler.restore_object(cmd, track.name)
-                track.restore_view(cmd)
-            scene.prune_missing(cmd)
-            self._apply_view_colors(STATE.current_object)
-            return
         owner = STATE.current_object
-        if not self._quick_view or not owner:
+        tracks = [track for track in self._reference_tracks.values()
+                  if owner and track.owner == owner and track.loaded(cmd, track.key)]
+        names = set(self._fixed_reference_appearances) | {track.name for track in tracks}
+        getattr(self, "_element_stick_sources", set()).difference_update(names)
+        self._restore_view_colors(names)
+        self._restore_fixed_reference_views()
+        self._hide_unselected_fixed_references()
+        scene, reconciler = _panel_presentation_engine(self)
+        for track in tracks:
+            reconciler.restore_object(cmd, track.name)
+            track.restore_view(cmd)
+            if not self._reference_visible(reference_alignment_key(track.config)):
+                self._hide_reference(track.name)
+        scene.prune_missing(cmd)
+        self._apply_view_colors(owner)
+        if not enabled or not self._references_visible or not self._quick_view or not owner:
             return
         recipes = self._fixed_reference_view_recipes(owner)
         recipes.extend(
             (owner, ReferenceView(track.name, track.label, track.color, track))
-            for track in self._reference_tracks.values() if track.owner == owner
+            for track in tracks if self._reference_visible(reference_alignment_key(track.config))
         )
         identity = self._view_identity()
         for recipe in recipes:
@@ -9639,8 +9653,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             warnings = (*warnings, warning)
         owner = STATE.current_object
         reference_recipes = self._reference_track_recipes(owner)
-        if not self._references_visible:
-            self._toggle_reference_visibility(False)
+        self._hide_unselected_fixed_references()
         self.comparison.sync()
         if self.comparison.pocket.created or self.comparison.pocket.track.active:
             return
