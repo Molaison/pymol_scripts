@@ -7,6 +7,11 @@ from typing import Callable
 
 
 LIPID_SELECTION = "resn POPC+POPE+POPG+POPS+DPPC+DPPE+DOPC+DOPE+DOPS+DLPC+DMPC+CHOL+CLR"
+_STANDARD_RESIDUES = "ALA+ARG+ASN+ASP+CYS+GLN+GLU+GLY+HIS+ILE+LEU+LYS+MET+PHE+PRO+SER+THR+TRP+TYR+VAL"
+# PyMOL can classify a covalently incorporated HETATM residue as protein.
+_MODIFIED = f"(byres (polymer.protein and hetatm and name CA and not resn {_STANDARD_RESIDUES}))"
+POCKET_LIGAND = f"(organic or {_MODIFIED}) and not solvent and not ({LIPID_SELECTION})"
+POCKET_PROTEIN = f"polymer.protein and not ({POCKET_LIGAND})"
 
 
 @dataclass(frozen=True)

@@ -60,7 +60,7 @@ class ReviewAlignment:
             region = "polymer.protein"
         else:
             mode = {"interface": "auto", "protein": "protein", "pocket": "ligand"}[self.region]
-            residues = contact_residues(api, name, mode, self.radius, ligand_filter=custom)
+            residues = contact_residues(api, name, mode, self.radius, ligand_filter=custom, protein_only=True)
             region = f"polymer.protein and ({residues})"
         atoms = {"ca": "polymer.protein and name CA", "backbone": "polymer.protein and name N+CA+C+O",
                  "heavy": "not hydro", "all": "all"}[self.atoms]

@@ -330,7 +330,7 @@ class FocusPocket:
         view = CandidateCavity(
             title, layer.copies[0],
             lambda renderer: renderer.capture_cavity(
-                self.api, f"%{layer.source} and polymer", layer.ligand_selection, layer.state
+                self.api, layer.pocket_wall(), layer.ligand_selection, layer.state
             ),
         )
         compute, draw = prepare_candidate_cavity(self.api, view)

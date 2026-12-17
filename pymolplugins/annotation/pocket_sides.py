@@ -23,11 +23,11 @@ def choose_pocket_sides(api, parent, scope, config, *, choose_proteins=False):
         if api.count_atoms(selected):
             protein_partner = bool(config.get("ligand_selection")) and not api.count_atoms(
                 f"({selected}) and not polymer.protein")
-            if protein_partner:
+            if protein_partner or config.get("protein_selection"):
                 target = f"({target}) and not ({ligand})"
             return PocketSides(target, ligand, protein_partner)
 
-    protein = f"{scope} and ({PROTEIN})"
+    protein = f"{scope} and polymer.protein"
     chains = api.get_chains(protein)
     if len(chains) < 2:
         raise ValueError("Choose a ligand-bearing candidate or a complex with at least two protein chains.")

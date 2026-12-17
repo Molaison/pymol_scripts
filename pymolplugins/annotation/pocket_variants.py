@@ -5,9 +5,8 @@ from dataclasses import dataclass
 
 from chempy.models import Indexed
 
+from pymolplugins.presentation.selections import POCKET_LIGAND as LIGAND, POCKET_PROTEIN as PROTEIN
 
-PROTEIN = "polymer.protein"
-LIGAND = "organic and not solvent"
 PRIMARY_HEAVY = "not elem H and alt ''+A"
 BACKBONE = frozenset(("N", "C", "O", "OXT"))
 VARIANT_COLORS = ("marine", "orange", "forest", "magenta", "cyan", "salmon",

@@ -21,7 +21,7 @@ from pymolplugins.interactions.interface_atoms import (
 )
 from .membrane import MembraneNotice, draw_membrane, estimate_membrane
 from .reference_style import AppearanceSnapshot, reference_color
-from .selections import CandidateCavity, LIPID_SELECTION, chain_selection
+from .selections import CandidateCavity, LIPID_SELECTION, POCKET_LIGAND, POCKET_PROTEIN, chain_selection
 
 
 REVIEW_VIEW_COMMANDS = frozenset(
@@ -220,19 +220,16 @@ def _source_object(api, source):
 
 
 def organic_ligand(source):
-    return f"%{source} and organic and not ({LIPID_SELECTION})"
+    return f"%{source} and ({POCKET_LIGAND})"
 
 
 def interface_partners(api, source, mode="auto", target=None, binder=None):
-    """Resolve protein chains or the organic ligand forming the displayed interface."""
+    """Resolve partner chains or a pocket around ligands and modified residues."""
     protein = f"%{source} and polymer.protein"
     ligand = organic_ligand(source)
     if mode == "ligand" or (mode == "auto" and binder is None and api.count_atoms(ligand)):
-        pairs = (
-            [(target or protein, ligand)]
-            if api.count_atoms(ligand) and api.count_atoms(protein)
-            else []
-        )
+        wall = f"({target}) and ({POCKET_PROTEIN})" if target else f"%{source} and ({POCKET_PROTEIN})"
+        pairs = [(wall, ligand)] if api.count_atoms(ligand) and api.count_atoms(wall) else []
         return pairs, ligand
     chains = api.get_chains(protein)
     if len(chains) < 2 or (target is not None and target == binder):
@@ -258,17 +255,19 @@ def _contact_sides(first, second, radius):
     return f"({left}) within {radius:g} of ({right})", f"({right}) within {radius:g} of ({left})"
 
 
-def contact_residues(api, source, mode, radius, *, ligand_filter=""):
+def contact_residues(api, source, mode, radius, *, ligand_filter="", protein_only=False):
     """Select whole residues at the interface using the View contact definition."""
     pairs, ligand = interface_partners(api, source, mode)
     if not pairs:
         raise ValueError("No protein–ligand pair" if ligand else "No interface partners")
     if ligand_filter and ligand:
         pairs = [(protein, f"({ligand}) and ({ligand_filter})") for protein, ligand in pairs]
-    sides = [
-        f"({side})" for first, second in pairs
-        for side in _contact_sides(first, second, float(radius))
-    ]
+    sides = []
+    for first, second in pairs:
+        left, right = _contact_sides(first, second, float(radius))
+        sides.append(f"({left})")
+        if not (protein_only and ligand):
+            sides.append(f"({right})")
     return "byres (" + " or ".join(sides) + ")"
 
 
@@ -355,12 +354,12 @@ def parse_review_command(line, api):
         partners, ligand = interface_partners(api, source, mode, target, binder)
         if not partners:
             raise ValueError(
-                "No organic ligand found in this structure"
+                "Choose a protein with a ligand or modified residue"
                 if ligand
                 else "Choose two different protein chains"
             )
         return _draw_interface, source, (
-            protein,
+            f"%{source} and ({POCKET_PROTEIN})" if ligand else protein,
             partners,
             ligand,
             float(radius),
@@ -715,12 +714,12 @@ def _draw_interface(
     )
     endpoints = _indices(source, contacts) if contacts else "none"
     buried_atoms = _indices(source, buried) if buried else "none"
-    api.show("cartoon", protein)
+    api.show("cartoon", f"%{source} and polymer.protein")
     if ligand is None:
         util.cbc(protein, _self=api)
     api.hide("sticks", protein)
     sticks = show_interface_sticks(
-        api, f"({residues}) and polymer.protein", endpoints, buried_atoms
+        api, f"({residues}) and ({protein})", endpoints, buried_atoms
     )
     util.cnc(sticks, _self=api)
     if ligand:
@@ -730,7 +729,7 @@ def _draw_interface(
     draw_interface_contacts(api, source, coords, polar, salt, pi_pairs, [])
     draw_buried_unsatisfied(api, source, buried.values())
     if surface:
-        _surface_overlay(api, source, f"({focus}) and polymer.protein", state, transparency, "interface")
+        _surface_overlay(api, source, f"({focus}) and ({protein})", state, transparency, "interface")
     if not camera_fixed.get():
         api.zoom(focus, 5, state=state)
     print(

@@ -16,6 +16,7 @@ from pymolplugins.presentation.presets import (
     _capture_interactions, _compute_interface, _indices, draw_interface_contacts, interface_partners,
     residue_interactions,
 )
+from pymolplugins.presentation.selections import POCKET_LIGAND
 from pymolplugins.presentation.view_geometry import residue_key
 
 if TYPE_CHECKING:
@@ -142,9 +143,13 @@ class FocusLayer:
         elif camera == "frame":
             api.zoom(self.frame_selection, 4, state=self.state, complete=1, animate=0.3)
 
+    def pocket_wall(self):
+        wall = f"%{self.source} and polymer"
+        return f"{wall} and not ({self.ligand_selection})" if self.ligand_selection else wall
+
     def pocket_selection(self, radius):
         return (f"(byres ((%{self.source} and not elem H) within {radius:g} "
-                f"of ({self.focus_selection}))) and %{self.source} and polymer and not elem H")
+                f"of ({self.focus_selection}))) and ({self.pocket_wall()}) and not elem H")
 
     def show_ligand_surface(self, api, enabled):
         if enabled and self.ligand_selection:
@@ -300,7 +305,7 @@ def draw_focus(api, prefix, source, index, state, residue):
     # Resolve the geometric selection once for the contact, polar and stick queries.
     neighborhood = _indices(source, (atom for _, atom in api.index(nearby)))
     surrounding = f"({neighborhood}) and not (({focus}) or elem H)"
-    ligand = f"({focus}) and organic"
+    ligand = f"({focus}) and ({POCKET_LIGAND})"
     if not api.count_atoms(ligand, state=state):
         ligand = ""
     coords, endpoints, polar, salt, pi = _local_contacts(api, focus, surrounding, state)
@@ -308,7 +313,7 @@ def draw_focus(api, prefix, source, index, state, residue):
     buried = find_buried_unsatisfied(capture_interface_polar(api, source, state, neighborhood, partners))
     sticks = interface_atom_sticks(neighborhood, _indices(source, endpoints) if endpoints else "none",
                                    _indices(source, buried) if buried else "none")
-    target = f"({focus}) and (({sticks}) or resn GLY)"
+    target = focus if ligand else f"({focus}) and (({sticks}) or resn GLY)"
     sidechains = f"({surrounding}) and ({sticks})"
     names, copy_indices = [], {}
     prefix = f"{prefix}_{uuid4().hex[:8]}"
@@ -324,7 +329,7 @@ def draw_focus(api, prefix, source, index, state, residue):
             copy_indices[name] = _copy_residues(api, name, selection, state, radius)
         scope = "(" + " or ".join(f"%{name}" for name in copy_indices) + ")"
         util.cbc(scope, _self=api)
-        api.color("yellow", f"{scope} and organic and elem C")
+        api.color("yellow", f"{scope} and ({POCKET_LIGAND}) and elem C")
         util.cnc(scope, _self=api)
         layers = draw_interface_contacts(api, prefix, coords, polar, salt, pi, names)
         buried_layer = draw_buried_unsatisfied(api, prefix, buried.values())
