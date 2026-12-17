@@ -66,6 +66,10 @@ class AnnotationStoreError(ValueError):
     """Raised when an annotation log is invalid, unsafe, or over a bound."""
 
 
+class UnverifiedAnnotations(AnnotationStoreError):
+    """Saved versioned annotations cannot yet be included in an export."""
+
+
 class _DuplicateKeyError(ValueError):
     pass
 
@@ -1093,10 +1097,24 @@ class RowAnnotationStore:
             revision = self._loaded_signature, self._last_seq
             return (*revision, self._source_revision) if self.versioned else revision
 
-    def export_mapping(self) -> Dict[str, Dict[str, str]]:
-        """Return the current row-level mapping for a CSV export adapter."""
-
-        return self.snapshot()
+    def export_mapping(self, entry_ids=None) -> Dict[str, Dict[str, str]]:
+        """Read a consistent snapshot only after saved labels have a source binding."""
+        with self._lock:
+            self._refresh_if_changed_unlocked()
+            if self.versioned:
+                rows = self._by_entry if entry_ids is None else entry_ids
+                pending = sum(
+                    1 for entry_id in rows
+                    if entry_id not in self._source_versions
+                    and any(version and label not in self._unversioned_labels
+                            for label, version in self._by_entry.get(entry_id, ()))
+                )
+                if pending:
+                    raise UnverifiedAnnotations(
+                        f"Export stopped: saved annotations on {pending} row(s) still need source "
+                        "verification. Check source access, wait for verification and retry export."
+                    )
+            return self._snapshot_unlocked()
 
     def baseline(self) -> Dict[str, Dict[str, str]]:
         """Return a defensive source-baseline mapping for store reconstruction."""

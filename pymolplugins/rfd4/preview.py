@@ -13,11 +13,7 @@ from pymol.cgo import COLOR, CYLINDER, SPHERE
 
 from pymolplugins.core.pymol_display import display_updates
 
-from .bridge import (
-    _detect_explicit_atom_float_setting,
-    _group_object,
-    _restore_atom_setting_map,
-)
+from .bridge import _group_object, _restore_atom_setting_map, _setting_index_for_name
 from .layers import Layer, layers_for_view
 
 
@@ -27,30 +23,65 @@ _SECONDARY_STRUCTURE = {"secondary_structure", "na_ss_state"}
 _OVERVIEW_LAYERS = _SECONDARY_STRUCTURE | {"hotspot", "segment", "restraints"}
 _SPHERE_SCALES = {"coordinate_group": 0.18, "coordinate": 0.24, "hotspot": 0.40}
 _OVERLAY_GROUP = "rfd4_overlays"
-_PREVIEW_SETTINGS = ("sphere_scale", "stick_radius", "cartoon_color", "sphere_color")
 
 
-def _preview_setting_index_map() -> dict[int, str]:
-    """Map PyMOL setting indices to preview setting names via ``pymol.setting``."""
-    idx_to_name: dict[int, str] = {}
-    try:
-        from pymol import setting as pymol_setting
+class _PreviewAppearance:
+    """Shared view plus the explicit sphere and bond settings used by RFD4."""
 
-        index_dict = getattr(pymol_setting, "index_dict", None) or {}
-        name_dict = getattr(pymol_setting, "name_dict", None) or {}
-        for sname in _PREVIEW_SETTINGS:
-            sidx = index_dict.get(sname)
-            if sidx is None and isinstance(name_dict.get(sname), int):
-                sidx = name_dict[sname]
-            if sidx is not None:
-                idx_to_name[int(sidx)] = sname
-        if len(idx_to_name) < len(_PREVIEW_SETTINGS):
-            for key, val in name_dict.items():
-                if isinstance(key, int) and val in _PREVIEW_SETTINGS:
-                    idx_to_name[key] = val
-    except Exception:
-        pass
-    return idx_to_name
+    def __init__(self, source):
+        from pymolplugins.presentation.reference_style import AppearanceSnapshot
+
+        self.view = AppearanceSnapshot(cmd, source)
+        self.indices = {}
+        self.atom_settings = {"sphere_color": {}, "sphere_scale": {}}
+        setting_names = {_setting_index_for_name(name): name for name in self.atom_settings}
+
+        def remember(atom_id, index, settings):
+            self.indices[atom_id] = index
+            for key in settings:
+                if key in setting_names:
+                    self.atom_settings[setting_names[key]][atom_id] = settings[key]
+
+        scope = f"%{source}"
+        cmd.iterate(scope, "remember(ID, index, s)", space={"remember": remember})
+        self.bonds = {
+            (first, second): radius
+            for _, bonds in cmd.get_bond("stick_radius", scope, scope)
+            for first, second, radius in bonds if radius is not None
+        }
+
+    def restore(self, rendered):
+        source = self.view.name
+        live = _PreviewAppearance(source)
+        if live.view.identity != self.view.identity:
+            return
+        if not self.view.restore_view(cmd):
+            return
+        for name, original in self.atom_settings.items():
+            previous = rendered.atom_settings[name] if rendered else live.atom_settings[name]
+            wanted = self._merge(original, previous, live.atom_settings[name])
+            if wanted != live.atom_settings[name]:
+                cmd.unset(name, f"model {source}")
+                _restore_atom_setting_map(source, name, wanted)
+        previous = rendered.bonds if rendered else live.bonds
+        bonds = self._merge(self.bonds, previous, live.bonds)
+        if bonds != live.bonds:
+            scope = f"%{source}"
+            cmd.unset_bond("stick_radius", scope, scope)
+            for (first, second), radius in bonds.items():
+                cmd.set_bond("stick_radius", radius, f"{scope} and index {first}", f"{scope} and index {second}")
+
+    @staticmethod
+    def _merge(original, rendered, live):
+        """Keep later edits including explicit removal of a setting."""
+        result = original.copy()
+        for key in rendered.keys() | live.keys():
+            if live.get(key) != rendered.get(key):
+                if key in live:
+                    result[key] = live[key]
+                else:
+                    result.pop(key, None)
+        return result
 
 
 def _live_coord_checksum(source: str) -> Optional[tuple[Any, ...]]:
@@ -272,7 +303,8 @@ class ConditionPreview:
         self.draft_layers: tuple[Layer, ...] = ()
         self._draft_sid: Optional[str] = None
         self._draft_rev: Any = None
-        self._baselines: dict[str, dict[str, Any]] = {}
+        self._baselines: dict[str, _PreviewAppearance] = {}
+        self._rendered: Optional[_PreviewAppearance] = None
         register_fn = getattr(bridge, "register_preview", None)
         if callable(register_fn):
             try:
@@ -289,11 +321,11 @@ class ConditionPreview:
         baseline = self._baselines.get(source)
         if not baseline:
             return None
-        state = (baseline.get("atom_state") or {}).get(int(atom_id))
+        index = baseline.indices.get(atom_id)
+        state = baseline.view.atoms.get(index)
         if state is None:
             return None
-        explicit_ss = (baseline.get("atom_sphere_scale") or {}).get(int(atom_id))
-        return (int(state[0]), int(state[1]), explicit_ss)
+        return (*state, baseline.atom_settings["sphere_scale"].get(atom_id))
 
     def invalidate_draw_cache(self, source: Optional[str] = None) -> None:
         """Invalidate cached draw signature so the next ``draw()`` reflects placeholder updates."""
@@ -318,189 +350,27 @@ class ConditionPreview:
             reapply(source, sorted(merged))
 
     def _capture_baseline(self, source: str) -> None:
-        """Capture exact pre-overlay per-atom colors, representations, and settings."""
-        if not source or source in self._baselines:
-            return
-        if source not in cmd.get_names("objects"):
-            return
-        scope = f"model {source}"
-        atom_state: dict[int, tuple[int, int]] = {}
-        atom_cartoon_color: dict[int, Any] = {}
-        atom_sphere_color: dict[int, Any] = {}
-
-        explicit_obj_settings: dict[str, Any] = {}
-        has_obj_settings_api = False
-        get_obj_settings = getattr(cmd, "get_object_settings", None)
-        idx_to_name = _preview_setting_index_map()
-        if callable(get_obj_settings) and idx_to_name:
-            try:
-                raw_settings = get_obj_settings(source)
-                has_obj_settings_api = True
-                if raw_settings:
-                    for item in raw_settings:
-                        if isinstance(item, (list, tuple)) and len(item) >= 3:
-                            sname = idx_to_name.get(int(item[0]))
-                            if sname is not None:
-                                explicit_obj_settings[sname] = item[2]
-            except Exception:
-                has_obj_settings_api = False
-
-        if not has_obj_settings_api:
-            for setting_name in ("sphere_scale", "stick_radius"):
-                try:
-                    obj_val = float(cmd.get_setting_float(setting_name, source))
-                    global_val = float(cmd.get_setting_float(setting_name))
-                    if abs(obj_val - global_val) > 1e-6:
-                        explicit_obj_settings[setting_name] = obj_val
-                except Exception:
-                    pass
-            for setting_name in ("cartoon_color", "sphere_color"):
-                try:
-                    obj_txt = str(cmd.get_setting_text(setting_name, source))
-                    global_txt = str(cmd.get_setting_text(setting_name))
-                    if obj_txt != global_txt:
-                        explicit_obj_settings[setting_name] = obj_txt
-                except Exception:
-                    pass
-
-        iterate_fn = getattr(cmd, "iterate", None)
-        if callable(iterate_fn):
-            try:
-                space = {
-                    "_state": atom_state,
-                    "_cc": atom_cartoon_color,
-                    "_sc": atom_sphere_color,
-                }
-                iterate_fn(
-                    scope,
-                    "_state[int(ID)] = (int(color), int(reps)); "
-                    "_c = s.cartoon_color; "
-                    "_cc.__setitem__(int(ID), _c) if _c is not None else None; "
-                    "_p = s.sphere_color; "
-                    "_sc.__setitem__(int(ID), _p) if _p is not None else None",
-                    space=space,
-                )
-            except Exception:
-                atom_state.clear()
-                try:
-                    iterate_fn(
-                        scope,
-                        "_state[int(ID)] = (int(color), int(reps))",
-                        space={"_state": atom_state},
-                    )
-                except Exception:
-                    pass
-
-        atom_sphere_scale = _detect_explicit_atom_float_setting(source, "sphere_scale")
-        atom_stick_radius = _detect_explicit_atom_float_setting(source, "stick_radius")
-        bond_stick_radius: list[tuple[int, int, float]] = []
-        get_bond = getattr(cmd, "get_bond", None)
-        if callable(get_bond):
-            try:
-                raw_bonds = get_bond("stick_radius", scope, scope) or ()
-                for obj_entry in raw_bonds:
-                    if not isinstance(obj_entry, (list, tuple)) or len(obj_entry) < 2:
-                        continue
-                    for b_entry in obj_entry[1] or ():
-                        if (
-                            isinstance(b_entry, (list, tuple))
-                            and len(b_entry) >= 3
-                            and b_entry[2] is not None
-                        ):
-                            bond_stick_radius.append((int(b_entry[0]), int(b_entry[1]), float(b_entry[2])))
-            except Exception:
-                bond_stick_radius = []
-
-        # Substitute true pre-placeholder Layer-0 baselines for any currently-styled
-        # placeholder atoms so placeholder visuals are never captured as user baseline.
-        ph_baseline_fn = getattr(self.bridge, "placeholder_baseline_for", None)
-        if callable(ph_baseline_fn):
-            ph_baselines = ph_baseline_fn(source) or {}
-            for aid, entry in ph_baselines.items():
-                aid_int = int(aid)
-                atom_state[aid_int] = (int(entry[0]), int(entry[1]))
-                if entry[2] is not None:
-                    atom_sphere_scale[aid_int] = float(entry[2])
+        baseline = _PreviewAppearance(source)
+        # Placeholder spheres have their own lifetime outside the condition layer.
+        scales = baseline.atom_settings["sphere_scale"]
+        for atom_id, (color, reps, scale) in self.bridge.placeholder_baseline_for(source).items():
+            index = baseline.indices.get(atom_id)
+            if index is not None:
+                baseline.view.atoms[index] = (color, reps)
+                if scale is None:
+                    scales.pop(atom_id, None)
                 else:
-                    atom_sphere_scale.pop(aid_int, None)
+                    scales[atom_id] = scale
+        baseline.view.track_view(cmd)
+        self._baselines[source] = baseline
 
-        self._baselines[source] = {
-            "atom_state": atom_state,
-            "explicit_obj_settings": explicit_obj_settings,
-            "atom_sphere_scale": atom_sphere_scale,
-            "atom_stick_radius": atom_stick_radius,
-            "bond_stick_radius": bond_stick_radius,
-            "atom_cartoon_color": atom_cartoon_color,
-            "atom_sphere_color": atom_sphere_color,
-        }
-
-    def _restore_baseline(
-        self,
-        source: str,
-        *,
-        reapply_placeholders: bool = True,
-    ) -> None:
-        """Restore exact original per-atom colors, representations, and settings."""
+    def _restore_baseline(self, source: str, *, reapply_placeholders: bool = True) -> None:
         baseline = self._baselines.get(source)
-        if not baseline or not source:
+        if baseline is None or source not in cmd.get_names("objects"):
             return
-        if source not in cmd.get_names("objects"):
-            return
-        scope = f"model {source}"
-        explicit_obj_settings = baseline.get("explicit_obj_settings") or {}
-        unset_fn = getattr(cmd, "unset", None)
-        for setting_name in _PREVIEW_SETTINGS:
-            if callable(unset_fn):
-                try:
-                    unset_fn(setting_name, scope)
-                except Exception:
-                    pass
-            if setting_name in explicit_obj_settings:
-                try:
-                    cmd.set(setting_name, explicit_obj_settings[setting_name], source)
-                except Exception:
-                    pass
-            elif callable(unset_fn):
-                try:
-                    unset_fn(setting_name, source)
-                except Exception:
-                    pass
-
-        atom_state = baseline.get("atom_state") or {}
-        alter_fn = getattr(cmd, "alter", None)
-        if atom_state and callable(alter_fn):
-            try:
-                alter_fn(
-                    scope,
-                    "color, reps = _state.get(int(ID), (color, reps))",
-                    space={"_state": atom_state},
-                )
-            except Exception:
-                pass
-        _restore_atom_setting_map(source, "sphere_scale", baseline.get("atom_sphere_scale") or {})
-        _restore_atom_setting_map(source, "stick_radius", baseline.get("atom_stick_radius") or {})
-        bond_sr = baseline.get("bond_stick_radius") or ()
-        set_bond = getattr(cmd, "set_bond", None)
-        if bond_sr and callable(set_bond):
-            for idx1, idx2, rad in bond_sr:
-                try:
-                    set_bond(
-                        "stick_radius",
-                        rad,
-                        f"({scope}) and index {idx1}",
-                        f"({scope}) and index {idx2}",
-                    )
-                except Exception:
-                    pass
-        _restore_atom_setting_map(source, "cartoon_color", baseline.get("atom_cartoon_color") or {})
-        _restore_atom_setting_map(source, "sphere_color", baseline.get("atom_sphere_color") or {})
-        for refresh_name in ("recolor", "rebuild"):
-            fn = getattr(cmd, refresh_name, None)
-            if callable(fn):
-                try:
-                    fn(scope)
-                except Exception:
-                    pass
+        baseline.restore(self._rendered)
+        self._baselines.pop(source)
+        self._rendered = None
         if reapply_placeholders:
             self._reapply_placeholders(source)
 
@@ -568,6 +438,7 @@ class ConditionPreview:
 
         if self._draft_sid is None and self._draft_rev is None:
             self.draft_layers = ()
+        self._rendered = None
         self.source = ""
         self.copy = ""
         self.marker = ""
@@ -704,12 +575,11 @@ class ConditionPreview:
                     cmd.delete(self.marker)
                 self.marker = ""
 
-            if self.source not in self._baselines:
-                self._capture_baseline(self.source)
-            else:
+            if self.source in self._baselines:
                 self._restore_baseline(self.source, reapply_placeholders=not has_overlay)
 
             if has_overlay:
+                self._capture_baseline(self.source)
                 try:
                     cmd.hide("everything", scope)
                     cmd.show("cartoon", scope)
@@ -737,6 +607,10 @@ class ConditionPreview:
                         self.marker = f"rfd4_markers_{uuid4().hex[:8]}"
                         cmd.load_cgo(geometry, self.marker, zoom=0)
                         _group_object(_OVERLAY_GROUP, self.marker)
+                    self._rendered = _PreviewAppearance(self.source)
+                    # The interval up to the next view (or live scene) belongs to native
+                    # edits. Keep its starting point tracked until this preview is removed.
+                    self._rendered.view.track_view(cmd)
                 except Exception:
                     if self.marker and self.marker in cmd.get_names("objects"):
                         cmd.delete(self.marker)

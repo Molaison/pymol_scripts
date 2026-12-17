@@ -2,10 +2,12 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import copy
+from dataclasses import dataclass
 from functools import partial
 import traceback
+from typing import Callable, Optional
 
-from pymol.Qt import QtCore, QtWidgets
+from pymol.Qt import QtCore, QtGui, QtWidgets
 
 from .review_config import decode_value, missing_required
 from .review_widgets import AnnotationForm, AnnotationFieldsDialog, ScoreGuidanceDialog
@@ -13,6 +15,29 @@ from .score_summary import prepare_score_summary
 
 
 _score_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="candidate-scores")
+
+
+@dataclass(frozen=True)
+class ReviewAction:
+    message: str
+    title: str = ""
+    run: Optional[Callable] = None
+    token: tuple = ()
+
+
+def _shortcut_label(panel, binding):
+    if not binding:
+        return ""
+    sequence = QtGui.QKeySequence(QtGui.QKeySequence.Save if binding == "Save" else binding)
+    shortcut_type = getattr(QtWidgets, "QShortcut", None) or QtGui.QShortcut
+    shortcuts = getattr(panel._qt_shortcuts, "shortcuts", ())
+    active = next((key for key in shortcuts if key.isEnabled() and key.key() == sequence), None)
+    if active is None:
+        return ""
+    matches = [key for key in panel.window().findChildren(shortcut_type)
+               if key.isEnabled() and key.key() == sequence]
+    label = active.key().toString(QtGui.QKeySequence.NativeText)
+    return f"{label} (shortcut conflict)" if len(matches) > 1 else label
 
 
 class SelectionState:
@@ -230,6 +255,45 @@ class ReviewController:
     def targets(self):
         return self.selection.ids
 
+    def palette_action(self, name):
+        """Describe the action and its target using the same controls as the workspace."""
+        panel, state = self.panel, self.owner.STATE
+        if panel._csv_task_id or panel._pending_navigation or panel._batch_is_busy():
+            return ReviewAction("Wait for the current review operation to finish.")
+        if state.dataset is None or not panel.dataset_table.isVisible():
+            return ReviewAction("Open a dataset in the candidate table first.")
+        controls = {
+            "filter_button": (panel.filter_button, ""),
+            "next_btn": (panel.next_btn, "Alt+Right"),
+            "prev_btn": (panel.prev_btn, "Alt+Left"),
+            "next_unann_btn": (panel.next_unann_btn, ""),
+            "save_button": (self.form.save_button, "Save"),
+            "undo_btn": (panel.undo_btn, "Alt+Z"),
+            "batch_mark_later_btn": (panel.batch_mark_later_btn, ""),
+        }
+        button, binding = controls[name]
+        saving = name == "save_button"
+        title = button.text() if saving else ""
+        token = (id(panel), state.dataset_generation, title)
+        scope = ""
+        if saving or name == "batch_mark_later_btn":
+            selected = panel._selected_table_entry_ids()
+            if saving and (not selected or selected != self.targets()):
+                return ReviewAction("Select the rows to annotate first.", title)
+            if not saving and len(selected) < 2:
+                return ReviewAction("Select at least two rows in the candidate table.")
+            scope = f"{len(selected)} selected"
+            token += (selected,)
+        if not button.isVisible() or not button.isEnabled():
+            reason = "Complete the annotation draft first." if saving else ""
+            if name == "undo_btn":
+                reason = button.toolTip()
+            return ReviewAction(reason or "Unavailable in the current review.", title)
+        if name == "undo_btn":
+            token += (id(state.undo_history[-1]),)
+        message = " · ".join(filter(None, (scope, _shortcut_label(panel, binding))))
+        return ReviewAction(message, title, self.save if saving else button.click, token)
+
     def _draft_changed(self):
         self.form.hint_label.setText("Not saved")
         self._refresh_actions()
@@ -425,7 +489,7 @@ class ReviewController:
             state.undo_history[:] = state.undo_history[-100:]
             # A completed quality annotation is no longer a deferred triage item.
             self.owner._clear_review_status_entries(result["entry_ids"])
-        state.annotation_generation += 1
+        self.owner._annotations_changed()
         fields = self.owner._annotation_fields()
         primary = fields[0]["name"]
         displayed = {}

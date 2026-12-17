@@ -122,78 +122,35 @@ def _open_show_presets(tab: Optional[str] = None) -> Any:
     return show_presets(tab=tab)
 
 
-# Use the live review controls so the palette follows the same enablement,
-# selection and persistence rules as the docked and floating workspaces.
 _REVIEW_ACTIONS = (
-    ("filter_button", "Filter / sort candidates", "筛选 排序", ""),
-    ("next_btn", "Next candidate", "下一条 下一个", "Alt+Right"),
-    ("prev_btn", "Previous candidate", "上一条 上一个", "Alt+Left"),
-    ("next_unann_btn", "Next unreviewed", "未审阅 未标注", ""),
-    ("save_button", "Save annotation draft", "保存 标注 草稿 批量", "Save"),
-    ("undo_btn", "Undo annotation save", "撤销 标注", "Alt+Z"),
-    ("batch_mark_later_btn", "Mark selected for later", "选区 批量 稍后", ""),
+    ("filter_button", "Filter / sort candidates", "筛选 排序"),
+    ("next_btn", "Next candidate", "下一条 下一个"),
+    ("prev_btn", "Previous candidate", "上一条 上一个"),
+    ("next_unann_btn", "Next unreviewed", "未审阅 未标注"),
+    ("save_button", "Save annotation draft", "保存 标注 草稿 批量"),
+    ("undo_btn", "Undo annotation save", "撤销 标注"),
+    ("batch_mark_later_btn", "Mark selected for later", "选区 批量 稍后"),
 )
 
 
+def _review_action(name):
+    if has_ui_action("review_palette_action"):
+        return invoke_ui_action("review_palette_action", name)
+    return None
+
+
 def _review_actions():
-    for name, title, keywords, binding in _REVIEW_ACTIONS:
+    for name, title, keywords in _REVIEW_ACTIONS:
+        action = _review_action(name)
         yield {
             "id": f"review:{name}",
             "kind": "gui",
             "category": "review",
-            "title": title,
+            "title": (action and action.title) or title,
             "subtitle": "Structure Annotator",
-            "keywords": ("review", "审阅", *keywords.split()),
+            "keywords": ("review", "审阅", title, *keywords.split()),
             "review_control": name,
-            "binding": binding,
         }
-
-
-def _review_state(entry):
-    module = sys.modules.get("pymolplugins.annotation.plugin")
-    panel = getattr(module, "_panel", None)
-    if not _is_widget_alive(panel) or panel._closed or not panel.isVisible():
-        return None, "Open Structure Annotator first.", None
-    if panel._csv_task_id or panel._pending_navigation or panel._batch_is_busy():
-        return None, "Wait for the current review operation to finish.", None
-    if module.STATE.dataset is None or not panel.dataset_table.isVisible():
-        return None, "Open a dataset in the candidate table first.", None
-
-    name = entry["review_control"]
-    saving = name == "save_button"
-    button = panel.review.form.save_button if saving else getattr(panel, name)
-    token = (id(panel), module.STATE.dataset_generation)
-    scope = ""
-    if saving or name == "batch_mark_later_btn":
-        selected = panel._selected_table_entry_ids()
-        if saving and (not selected or selected != panel.review.targets()):
-            return None, "Select the rows to annotate first.", None
-        if not saving and len(selected) < 2:
-            return None, "Select at least two rows in the candidate table.", None
-        scope = f"{len(selected)} selected"
-        token += (selected,)
-    if not button.isVisible() or not button.isEnabled():
-        reason = "Complete the annotation draft first." if saving else ""
-        if name == "undo_btn":
-            reason = button.toolTip()
-        return None, reason or "Unavailable in the current review.", None
-    binding = _review_binding(panel, entry["binding"])
-    return button, " · ".join(filter(None, (scope, binding))), token
-
-
-def _review_binding(panel, binding):
-    if not binding:
-        return ""
-    sequence = QtGui.QKeySequence(QtGui.QKeySequence.Save if binding == "Save" else binding)
-    shortcut_type = getattr(QtWidgets, "QShortcut", None) or QtGui.QShortcut
-    shortcuts = getattr(panel._qt_shortcuts, "shortcuts", ())
-    active = next((key for key in shortcuts if key.isEnabled() and key.key() == sequence), None)
-    if active is None:
-        return ""
-    matches = [key for key in panel.window().findChildren(shortcut_type)
-               if key.isEnabled() and key.key() == sequence]
-    label = active.key().toString(QtGui.QKeySequence.NativeText)
-    return f"{label} (shortcut conflict)" if len(matches) > 1 else label
 
 
 def _default_gui_actions() -> List[Dict[str, Any]]:
@@ -515,7 +472,7 @@ def _normalize_palette_entry(raw: Dict[str, Any], scene_objects: Sequence[str]) 
         "keywords": tuple(kw_list),
         "action": action,
         "command_template": template,
-        **{key: raw[key] for key in ("review_control", "binding") if key in raw},
+        **({"review_control": raw["review_control"]} if "review_control" in raw else {}),
     }
 
 
@@ -1047,12 +1004,18 @@ class CommandPaletteDialog(_DialogBase):
         self.command_input.setText(template)
         self.command_input.blockSignals(False)
         if "review_control" in entry:
-            button, message, self._review_token = _review_state(entry)
-            self.usage_label.setText(message)
-            self._set_badge_tone("Review" if button else "Unavailable", "neutral")
+            action = _review_action(entry["review_control"])
+            self._review_token = action.token if action else None
+            if action and action.title and action.title != entry["title"]:
+                entry["title"] = action.title
+                self.detail_title.setText(action.title)
+                self.results_list.currentItem().setText(_format_item_label(entry, entry["id"] in _RECENT_IDS))
+            self.usage_label.setText(action.message if action else "Open Structure Annotator first.")
+            available = bool(action and action.run)
+            self._set_badge_tone("Review" if available else "Unavailable", "neutral")
             self.safety_badge.show()
             self.undo_label.clear()
-            self.run_button.setEnabled(button is not None)
+            self.run_button.setEnabled(available)
             self.copy_button.setEnabled(False)
             return
         self._sync_command_preview()
@@ -1099,14 +1062,15 @@ class CommandPaletteDialog(_DialogBase):
 
         try:
             if "review_control" in entry:
-                button, reason, token = _review_state(entry)
-                if button is None or token != self._review_token:
+                review = _review_action(entry["review_control"])
+                if not review or not review.run or review.token != self._review_token:
                     self._update_preview(entry)
                     self.error_banner.show_message(
-                        reason if button is None else "Review context changed. Check the selected rows and retry."
+                        self.usage_label.text() if not review or not review.run
+                        else "Review context changed. Check the action and selected rows, then retry."
                     )
                     return False
-                button.click()
+                review.run()
             elif callable(action) and (not command_text or command_text == default_template):
                 action()
             elif command_text:

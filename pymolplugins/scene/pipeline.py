@@ -32,6 +32,7 @@ class ViewSpec:
     tint_reference_context: bool = True
     allows_camera_focus: bool = True
     tags: FrozenSet[str] = field(default_factory=frozenset)
+    independent_representation: bool = False
 
     def __post_init__(self) -> None:
         if not str(self.id or "").strip():

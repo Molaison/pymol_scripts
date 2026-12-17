@@ -98,7 +98,11 @@ def encode_review_command(name, *values):
 
 
 def quick_view_command(view, source, radius=VIEW_DEFAULT_OPTIONS["radius"], mass_chain=None):
-    return show_preset_command(view, source, radius=radius, binder_chain=mass_chain)
+    if view == "mass":
+        return show_preset_command(view, source, binder_chain=mass_chain)
+    if view == "interface":
+        return show_preset_command(view, source, radius=radius)
+    return show_preset_command(view, source)
 
 
 def _chain_option(value):
@@ -420,14 +424,14 @@ def capture_review_view_base(api, source):
     existing = states.get(source)
     if existing is not None and existing.identity == live_id:
         return
-    states[source] = AppearanceSnapshot(api, source)
+    states[source] = AppearanceSnapshot(api, source).track_view(api)
 
 
 def _restore_review_view_base(api, source):
     snapshot = _BASE_STATE.get(api, {}).pop(source, None)
     if snapshot is None:
         return False
-    return snapshot.restore(api, source)
+    return snapshot.restore_view(api)
 
 
 def undo_review_view(api, source):

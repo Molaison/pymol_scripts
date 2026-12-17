@@ -198,7 +198,6 @@ class WorkflowPanel(QtWidgets.QWidget):
         self.bridge = DisplayBridge()
         self.preview = ConditionPreview(self.bridge)
         self.preview_layers: tuple[Layer, ...] = ()
-        self._focused_layer_id: Optional[str] = None
         self._chips_initialized = False
         self.sessions: dict[str, dict] = {}
         self.current: Optional[str] = None
@@ -494,6 +493,7 @@ class WorkflowPanel(QtWidgets.QWidget):
 
     def _build_edit(self):
         layout = self._page("2 编辑")
+        self.edit_page = layout.parentWidget()
         self._build_selection_row(layout)
         self._build_board(layout)
         advanced = QtWidgets.QWidget()
@@ -902,8 +902,9 @@ class WorkflowPanel(QtWidgets.QWidget):
             self.preview_button.setChecked(False)
         self.readonly_notice.setVisible(bool(connected and self._active_local_key and self.current))
         self.generate_button.setEnabled(has_input and not ("submit" in self._busy_domains))
-        self.apply_button.setEnabled(has_input and not ("edit" in self._busy_domains))
-        self.contig_board.setEnabled(not self._active_local_key and "edit" not in self._busy_domains)
+        self.edit_page.setEnabled(self._active_local_key is None)
+        self.apply_button.setEnabled(has_input and "edit" not in self._busy_domains)
+        self.contig_board.setEnabled("edit" not in self._busy_domains)
         self.recover_button.setEnabled(connected)
 
         total_targets = len(self.pool.all_targets())
@@ -1716,7 +1717,9 @@ class WorkflowPanel(QtWidgets.QWidget):
     def _set_preview_view(self, view, preserve_focus: bool = True):
         specs = self.capabilities.get("conditions", {})
         self.preview_layers = layers_for_view(view, specs)
-        previous_focus = self._focused_layer_id if preserve_focus else None
+        selected = self._selected_layers_from_tree() if preserve_focus else ()
+        previous_focus = selected[0].layer_id if len(selected) == 1 else None
+        previous_group = (selected[0].key, selected[0].label) if len(selected) > 1 else None
 
         tree = self.annotation_tree
         expanded_keys = set()
@@ -1732,6 +1735,7 @@ class WorkflowPanel(QtWidgets.QWidget):
             for layer in self.preview_layers:
                 groups.setdefault((layer.key, layer.label), []).append(layer)
             for (key, label), layers in groups.items():
+                restore_group = (key, label) == previous_group
                 if key in specs and key != "chain_centroid":
                     label = _label(key, specs[key])
                 hidden_all = all(self.preview.is_layer_hidden(lyr.layer_id) for lyr in layers)
@@ -1742,6 +1746,8 @@ class WorkflowPanel(QtWidgets.QWidget):
                 parent.setData(0, QtCore.Qt.UserRole, sorted({idx for lyr in layers for idx in lyr.indices}))
                 parent.setData(0, QtCore.Qt.UserRole + 1, tuple(layers))
                 tree.addTopLevelItem(parent)
+                if restore_group:
+                    restored_item = parent
                 if len(layers) > 1:
                     for layer in layers:
                         detail, sep, amount = layer.value.rpartition(" · ")
@@ -1767,7 +1773,6 @@ class WorkflowPanel(QtWidgets.QWidget):
                 tree.setCurrentItem(restored_item)
             else:
                 tree.setCurrentItem(None)
-                self._focused_layer_id = None
 
         self._update_preview_config()
         self.preview_status.setToolTip(
@@ -1789,11 +1794,14 @@ class WorkflowPanel(QtWidgets.QWidget):
         self.preview_status.setText(f"r{revision} · {len(self.preview_layers)} 个条件图层")
 
     def _toggle_condition_preview(self, enabled):
+        self._preview_user_closed = not enabled
+        self._set_condition_preview(enabled)
+
+    def _set_condition_preview(self, enabled):
         self.preview_pane.setVisible(enabled)
         self.preview_button.setText("隐藏图层" if enabled else "条件图层")
         self.preview.enabled = bool(enabled)
         if enabled:
-            self._preview_user_closed = False
             if self._active_local_key and self.current:
                 self._active_local_key = None
                 self.bridge.activate(self.current)
@@ -1801,7 +1809,6 @@ class WorkflowPanel(QtWidgets.QWidget):
             item = self.annotation_tree.currentItem()
             self._preview_layer_changed(item)
         else:
-            self._preview_user_closed = True
             self.preview.clear(restore_default_style=True)
 
     def _return_to_active_input(self):
@@ -1823,7 +1830,6 @@ class WorkflowPanel(QtWidgets.QWidget):
             self.selection_timer.start()
 
     def _show_all_preview_layers(self):
-        self._focused_layer_id = None
         with QtCore.QSignalBlocker(self.annotation_tree):
             self.annotation_tree.setCurrentItem(None)
         self._preview_layer_changed(None)
@@ -1849,7 +1855,6 @@ class WorkflowPanel(QtWidgets.QWidget):
         self._update_layer_action_buttons()
         if layers:
             first = layers[0]
-            self._focused_layer_id = getattr(first, "layer_id", None)
             if getattr(first, "editable", False) and first.key not in ("segment", "restraints"):
                 if self.sender() is self.annotation_tree:
                     self._open_advanced_edit()
@@ -1859,9 +1864,6 @@ class WorkflowPanel(QtWidgets.QWidget):
                     raw_value=getattr(first, "raw_value", None),
                     chain=getattr(first, "chain", ""),
                 )
-        else:
-            self._focused_layer_id = None
-
         if not self.preview_button.isChecked() or not self.current or self.current not in self.sessions:
             return
         try:
@@ -1904,13 +1906,19 @@ class WorkflowPanel(QtWidgets.QWidget):
         area = self.tabs.widget(1)
         QtCore.QTimer.singleShot(0, lambda: area.ensureWidgetVisible(self.edit_mode))
 
+    def _should_hide_layers(self, layers):
+        return all(not self.preview.is_layer_hidden(layer.layer_id) for layer in layers)
+
     def _toggle_selected_layer_visibility(self):
         layers = self._selected_layers_from_tree()
-        if not layers or not self.current or self.current not in self.sessions:
+        if layers:
+            self._set_layers_hidden(layers, self._should_hide_layers(layers))
+
+    def _set_layers_hidden(self, layers, hidden):
+        if not self.current or self.current not in self.sessions:
             return
-        any_visible = any(not self.preview.is_layer_hidden(lyr.layer_id) for lyr in layers)
-        for lyr in layers:
-            self.preview.set_layer_hidden(lyr.layer_id, any_visible)
+        for layer in layers:
+            self.preview.set_layer_hidden(layer.layer_id, hidden)
         self._set_preview_view(self.sessions[self.current]["view"], preserve_focus=True)
 
     def _delete_selected_layer(self):
@@ -1948,8 +1956,8 @@ class WorkflowPanel(QtWidgets.QWidget):
         if any(getattr(lyr, "editable", False) for lyr in layers):
             menu.addAction("跳转到编辑表单", self._edit_selected_layer)
         menu.addAction("载入到 PyMOL 选择", lambda: self.select_annotation(item))
-        any_hidden = any(self.preview.is_layer_hidden(lyr.layer_id) for lyr in layers)
-        menu.addAction("显示此图层" if any_hidden else "隐藏此图层", self._toggle_selected_layer_visibility)
+        hidden = self._should_hide_layers(layers)
+        menu.addAction("隐藏此图层" if hidden else "显示此图层", lambda: self._set_layers_hidden(layers, hidden))
         if any(getattr(lyr, "editable", False) for lyr in layers):
             menu.addSeparator()
             menu.addAction("删除此条件", self._delete_selected_layer)
@@ -3784,22 +3792,7 @@ class WorkflowPanel(QtWidgets.QWidget):
         try:
             # Load and verify local candidate CIF BEFORE hiding/clearing input condition preview!
             self.bridge.load_local_cif(key, cif, label=short_name, group="rfd4_results")
-            if self.preview.enabled or self.preview_button.isChecked():
-                with QtCore.QSignalBlocker(self.preview_button):
-                    self.preview_button.setChecked(False)
-                self.preview_pane.hide()
-                self.preview_button.setText("条件图层")
-                self.preview.enabled = False
-                self.preview.clear(restore_default_style=True)
-            self.bridge.activate(key)
-            self._active_local_key = key
-            self.readonly_label.setText(f"只读候选预览：{record['label']}（编辑请返回输入）")
-            self._last_loaded_candidate_key = (
-                str(record.get("batch_id", "")),
-                str(record["job_id"]),
-                int(record["candidate_index"]),
-            )
-            self._set_ready()
+            self._show_candidates({key: record})
             self.feedback_bar.show_transient(f"本地预览：{record['label']}（{record['backend_id']} · seed={record['seed']}）")
             return True
         except Exception as error:
@@ -3886,8 +3879,33 @@ class WorkflowPanel(QtWidgets.QWidget):
         menu.addAction("导出所选批次 ZIP…", self.export_batch)
         menu.exec_(self.result_tree.viewport().mapToGlobal(pos))
 
+    def _show_candidates(self, records):
+        """Switch the scene and editing context together after loading the candidates."""
+        with QtCore.QSignalBlocker(self.preview_button):
+            self.preview_button.setChecked(False)
+        self._set_condition_preview(False)
+        self.bridge.activate_many(list(records))
+        current = self._selected_candidate_record()
+        key = next(iter(records))
+        if current:
+            selected = "cand:%s:%d" % (current["job_id"][:10], current["candidate_index"])
+            if selected in records:
+                key = selected
+        record = records[key]
+        self._active_local_key = key
+        self._last_loaded_candidate_key = (
+            str(record.get("batch_id", "")),
+            str(record["job_id"]),
+            int(record["candidate_index"]),
+        )
+        label = record["label"] if len(records) == 1 else f"{len(records)} 个设计"
+        self.readonly_label.setText(f"只读候选预览：{label}（编辑请返回输入）")
+        self._set_ready()
+
     def show_selected_multi(self):
-        keys = []
+        records = {}
+        enabled = set(cmd.get_names("objects", enabled_only=1))
+        previous = [key for key, obj in self.bridge.objects.items() if obj in enabled]
         for item in self.result_tree.selectedItems():
             rec = item.data(0, QtCore.Qt.UserRole)
             if not isinstance(rec, dict) or rec.get("kind") != "candidate":
@@ -3896,13 +3914,18 @@ class WorkflowPanel(QtWidgets.QWidget):
             if not cif:
                 continue
             key = "cand:%s:%d" % (rec["job_id"][:10], rec["candidate_index"])
-            self.bridge.load_local_cif(key, cif, label=f"d{rec.get('global_index', 1)}", group="rfd4_results")
-            keys.append(key)
-        if not keys:
+            try:
+                self.bridge.load_local_cif(key, cif, label=f"d{rec.get('global_index', 1)}", group="rfd4_results")
+            except Exception as error:
+                self.bridge.activate_many(previous)
+                self._error(error)
+                return
+            records[key] = rec
+        if not records:
             self._error(ValueError("请先按住 Ctrl/Shift 多选至少两个候选设计。"))
             return
-        self.bridge.activate_many(keys)
-        self.feedback_bar.show_transient(f"已同屏显示 {len(keys)} 个候选设计。")
+        self._show_candidates(records)
+        self.feedback_bar.show_transient(f"已同屏显示 {len(records)} 个候选设计。")
 
     def _resolve_exact_reference(self, batch: BatchRun) -> tuple[Optional[str], Optional[str]]:
         """Return ``(ref_cif_snapshot, exact_live_sid)`` for exact ``(endpoint, sid, revision)`` alignment."""

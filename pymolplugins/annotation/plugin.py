@@ -91,6 +91,7 @@ from pymolplugins.remote.ssh import (
 )
 from pymolplugins.core.key_bindings import KeyBindingLease
 from pymolplugins.core.parameters import extend_command
+from pymolplugins.core.ui_actions import register_ui_action
 from pymolplugins.core.windows_paths import windows_long_path
 from pymolplugins.annotation.history_store import (
     HISTORY_FIELDS,
@@ -110,6 +111,7 @@ from pymolplugins.dataset.state_store import (
 )
 from pymolplugins.annotation.annotation_store import (
     RowAnnotationStore,
+    UnverifiedAnnotations,
     annotation_sidecar_path,
     directory_annotation_sidecar_path,
 )
@@ -381,6 +383,13 @@ def _filter_annotations(query):
     return None
 
 
+def _annotations_changed():
+    """Invalidate annotation-dependent views even when the primary cell stayed the same."""
+    STATE.annotation_generation += 1
+    if _panel is not None and not _panel._closed:
+        _panel._queue_annotation_filter_refresh()
+
+
 def _view_entries(
     entries: Sequence[AnnotationEntry],
     *,
@@ -618,9 +627,9 @@ def _saved_alignment_chain(saved):
     return chain if isinstance(chain, str) else None
 
 
-def _begin_dataset_view(plan):
+def _begin_dataset_view(plan, *, restore_saved=True):
     # A same-source reload can precede the queued write of the latest selection.
-    if STATE.state_path != plan.state_path:
+    if not restore_saved or STATE.state_path != plan.state_path:
         STATE.alignment_chain = plan.alignment_chain
         STATE.dataset_camera = plan.dataset_camera
     STATE.camera_source = None
@@ -1243,7 +1252,7 @@ def _finish_annotation_version_check() -> None:
         return
     changed = _bind_unobserved_annotations(store, tokens)
     if changed:
-        STATE.annotation_generation = int(STATE.annotation_generation) + 1
+        _annotations_changed()
         _rescan_annotated_indices(refresh=False)
         if _panel is not None:
             _panel._refresh_status()
@@ -2522,11 +2531,18 @@ def _fixed_reference_step_name():
 
 
 def _load_current_structure(*, trust_materialized: bool = False) -> str:
-    restoring = STATE.camera_source is None and STATE.dataset_camera is not None
+    camera = STATE.dataset_camera if STATE.camera_source is None else None
+    if camera and (camera.entry_id != STATE.current_entry_id() or (
+        camera.alignment is not None and not (STATE.align_to_first and _first_alignment_available())
+    )):
+        STATE.dataset_camera = None
+        STATE.alignment_chain = None
+        camera = None
+    restoring = camera is not None
     previous = cmd.get_view() if restoring else None
     try:
         if restoring:
-            cmd.set_view(STATE.dataset_camera.view, animate=0)
+            cmd.set_view(camera.view, animate=0)
         with review_camera(cmd, _camera_locked()):
             loaded = _display_current_structure(trust_materialized=trust_materialized)
     except Exception:
@@ -4000,7 +4016,8 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
     entries = tuple(entry for entry in all_entries if selected_file or not config["skip_annotated"] or entry.id not in annotated)
     if not entries:
         raise ValueError("All matching structures are already annotated. Disable 'Skip annotated structures' to reopen them.")
-    position = (saved or {}).get("position") if restore_saved else None
+    restored = saved if restore_saved else None
+    position = (restored or {}).get("position")
     if not restore_saved and runtime.source_mode == "directory" and _path_identity(directory) == _path_identity(runtime.dataset_dir):
         position = {"index": runtime.index, "entry_id": runtime.entry_id}
     index = _resume_index(directory, [entry.source_path for entry in entries], position, entries)
@@ -4015,8 +4032,9 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
                                 entries=tuple(all_entries), columns=("structure_path", "name", "relative_path"), path_column="structure_path")
     return _PreparedDirectoryLoad(dataset, entries, config, index, materialized, store, annotated,
                                   _new_navigation_session(entries, index), dataset_state_path(directory),
-                                  alignment_chain=_saved_alignment_chain(saved),
-                                  dataset_camera=DatasetCamera.from_state(saved))
+                                  alignment_chain=_saved_alignment_chain(restored),
+                                  dataset_camera=DatasetCamera.from_state(restored),
+                                  restore_saved=restore_saved)
 
 
 def _commit_prepared_directory_load(plan):
@@ -4055,7 +4073,7 @@ def _commit_prepared_directory_load(plan):
         STATE.stage_root = ""
         STATE.stage_alias = ""
         STATE.dataset = plan.dataset
-        _begin_dataset_view(plan)
+        _begin_dataset_view(plan, restore_saved=plan.restore_saved)
         STATE.review_reference = {}
         STATE.bundle_view = None
         STATE.all_entries = list(plan.entries)
@@ -4251,7 +4269,7 @@ def sa_load_dir(path: str = ".", pattern: str = "", *, restore_saved: bool = Tru
                 raise_errors: bool = False) -> None:
     """Synchronously load a folder for console/script callers."""
     try:
-        plan = _prepare_directory_load(path, pattern, _capture_csv_runtime_context(), restore_saved=restore_saved)
+        plan = _prepare_directory_load(path, pattern, _capture_csv_runtime_context(), restore_saved=_flag(restore_saved))
         _commit_prepared_directory_load(plan)
     except Exception as exc:
         if raise_errors:
@@ -4315,7 +4333,7 @@ def sa_annotate(value: str) -> None:
         entry_id = entry.id if entry is not None else ""
         prev_value = _annotations_for_index(STATE.index).get(label_key)
         change = _set_entry_annotation(STATE.index, label_key, value)
-        STATE.annotation_generation = int(STATE.annotation_generation) + 1
+        _annotations_changed()
 
         # Record for undo (bounded stack).
         undo_record = {
@@ -4393,7 +4411,7 @@ def sa_undo() -> None:
         if entry.get("mode") == "batch":
             STATE.row_annotation_store.undo_batch(entry["batch_seq"])
             STATE.undo_history.pop()
-            STATE.annotation_generation += 1
+            _annotations_changed()
             _rescan_annotated_indices(refresh=False)
             if _panel is not None:
                 _panel._refresh_status()
@@ -4432,7 +4450,7 @@ def sa_undo() -> None:
         # retry if the store or source-file write above failed.
         STATE.undo_history.pop()
 
-        STATE.annotation_generation = int(STATE.annotation_generation) + 1
+        _annotations_changed()
         _rescan_annotated_indices()
 
         display = (
@@ -4526,6 +4544,22 @@ def _validate_export_destination(out_path: str) -> str:
     return destination
 
 
+def _export_annotations(entries):
+    # Console callers may export before the next Qt maintenance tick.
+    job = _annotation_version_job
+    if job is not None and job[2].done():
+        _finish_annotation_version_check()
+    store = STATE.row_annotation_store
+    try:
+        return store.export_mapping(entry.id for entry in entries)
+    except UnverifiedAnnotations:
+        # A source may have come back online. Only an explicit export requests a retry.
+        job = _annotation_version_job
+        if job is None or job[1] is not store:
+            _schedule_annotation_version_check(STATE.dataset, store)
+        raise
+
+
 def sa_export_labels(out_path: str = "") -> Optional[str]:
     """Export the full active CSV to labels.jsonl using the selected Row ID."""
     from .review_export import write_labels
@@ -4539,19 +4573,20 @@ def sa_export_labels(out_path: str = "") -> Optional[str]:
     if not str(out_path).lower().endswith(".jsonl") or "://" in str(out_path):
         raise ValueError("Choose a local .jsonl destination")
     destination = _validate_export_destination(out_path)
-    annotations = STATE.row_annotation_store.snapshot()
+    annotations = _export_annotations(STATE.dataset.entries)
     write_labels(destination, STATE.dataset, annotations, _review_status_ids(refresh=False),
                  REVIEW_STATUS_LABEL)
     print(f"Structure Annotator: exported {len(STATE.dataset.entries)} label rows to {destination}")
     return destination
 
 
-def sa_export_csv(out_path: str = "") -> Optional[str]:
+def sa_export_csv(out_path: str = "", *, raise_errors: bool = False) -> Optional[str]:
     """
     Export all annotations in the current dataset to a CSV file.
 
     Args:
         out_path: Destination CSV. Defaults to 'annotations_<label>.csv' in the dataset dir.
+        raise_errors: Propagate export failures to the calling UI.
 
     Returns the written path, or None on failure.
     """
@@ -4570,7 +4605,7 @@ def sa_export_csv(out_path: str = "") -> Optional[str]:
                     f"{stem}_annotated_{label_key}.csv",
                 )
             destination = _validate_export_destination(out_path)
-            annotations = STATE.row_annotation_store.export_mapping()
+            annotations = _export_annotations(STATE.dataset.entries)
             source_width = len(STATE.dataset.columns)
             extra_width = max(
                 [max(0, len(entry.raw_values) - source_width) for entry in STATE.dataset.entries]
@@ -4633,10 +4668,11 @@ def sa_export_csv(out_path: str = "") -> Optional[str]:
             and STATE.dataset.source_kind == "directory"
             else list(STATE.entries)
         )
+        snapshot = _export_annotations(complete_entries) if STATE.row_annotation_store is not None else None
         for index, entry in enumerate(complete_entries):
             path = _entry_source_path(entry)
-            if STATE.row_annotation_store is not None:
-                annotations = STATE.row_annotation_store.annotations_for(entry.id)
+            if snapshot is not None:
+                annotations = snapshot.get(entry.id, {})
             else:
                 annotations = (
                     _annotations_for_index(index)
@@ -4664,6 +4700,8 @@ def sa_export_csv(out_path: str = "") -> Optional[str]:
         )
         return destination
     except Exception as e:
+        if raise_errors:
+            raise
         print(f"Structure Annotator export error: {e}")
         traceback.print_exc()
         return None
@@ -5134,6 +5172,20 @@ def _sa_key_undo():
 
 _panel = globals().get("_panel", None)
 _key_lease = globals().get("_key_lease", None)
+
+
+def review_palette_action(name):
+    """Resolve a live Review action, or None while the workspace is closed."""
+    if _panel is None or _panel._closed:
+        return None
+    try:
+        visible = _panel.isVisible()
+    except RuntimeError:  # Qt may already have destroyed the workspace.
+        return None
+    return _panel.review.palette_action(name) if visible else None
+
+
+register_ui_action("review_palette_action", review_palette_action)
 
 
 def sa_bind_keys() -> Dict[str, object]:
@@ -6429,17 +6481,24 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             selection.updating = False
 
     def _queue_annotation_filter_refresh(self):
-        if self._table_mode != "active" or not uses_annotation(STATE.filter_text):
+        labeled = STATE.cluster_scope.get("kind") == "labeled"
+        if self._table_mode != "active" or not (labeled or uses_annotation(STATE.filter_text)):
             return
         store, query = STATE.row_annotation_store, STATE.filter_text
+        # The transaction and the Quality column can both signal the same edit.
+        context = (store, query, STATE.dataset_generation)
+        if getattr(self, "_queued_annotation_view", None) == context:
+            return
+        self._queued_annotation_view = context
 
         def refresh():
-            if self._closed or store is not STATE.row_annotation_store or query != STATE.filter_text:
+            if self._closed or self._queued_annotation_view != context:
                 return
             if self._pending_navigation is not None or self._csv_task_kind == "steps":
                 QtCore.QTimer.singleShot(50, refresh)
                 return
-            if self._csv_task_id:
+            self._queued_annotation_view = None
+            if self._csv_task_id or context != (STATE.row_annotation_store, STATE.filter_text, STATE.dataset_generation):
                 return
             # The view transaction changes dataset_generation and clears transient actions.
             undo = STATE.undo_history[-1] if STATE.undo_history else None
@@ -7103,7 +7162,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             }
             STATE.undo_history.append(undo_record)
             STATE.undo_history[:] = STATE.undo_history[-100:]
-        STATE.annotation_generation += 1
+        _annotations_changed()
         displayed = {}
         for eid in targets:
             displayed[eid] = ""
@@ -9007,7 +9066,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         fixed_overrides = STATE.view_colors.get("fixed", {}) if STATE.source_mode == "csv" else {}
         _, reconciler = _panel_presentation_engine(self)
         for name, label, auto_color in self._fixed_reference_objects():
-            if name not in self._fixed_reference_appearances:
+            if self._fixed_reference_appearances.get(name) is None:
                 continue
             if fixed_overrides.get(label):
                 continue
@@ -10108,7 +10167,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         )
         if not out_path:
             return
-        written = sa_export_csv(out_path)
+        try:
+            written = sa_export_csv(out_path, raise_errors=True)
+        except Exception as exc:
+            traceback.print_exc()
+            self._show_error(str(exc))
+            return
         if written:
             self.status_label.set_transient(f"Exported annotations to {written}")
         else:
@@ -10128,8 +10192,13 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         )
         if not out_path:
             return
-        later = _review_status_ids()
-        values = STATE.row_annotation_store.snapshot() if STATE.row_annotation_store is not None else {}
+        try:
+            values = _export_annotations(STATE.all_entries) if STATE.row_annotation_store is not None else {}
+        except Exception as exc:
+            traceback.print_exc()
+            self._show_error(str(exc))
+            return
+        later = _review_status_ids(refresh=False)
         entries = []
         for entry in STATE.all_entries:
             annotations = {key: value for key, value in values.get(entry.id, {}).items()

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from copy import copy
 from typing import Callable, Iterable, Optional, Union
+from weakref import WeakKeyDictionary
 
 from pymolplugins.scene import ViewSpec, molecule_identity
 
@@ -11,6 +13,9 @@ from . import registry as _registry_mod
 
 
 REFERENCE_OVERLAY_TRANSPARENCY = 0.65
+# View owners hold their baselines strongly. The index only tracks their order
+# within one PyMOL instance. Temporary rollback checkpoints never join it.
+_VIEW_BASELINES = WeakKeyDictionary()
 REFERENCE_COLORS = ("yelloworange", "skyblue", "violet", "teal", "salmon", "slate")
 REFERENCE_VIEW_SETTINGS = (
     *REP_COLOR_SETTINGS,
@@ -114,6 +119,54 @@ class AppearanceSnapshot:
                 continue
             self.settings[key] = observed.get(idx)
 
+    def original_view(self, api):
+        """Return the appearance preceding all active views on this molecule."""
+        for baseline in _VIEW_BASELINES.get(api, ()):
+            if (self.name, self.identity) == (baseline.name, baseline.identity):
+                return baseline
+        return self
+
+    def track_view(self, api, *, independent=False):
+        """Register a committed view's baseline in draw order."""
+        if self.identity is not None:
+            self.independent = independent
+            _VIEW_BASELINES.setdefault(api, WeakKeyDictionary())[self] = None
+        return self
+
+    def restore_view(self, api) -> bool:
+        """Withdraw this view while retaining changes made by later views."""
+        removal = ViewRemoval(api, self)
+        if not removal.remaining.restore(api):
+            return False
+        removal.commit()
+        return True
+
+    def rebased(self, before, replacement):
+        """Replay the differences from before to self on a replacement baseline."""
+        result = copy(self)
+        result.atoms = {}
+        for index, (color, reps) in self.atoms.items():
+            old_color, old_reps = before.atoms.get(index, (color, reps))
+            base_color, base_reps = replacement.atoms.get(index, (color, reps))
+            # PyMOL stores visibility of independent representations as bits.
+            changed = reps ^ old_reps
+            result.atoms[index] = (
+                color if color != old_color else base_color,
+                (reps & changed) | (base_reps & ~changed),
+            )
+
+        def rebase_values(current, old, base):
+            return {
+                key: base.get(key, value) if value == old.get(key) else value
+                for key, value in current.items()
+            }
+
+        result.settings = rebase_values(self.settings, before.settings, replacement.settings)
+        result.atom_cartoon_colors = rebase_values(
+            self.atom_cartoon_colors, before.atom_cartoon_colors, replacement.atom_cartoon_colors
+        )
+        return result
+
     def restore(
         self,
         api,
@@ -165,3 +218,43 @@ class AppearanceSnapshot:
                         api.set("cartoon_color", color_val, atom_sel)
         api.rebuild(f"%{target}")
         return True
+
+
+class ViewRemoval:
+    """Stage a view withdrawal until the enclosing redraw succeeds."""
+
+    def __init__(self, api, baseline, live=None):
+        self._index = _VIEW_BASELINES.get(api, {})
+        self._baseline = baseline
+        self._updates = []
+        self.remaining = baseline
+        if baseline not in self._index:
+            return
+        ordered = list(self._index)
+        later = [
+            snap for snap in ordered[ordered.index(baseline) + 1:]
+            if (snap.name, snap.identity) == (baseline.name, baseline.identity)
+        ]
+        if not later:
+            return
+        if live is None:
+            live = AppearanceSnapshot(api, baseline.name)
+        if live.identity != baseline.identity:
+            return
+        for before, after in zip(later, [*later[1:], live]):
+            # The next owner's baseline is the outgoing view's rendered result.
+            # Update that undo point too, so later Undo cannot resurrect this view.
+            self._updates.append((before, self.remaining))
+            if before.independent:
+                # A complete base view owns even repeated writes of the same
+                # color/representation. Only its undo point needs to change.
+                self.remaining = live
+                break
+            self.remaining = after.rebased(before, self.remaining)
+
+    def commit(self):
+        self._index.pop(self._baseline, None)
+        for snapshot, replacement in self._updates:
+            snapshot.atoms = replacement.atoms
+            snapshot.settings = replacement.settings
+            snapshot.atom_cartoon_colors = replacement.atom_cartoon_colors

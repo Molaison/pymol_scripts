@@ -24,7 +24,7 @@ from pymolplugins.scene import (
 
 from . import registry as _registry_mod
 from .colors import StructureColorLayer, _tracked_settings
-from .reference_style import AppearanceSnapshot, apply_reference_finish
+from .reference_style import AppearanceSnapshot, ViewRemoval, apply_reference_finish
 from .registry import OverlayRegistry, ViewRegistry
 
 
@@ -341,9 +341,10 @@ class SceneReconciler:
     ) -> Tuple[str, ...]:
         """Synchronize workspace-level color overrides through this reconciler's color layer."""
         self._color_targets = {
-            name: color for name, color in targets.items() if color
+            name: color for name, color in targets.items()
+            if color and name not in self._hidden_states
         }
-        self._element_sticks = set(element_sticks)
+        self._element_sticks = set(element_sticks).difference(self._hidden_states)
         return self._sync_color_layer(api)
 
     def restore_color_overrides(
@@ -411,7 +412,7 @@ class SceneReconciler:
         restored = False
         snapshot = self._snapshots.pop(name, None)
         if snapshot is not None:
-            restored = snapshot.restore(api, name)
+            restored = snapshot.restore_view(api)
         self._restore_hidden_state(api, name)
         return restored
 
@@ -484,7 +485,7 @@ class SceneReconciler:
                 self.color_layer.restore(api, {name})
                 snapshot = self._snapshots.pop(name, None)
                 if snapshot is not None:
-                    snapshot.restore(api, name)
+                    snapshot.restore_view(api)
                 self.scene.set_enabled(api, name, False, cascade=True)
                 self._hidden_states[name] = captured_vis
                 return ReconcileOutcome(
@@ -514,6 +515,7 @@ class SceneReconciler:
         view_specs = self.views.as_mapping()
         resolved_view_id = effective_base_view(obj, obj_state, primary_state, view_specs)
         view_spec = self.views.get(resolved_view_id) if resolved_view_id else None
+        independent = bool(view_spec and view_spec.independent_representation)
 
         # Pre-call checkpoint for atomic rollback across 1st and 2nd+ reconciles.
         baseline = self._refresh_baseline_snapshot(api, name)
@@ -533,14 +535,12 @@ class SceneReconciler:
             else raw_color_record
         )
 
-        captured_fresh_snapshot = False
         wants_mutation = bool(
             view_spec is not None or obj_state.overlays or obj_state.color_override
         )
+        removal = ViewRemoval(api, baseline, pre_call_checkpoint) if baseline is not None else None
         if baseline is None and wants_mutation:
             baseline = self._capture_clean_baseline(api, name)
-            self._snapshots[name] = baseline
-            captured_fresh_snapshot = True
 
         created_names: List[str] = []
         applied_overlays: List[str] = []
@@ -554,9 +554,14 @@ class SceneReconciler:
                 if prior_hidden_state is not None:
                     self._restore_hidden_state(api, name)
 
-                # Reset to clean baseline before rendering a new view or clearing view.
-                if not captured_fresh_snapshot and baseline is not None:
-                    baseline.restore(api, name)
+                # A complete base draws from the original, while overlays build
+                # on the remaining owners. Both undo to the previous appearance.
+                if removal is not None:
+                    baseline = removal.remaining
+                if baseline is not None:
+                    start = baseline.original_view(api) if independent else baseline
+                    if removal is not None or start is not baseline:
+                        start.restore(api, name)
 
                 # Stage 1: BASE_VIEW (mutually exclusive)
                 if view_spec is not None:
@@ -636,7 +641,11 @@ class SceneReconciler:
                 ]
                 self._delete_derived_names(api, obsolete, meta_map=prior_meta)
 
-                if not wants_mutation:
+                if removal is not None:
+                    removal.commit()
+                if wants_mutation:
+                    self._snapshots[name] = baseline.track_view(api, independent=independent)
+                else:
                     self._snapshots.pop(name, None)
             except Exception:
                 # Rollback: remove ONLY objects actually created during this call.
@@ -671,8 +680,6 @@ class SceneReconciler:
                 if prior_hidden_state is not None:
                     self.scene.set_enabled(api, name, False, cascade=True)
                     self._hidden_states[name] = prior_hidden_state
-                if captured_fresh_snapshot:
-                    self._snapshots.pop(name, None)
                 raise
 
         return ReconcileOutcome(
@@ -718,11 +725,8 @@ class SceneReconciler:
         derived_tuple: Tuple[str, ...] = ()
         baseline = self._refresh_baseline_snapshot(api, name)
         pre_call_checkpoint = AppearanceSnapshot(api, name)
-        captured_fresh_snapshot = False
         if baseline is None:
             baseline = self._capture_clean_baseline(api, name)
-            self._snapshots[name] = baseline
-            captured_fresh_snapshot = True
 
         with display_updates(api), CameraGuard(api, obj.camera_policy):
             before_objects = _existing_objects(api)
@@ -754,9 +758,9 @@ class SceneReconciler:
                     api, newly_created, allow_newly_created=True
                 )
                 pre_call_checkpoint.restore(api, name)
-                if captured_fresh_snapshot:
-                    self._snapshots.pop(name, None)
                 raise
+        if name not in self._snapshots:
+            self._snapshots[name] = baseline.track_view(api)
         return ReconcileOutcome(
             name=name,
             role=obj.role,

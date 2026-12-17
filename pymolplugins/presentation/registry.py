@@ -94,6 +94,7 @@ BUILTIN_VIEW_SPECS = (
     ViewSpec(
         id="overview",
         title="Structure overview",
+        independent_representation=True,
         supports_reference=True,
         preserve_heteroatom_colors=False,
         tint_reference_context=True,
@@ -112,6 +113,7 @@ BUILTIN_VIEW_SPECS = (
     ViewSpec(
         id="interface",
         title="Interface & pocket",
+        independent_representation=True,
         supports_reference=True,
         preserve_heteroatom_colors=True,
         tint_reference_context=True,

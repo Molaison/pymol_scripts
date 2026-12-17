@@ -6,6 +6,9 @@ from pathlib import Path
 import sys
 from types import FunctionType
 
+# Pin the startup protocol: refresh deliberately skips this module.
+from . import RELOAD_PROTOCOL
+
 PACKAGE = "pymolplugins"
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,7 +68,8 @@ _KEEP = {
         "DEFAULT_VIEW_REGISTRY",
         "DEFAULT_OVERLAY_REGISTRY",
     ),
-    "presentation.reconciler": ("_ACTIVE_DERIVED_BY_API",),
+    "presentation.reconciler": ("_ACTIVE_DERIVED_BY_API", "SceneReconciler"),
+    "presentation.reference_style": ("_VIEW_BASELINES", "AppearanceSnapshot"),
     "presentation.presets": ("_OVERLAYS", "_BASE_STATE", "_CAVITY_RENDERER"),
     "presentation.bundle_view": (
         "_BUNDLE_LEGENDS",
