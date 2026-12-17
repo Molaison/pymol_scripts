@@ -9,6 +9,7 @@
 | 分组、接触、样式 | `pp_group`、`pp_contacts`、`pp_style_list` | 查看 [0.17.0 候选使用指南](01_group_interaction_styles.md)；局部接触不是能量结论 |
 | 查看残基暴露度、疏水性和接触数 | View → Color；`pp_residues`、`pp_core_surface` | 在现有 Palette 中选择 CoreToSurf、RSA、疏水性或 Cα 接触，共用对象选择、应用和撤销；见 [用法与计算定义](validation/05_residue_analysis_2026-11-26.md) |
 | 导入并标注结构 | Structure Annotator 菜单 | 查看 [审阅指南](structure_annotator_csv_walkthrough.md)，源表与标注分开保存 |
+| 对已加载对象按口袋序列聚类 | 运行 `run analysis/interactions/pocket_seq_cluster.py`，再执行 `pocket_seq_cluster enabled, organic, 5` | 默认按各对象自身配体 5 Å 内的位置并集比较序列，要求对应残基编号一致。已对齐的对象可用 `ligand_scope=scene` 共享配体选择 |
 | 配对并处理结构 | `pp_batch` | 先预览输入对，再运行并生成独立输出；见 [批处理](batch_processing_specification.md#usage) |
 | 请求 PLIP / PyRosetta | `pp_worker_health`、`pp_jobs` | 后端需单独安装，见 [worker](wsl_worker.md)；取消不保证终止后端计算 |
 
