@@ -150,7 +150,11 @@ sa_export_labels "D:/handoff/labels.jsonl"
 
 ## 用 Step commands 预设调整显示
 
-在 **Review** 顶部直接点 **Cartoon、Interface、Membrane** 或 **MASS**。选中的视图会跟随本次会话的候选切换。Interface 默认使用 4 Å，箭头菜单可选 6 Å。MASS 默认给所有蛋白链分别渐变，箭头菜单可选一条链。再次点当前视图后，后续候选使用保存的命令。
+在 **Review → View** 中可同时选中 **Overview、Interface、Membrane** 和 **MASS**。例如先开 Interface 再开 Membrane，可同时查看界面接触和膜平面。再次点击任意一项可单独关闭它。切换候选时会保留本次会话的组合。全部关闭后，后续候选使用保存的命令。
+
+Interface 默认使用 4 Å，箭头菜单可选 6 Å。MASS 默认给所有蛋白链分别渐变，箭头菜单可选一条链。组合时先应用 Overview 和 Interface，再应用 MASS 配色，最后绘制膜层。
+
+**Show references** 同时控制固定参考和通过 **References** 添加的参考。隐藏参考时保留对齐，切换候选后仍保持隐藏。**Apply View style to references** 单独控制参考结构是否跟随所选视图。
 
 候选结构先加载，界面几何和膜定位在后台计算。预设不适用时，Review 工具栏会显示原因，可以继续切换候选。
 

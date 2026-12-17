@@ -2,19 +2,64 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Mapping, Optional
 
-from pymolplugins.scene import SceneObject, ViewSpec
+from pymolplugins.scene import ObjectPresentationState, SceneObject, ViewSpec
 
 from .presets import (
     VIEW_DEFAULT_OPTIONS,
     prepare_review_command,
+    quick_view_command,
     show_preset_command,
 )
 from .reconciler import SceneReconciler
 
 
 BUILTIN_HANDLER_VIEWS = ("overview", "interface", "membrane", "mass", "chain_surface")
+
+
+def quick_view_commands(name, views, radius, mass_chain):
+    """Build the ordered commands for a candidate or its references."""
+    return {view: quick_view_command(view, name, radius, mass_chain) for view in views}
+
+
+def prepare_quick_views(api, commands, warnings):
+    """Capture each selected view once and commit the base and overlays together."""
+    jobs = {}
+    for view, command in commands.items():
+        try:
+            source, _, compute, draw = prepare_review_command(command, api)
+        except ValueError as exc:
+            if len(commands) == 1:
+                raise
+            warnings.append(f"{view} skipped · {exc}")
+            continue
+        jobs[view] = compute, draw
+    if not jobs:
+        raise ValueError("No selected view applies to this structure")
+    base, *overlays = jobs
+
+    def compute_layers():
+        return {key: compute() if compute else None for key, (compute, _) in jobs.items()}
+
+    def render(data, reconciler, *, reference_color="", color_override=None):
+        results = []
+
+        def draw_layer(key):
+            results.append(jobs[key][1](data[key]))
+
+        state = ObjectPresentationState(
+            base_view_id=base, overlays=tuple(overlays), color_override=color_override
+        )
+        reconciler.reconcile_object(
+            api, source, state, primary_state=state, reference_color=reference_color,
+            precomputed_view_draw=lambda: draw_layer(base),
+            precomputed_overlay_draws={key: partial(draw_layer, key) for key in overlays},
+        )
+        return results
+
+    return source, compute_layers, render
 
 
 def _build_command(

@@ -441,6 +441,7 @@ class SceneReconciler:
         primary_state: Optional[ObjectPresentationState] = None,
         reference_color: str = "",
         precomputed_view_draw: Optional[Callable[[], Optional[Iterable[str]]]] = None,
+        precomputed_overlay_draws: Optional[Mapping[str, Callable[[], None]]] = None,
     ) -> ReconcileOutcome:
         """Deterministically reconcile Stage 1 -> Stage 2 -> Stage 3 for one object."""
         obj = self.scene.verify_mutable(api, name, "reconcile")
@@ -573,6 +574,10 @@ class SceneReconciler:
                 # Stage 2: OVERLAYS (composable, priority-ordered, role-filtered)
                 for overlay_spec in self.overlays.ordered(obj_state.overlays):
                     if obj.role not in overlay_spec.applies_to_roles:
+                        continue
+                    if precomputed_overlay_draws and overlay_spec.id in precomputed_overlay_draws:
+                        precomputed_overlay_draws[overlay_spec.id]()
+                        applied_overlays.append(overlay_spec.id)
                         continue
                     overlay_handler = self._overlay_handlers.get(overlay_spec.id)
                     if overlay_handler is not None:

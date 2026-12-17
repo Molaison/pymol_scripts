@@ -156,7 +156,14 @@ BUILTIN_VIEW_SPECS = (
     ),
 )
 
+# Overview resets representations, Interface sets chain colors, then MASS
+# colors residues. Membrane draws its own copies after the molecule is styled.
+QUICK_VIEW_ORDER = ("overview", "interface", "mass", "membrane")
+DEFAULT_VIEW_REGISTRY = ViewRegistry(BUILTIN_VIEW_SPECS)
 BUILTIN_OVERLAY_SPECS = (
+    *(OverlaySpec(id=view, title=DEFAULT_VIEW_REGISTRY.require(view).title,
+                  priority=priority, applies_to_roles=frozenset({SceneRole.PRIMARY, SceneRole.REFERENCE}))
+      for priority, view in enumerate(QUICK_VIEW_ORDER[1:], start=10)),
     OverlaySpec(
         id="antibody_cdrs",
         title="Antibody CDRs (IMGT)",
@@ -177,7 +184,6 @@ BUILTIN_OVERLAY_SPECS = (
     ),
 )
 
-DEFAULT_VIEW_REGISTRY = ViewRegistry(BUILTIN_VIEW_SPECS)
 DEFAULT_OVERLAY_REGISTRY = OverlayRegistry(BUILTIN_OVERLAY_SPECS)
 
 

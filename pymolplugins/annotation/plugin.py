@@ -76,6 +76,7 @@ from pymolplugins.annotation.provenance import (
 from pymolplugins.annotation.score_summary import prepare_score_summary
 from pymolplugins.dataset.model import format_numeric_cell
 from pymolplugins.presentation.command_templates import format_commands
+from pymolplugins.scene import ObjectPresentationState
 from pymolplugins.annotation.review_file import (
     REVIEW_KEYS, bundle_table_name, bundle_view_config, check_review_unchanged, read_review_file, review_paths,
     is_legacy_bundle_step, recover_review_view, validate_review_columns, write_review_override,
@@ -5919,7 +5920,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._shortcut_dialog = None
         self._history_restore = None
         self._syncing_widgets = True
-        self._quick_view = ""
         self._last_bundle_view = None
         self._interface_radius = "4"
         self._mass_chain = None
@@ -6034,6 +6034,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             track.clear(cmd)
         self._restore_fixed_reference_views()
         self._clear_antibody_view()
+        self._restore_quick_view()
         self.comparison.clear()
         _review_objects.clear(cmd)
         _delete_managed_objects(False)
@@ -6710,13 +6711,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             specs.append(("interactions", "Interaction matches", "info", self._clear_interaction_matches))
         if STATE.cluster_scope.get("kind") == "labeled":
             specs.append(("labeled", "Labeled rows", "info", lambda: self._review_labeled_rows(False)))
-        quick_view = getattr(self, "_quick_view", "")
-        if quick_view:
+        for view in self._selected_views():
             specs.append((
-                "quick_view",
-                f"View: {quick_view.capitalize()}",
+                f"quick_view_{view}",
+                f"View: {self.quick_view_buttons[view].text()}",
                 "info",
-                lambda: self._choose_quick_view(""),
+                lambda key=view: self._choose_quick_view(key, enabled=False),
             ))
         compare_toggle = getattr(self, "compare_toggle", None)
         if compare_toggle is not None and compare_toggle.isChecked():
@@ -9158,7 +9158,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     _references_visible = True
 
     def _hide_reference(self, name):
-        from pymolplugins.scene import ObjectPresentationState, ReferenceViewPolicy, SceneObject, SceneRole
+        from pymolplugins.scene import ReferenceViewPolicy, SceneObject, SceneRole
 
         scene, reconciler = _panel_presentation_engine(self)
         scene.register(SceneObject(name, SceneRole.REFERENCE, owner="annotation",
@@ -9268,12 +9268,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _prepare_reference_view(self, owner, request):
         from pymolplugins.presentation import (
             DEFAULT_VIEW_REGISTRY,
-            prepare_review_command,
-            quick_view_command,
             view_preserves_heteroatom_colors,
         )
+        from pymolplugins.presentation.handlers import prepare_quick_views, quick_view_commands
         from pymolplugins.scene import (
-            ObjectPresentationState,
             ReferenceViewPolicy,
             SceneObject,
             SceneRole,
@@ -9300,8 +9298,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             DEFAULT_VIEW_REGISTRY.as_mapping(),
         )
 
+        views = self._selected_views()
+
         def is_current():
-            return (self._references_visible and view and view == self._quick_view
+            return (self._references_visible and view and views == self._selected_views()
                     and self._review_preferences["reference_follows_view"]
                     and owner == STATE.current_object and name in cmd.get_names("objects", enabled_only=1)
                     and (track is None or (track.owner == owner and track.loaded(cmd, track.key))))
@@ -9310,12 +9310,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return owner, request, None, lambda _: None
         identity = molecule_identity(cmd, name)
         chain = self._mass_chain
-        if chain is not None and view == "mass" and chain not in cmd.get_chains(f"%{name} and polymer.protein"):
+        if chain is not None and "mass" in views and chain not in cmd.get_chains(f"%{name} and polymer.protein"):
             chain = None
         try:
-            source, _, compute, draw = prepare_review_command(
-                quick_view_command(view, name, self._interface_radius, chain), cmd
-            )
+            commands = quick_view_commands(name, views, self._interface_radius, chain)
+            source, compute, draw = prepare_quick_views(cmd, commands, self._view_jobs.warnings)
         except ValueError as exc:
             raise ValueError(f"Reference {request.label} · {exc}") from exc
 
@@ -9339,28 +9338,27 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 api=cmd,
             )
             try:
-                reconciler.reconcile_object(
-                    cmd,
-                    name,
-                    ObjectPresentationState(
-                        base_view_id=None,
-                        color_override=fixed_color or None,
-                    ),
-                    primary_state=ObjectPresentationState(base_view_id=view),
-                    reference_color=request.color,
-                    precomputed_view_draw=lambda: (draw(data), None)[1],
-                )
+                draw(data, reconciler, reference_color=request.color, color_override=fixed_color or None)
             except Exception:
                 if track is not None:
                     track.restore_view(cmd)
                 raise
             if track is None:
                 self._fixed_reference_appearances[name] = reconciler.snapshot_for(name)
-            self._mark_element_sticks(name, view_preserves_heteroatom_colors(view))
+            self._mark_element_sticks(name, any(map(view_preserves_heteroatom_colors, views)))
 
         return source, request, compute, show
 
     def _prepare_candidate_view(self, owner, line):
+        if isinstance(line, ObjectPresentationState):
+            from pymolplugins.presentation.handlers import prepare_quick_views, quick_view_commands
+
+            views = (line.base_view_id, *line.overlays)
+            commands = quick_view_commands(owner, views, self._interface_radius, self._mass_chain)
+            if owner in STATE.managed_objects:
+                _candidate_bundles.check_command_references(owner, enumerate(commands.values(), 1))
+            source, compute, draw = prepare_quick_views(cmd, commands, self._view_jobs.warnings)
+            return source, line, compute, draw
         if isinstance(line, ReferenceTrack):
             return self._prepare_reference_track(owner, line)
         if isinstance(line, ReferenceView):
@@ -9443,33 +9441,38 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         elif action is draw_membrane:
             action_view_id = "membrane"
 
+        composed = isinstance(action, ObjectPresentationState)
+
         def _render_and_track():
-            before = set(cmd.get_names("objects")) if is_primary_draw else None
+            before = set(cmd.get_names("objects")) if is_primary_draw and not composed else None
             # A delayed first frame may still fit the new dataset until the user moves.
             initial = self._initial_camera
             framing = initial is not None and initial == tuple(cmd.get_view())
             with review_camera(cmd, self._protect_restored_view or (_camera_locked() and not framing)):
                 result = self._render_candidate_view(owner, source, action, draw, data, exclusive)
             self._initial_camera = tuple(cmd.get_view()) if framing and self._view_jobs.queue else None
-            if is_primary_draw and source in scene:
+            if before is not None and source in scene:
                 created = sorted(set(cmd.get_names("objects")) - before)
                 if created:
                     reconciler.track_derived(cmd, source, created, tags=("candidate_view",))
             return result
 
         elements = getattr(self, "_element_stick_sources", ())
+        preserve_elements = any(map(view_preserves_heteroatom_colors, self._selected_views()))
         uses_colors = (
             self._has_fixed_view_colors()
             or elements
             or (action_view_id is not None and view_preserves_heteroatom_colors(action_view_id))
-            or view_preserves_heteroatom_colors(self._quick_view)
+            or preserve_elements
         )
         if not uses_colors:
             return _render_and_track()
         with display_updates(cmd):
             try:
                 result = _render_and_track()
-                if action_view_id is not None:
+                if composed:
+                    self._mark_element_sticks(source, preserve_elements)
+                elif action_view_id is not None:
                     self._mark_element_sticks(
                         source, view_preserves_heteroatom_colors(action_view_id)
                     )
@@ -9498,7 +9501,18 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             with _capture_command_products(owner):
                 draw(data)
             return
-        if action in (_draw_bundle, _draw_bundle_membrane):
+        if isinstance(action, ObjectPresentationState):
+            _, reconciler = _panel_presentation_engine(self)
+            with _capture_command_products(owner):
+                results = draw(data, reconciler)
+            self._quick_view_source = (owner, source)
+            followup = None
+            for result in results:
+                if isinstance(result, MembraneNotice):
+                    self._view_jobs.notice = result
+                elif isinstance(result, CandidateCavity):
+                    followup = result
+        elif action in (_draw_bundle, _draw_bundle_membrane):
             with display_updates(cmd), _capture_command_products(owner):
                 followup = draw_review_view(cmd, source, action, draw, data, exclusive=action is _draw_bundle)
         else:
@@ -9535,9 +9549,18 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
         self._view_jobs.start_cavity(followup.title, compute, show_cavity)
 
+    def _restore_quick_view(self):
+        previous = getattr(self, "_quick_view_source", None)
+        if previous:
+            owner, source = previous
+            _, reconciler = _panel_presentation_engine(self)
+            with _capture_command_products(owner):
+                reconciler.restore_object(cmd, source)
+            self._quick_view_source = None
+
     def _start_candidate_views(self, recipes=(), warnings=()):
         from .bundle_view import BundleViewRequest, clear_bundle_legend
-        from .review_view_presets import QUICK_VIEWS, quick_view_command
+        from .review_view_presets import QUICK_VIEWS
 
         if not hasattr(self, "_view_jobs"):
             return
@@ -9546,6 +9569,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._element_stick_sources = set()
         self._suspend_reference_tracks()
         self._restore_fixed_reference_views()
+        self._restore_quick_view()
         warning = _sync_row_reference_alignment()
         alignment_available = _first_alignment_available()
         self.align_to_first_cb.setEnabled(alignment_available)
@@ -9570,13 +9594,14 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if bundle is not self._last_bundle_view:
             self._last_bundle_view = bundle
             if bundle is not None and self._quick_view:
-                self._quick_view = ""
                 for button in self.quick_view_buttons.values():
                     button.setChecked(False)
-        self.interface_cavity_controls.reset(self._quick_view == "interface")
-        title = QUICK_VIEWS.get(self._quick_view, "")
-        if self._quick_view:
-            recipes = [(owner, quick_view_command(self._quick_view, owner, self._interface_radius, self._mass_chain))]
+                self._sync_active_mode_chips()
+        views = self._selected_views()
+        self.interface_cavity_controls.reset("interface" in views)
+        title = " + ".join(QUICK_VIEWS[key] for key in views)
+        if views and owner:
+            recipes = [(owner, ObjectPresentationState(base_view_id=views[0], overlays=views[1:]))]
         elif STATE.source_mode == "csv" and bundle is not None and owner:
             entry = STATE.current_entry()
             if entry is not None:
@@ -9597,8 +9622,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._protect_restored_view = STATE.camera_source is None and STATE.dataset_camera is not None
         first_frame = STATE.fixed_camera and not _camera_locked()
         self._initial_camera = tuple(cmd.get_view()) if first_frame and recipes else None
-        self._view_jobs.start(self._view_identity(), recipes, title=title,
-                              warnings=warnings, exclusive=bool(self._quick_view))
+        self._view_jobs.start(self._view_identity(), recipes, title=title, warnings=warnings)
 
     def _antibody_recipe(self, owner):
         from .antibody_cdrs import AntibodyRequest
@@ -9638,15 +9662,28 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         layout.addWidget(buttons)
         dialog.exec_()
 
-    def _choose_quick_view(self, name, radius=None):
+    def _selected_views(self):
+        from pymolplugins.presentation.registry import QUICK_VIEW_ORDER
+
+        buttons = getattr(self, "quick_view_buttons", {})
+        return tuple(key for key in QUICK_VIEW_ORDER if key in buttons and buttons[key].isChecked())
+
+    @property
+    def _quick_view(self):
+        views = self._selected_views()
+        return views[0] if views else ""
+
+    def _choose_quick_view(self, name, radius=None, *, enabled=True):
         self.comparison.close_pocket()
-        self._quick_view = name
         if radius is not None:
             self._interface_radius = radius
             for value, action in self.interface_radius_actions.items():
                 action.setChecked(value == radius)
-        for value, button in self.quick_view_buttons.items():
-            button.setChecked(value == name)
+        if name:
+            self.quick_view_buttons[name].setChecked(enabled)
+        else:
+            for button in self.quick_view_buttons.values():
+                button.setChecked(False)
         self._sync_active_mode_chips()
         if STATE.current_object:
             self._start_candidate_views()

@@ -357,8 +357,8 @@ def _quick_views(panel):
         button.setProperty("role", "view")
         button.setAccessibleName(title)
         button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-        button.clicked.connect(lambda checked, key=name: panel._choose_quick_view(key if checked else ""))
-        button.setToolTip(f"{title} for this review session. Click again to follow saved commands on the next candidate.")
+        button.clicked.connect(lambda checked, key=name: panel._choose_quick_view(key, enabled=checked))
+        button.setToolTip(f"{title} · Combine with other views. Click again to remove this layer.")
         layout.addWidget(button, index // 2, index % 2)
         panel.quick_view_buttons[name] = button
         if name == "interface":
