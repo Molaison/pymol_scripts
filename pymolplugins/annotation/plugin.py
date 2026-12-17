@@ -5200,7 +5200,9 @@ def sa_bind_keys() -> Dict[str, object]:
             if _key_lease is not None and _key_lease.active:
                 _key_lease.release()
             _panel._enable_qt_shortcuts()
-            return {"status": "bound", "mode": "qt", "keys": ["Left", "Right", "Alt+1..9", "Alt+Left", "Alt+Right", "Alt+Z"]}
+            return {"status": "bound", "mode": "qt",
+                    "keys": ["Left", "Right", "Alt+1..9", "Alt+Left", "Alt+Right", "Alt+Z",
+                             *_panel.review.form.choice_keys]}
         if _key_lease is not None and _key_lease.active:
             return {"status": "already_bound", "keys": list(_key_lease.callbacks)}
         callbacks = {
@@ -5932,7 +5934,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         super().__init__(parent)
         self.setWindowTitle("Structure Annotator")
         self.setMinimumSize(575, 420)
-        self.resize(660, 475)
+        self.resize(760, 780)
         self._bucket_inputs: Dict[str, QtWidgets.QPlainTextEdit] = {}
         self._value_buttons: List[QtWidgets.QPushButton] = []
         self._history_bindings: List[_HistoryCompletionBinding] = []
@@ -6923,6 +6925,20 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.dataset_table.clearSelection()
         self._sync_batch_selection_bar()
 
+    def _copy_candidate_id(self):
+        entry = STATE.current_entry()
+        if entry and self._pending_navigation is None and self._table_mode != "preview":
+            self._copy_to_clipboard(self._candidate_id(entry), "candidate ID")
+
+    @staticmethod
+    def _candidate_id(entry):
+        id_column = STATE.dataset.id_column if STATE.dataset is not None else STATE.id_column
+        for key in (id_column, "id", "ID"):
+            value = entry.metadata.get(key) if key else None
+            if value is not None and str(value).strip():
+                return str(value)
+        return entry.display_name
+
     def _copy_to_clipboard(self, text: str, label: str) -> None:
         clipboard = QtWidgets.QApplication.clipboard()
         if clipboard is not None:
@@ -7339,7 +7355,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             (
                 "Rapid Labeling",
                 (
-                    (f"{alt_key}+1 … {alt_key}+9", "Apply primary label choice 1–9"),
+                    (f"1 … 9 or {alt_key}+1 … 9", "Toggle the primary choice shown on each keycap"),
+                    ("Q W E R / A S D F / Z X C V", "Toggle further choices in field order. Press again to clear."),
                     (save_key, "Save current annotation draft"),
                     (save_click, "Save label choice and advance to the next candidate"),
                     ("Shift+Click", "Stage a label choice as an unsaved draft"),
@@ -10743,7 +10760,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             badge.set_position(STATE.index + 1, len(STATE.entries))
         self.current_title_label.setText(basename)
         self.candidate_view_scope.setText(f"Candidate view · {basename} · follows candidate changes")
-        self.current_title_label.setToolTip(basename + "\n" + path)
+        copy_hint = f"Click to copy ID · {self._candidate_id(entry)}" if entry else ""
+        self.current_title_label.setToolTip("\n".join(filter(None, (basename, path, copy_hint))))
+        self.score_footer.copy_button.setToolTip(copy_hint)
+        self.score_footer.copy_button.setEnabled(bool(entry and self._pending_navigation is None))
         self.review_status_label.setText("Later")
 
         # Check for mismatch between widget state and PyMOL state

@@ -574,6 +574,15 @@ class AnnotationShortcuts(QtCore.QObject):
                     show_help()
                 return True
             return False
+        if not event.modifiers() and 0 < event.key() < 128:
+            form = panel.review.form
+            binding = form.choice_keys.get(chr(event.key())) if form is not None else None
+            if binding and panel.isVisible() and self._annotation_target(widget):
+                event.accept()
+                if (event.type() == QtCore.QEvent.KeyPress and not event.isAutoRepeat()
+                        and form.isEnabled() and not panel._csv_task_id and panel._pending_navigation is None):
+                    form.toggle_choice(*binding)
+                return True
         if event.modifiers() or event.key() not in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right):
             return False
         button = panel.prev_btn if event.key() == QtCore.Qt.Key_Left else panel.next_btn
@@ -586,6 +595,31 @@ class AnnotationShortcuts(QtCore.QObject):
         if event.type() == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
             # Use the existing action without transferring mouse or keyboard focus.
             button.click()
+        return True
+
+    def _annotation_target(self, widget):
+        from pymol.gui import get_qtwindow
+
+        if not isinstance(widget, QtWidgets.QWidget):
+            return False
+        main = get_qtwindow()
+        if main is not None:
+            if widget is getattr(main, "lineedit", None):
+                dispatcher = getattr(main, "_pp_navigation_keys", None)
+                return bool(dispatcher and dispatcher.scene_clicked and not widget.text())
+            if widget is getattr(main, "pymolwidget", None):
+                return True
+        panel = self.panel
+        if widget.window() is not panel.window() or not (widget is panel or panel.isAncestorOf(widget)):
+            return False
+        focused = self.app.focusWidget()
+        if isinstance(focused, QtWidgets.QWidget) and widget.isAncestorOf(focused):
+            widget = focused
+        while widget is not None and widget is not panel:
+            if isinstance(widget, (QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit,
+                                   QtWidgets.QComboBox, QtWidgets.QAbstractSpinBox)):
+                return False
+            widget = widget.parentWidget()
         return True
 
     def _shortcut_help_target(self, widget):

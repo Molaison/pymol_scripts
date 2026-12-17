@@ -77,6 +77,13 @@ def encode_value(field, value):
     return text if text.strip() else None
 
 
+def clearing_choices(fields, updates):
+    """A removal can return a reviewed candidate to the unreviewed set."""
+    return bool(updates) and all(not value for value in updates.values()) and all(
+        field["type"] != "text" for field in fields if field["name"] in updates
+    )
+
+
 def missing_required(fields, annotations):
     missing = []
     for field in fields:

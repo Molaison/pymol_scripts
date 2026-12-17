@@ -577,11 +577,17 @@ def _review_page(panel):
     panel.review_splitter.setSizes([350, 1])
     layout.addWidget(panel.review_splitter, 1)
     install_score_footer(panel, page)
-    return page
+    scroll = QtWidgets.QScrollArea()
+    scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(page)
+    return scroll
 
 
 def install_score_footer(panel, page):
     panel.score_footer = ScoreFooter(page)
+    panel.score_footer.enable_copy(panel.current_title_label)
+    panel.score_footer.copyRequested.connect(panel._copy_candidate_id)
     panel.score_footer.hide()
     page.layout().addWidget(panel.score_footer)
 

@@ -216,7 +216,6 @@ class ReviewController:
         self.form = AnnotationForm(self.owner._annotation_fields(), self.panel)
         self.form.score_button.setChecked(scores_expanded)
         self.form.score_button.toggled.connect(footer.setVisible)
-        self.form.primaryChosen.connect(self._label_clicked)
         self.form.fieldChosen.connect(self._field_clicked)
         self.form.saveRequested.connect(self.save)
         self.form.advanceRequested.connect(self._advance_clicked)
@@ -295,7 +294,10 @@ class ReviewController:
         return ReviewAction(message, title, self.save if saving else button.click, token)
 
     def _draft_changed(self):
-        self.form.hint_label.setText("Not saved")
+        if not self.form.dirty:
+            self.drafts.pop(frozenset(self.form_targets), None)
+            self.form.hint_label.clear()
+            self.form.hint_label.setToolTip("")
         self._refresh_actions()
 
     def _refresh_actions(self, targets=None):
@@ -303,14 +305,17 @@ class ReviewController:
         if targets is None:
             targets = self.targets()
         is_current = targets == (self.owner.STATE.current_entry_id(),)
-        if len(targets) > 1:
+        clearing = self.form.clearing_choices()
+        if clearing:
+            text = "Save removal" if len(targets) == 1 else f"Clear for {len(targets):,} candidates"
+        elif len(targets) > 1:
             text = f"Save {len(targets):,} candidates"
         else:
             text = "Save and next" if is_current and self.panel.auto_advance_cb.isChecked() else "Save"
         self.form.save_button.setText(text)
         self.form.save_button.setEnabled(self.form.can_save())
         if self.form.dirty:
-            missing = self.form.required_missing()
+            missing = [] if clearing else self.form.required_missing()
             message = "Required: " + ", ".join(name.replace("_", " ") for name in missing) if missing else "Not saved"
             self.form.hint_label.setText(message)
             self.form.hint_label.setToolTip(message)
@@ -374,10 +379,7 @@ class ReviewController:
             return
         self.form.set_value(field, value, dirty=True)
 
-    def _label_clicked(self, value):
-        self._field_clicked(self.form.fields[0]["name"], value)
-
-    def _field_clicked(self, name, value):
+    def _field_clicked(self, name, value, *, quick=False):
         if not self.form.isEnabled():
             return
         field = next(item for item in self.form.fields if item["name"] == name)
@@ -388,21 +390,25 @@ class ReviewController:
         if value and modifiers & QtCore.Qt.ControlModifier:
             self._advance_clicked()
             return
-        if (value and field["type"] == "single"
-                and self.panel.save_on_label_click_cb.isChecked()
+        if (field["type"] == "single"
+                and (quick or self.panel.save_on_label_click_cb.isChecked())
                 and len(self.targets()) == 1 and self.form.can_save()):
-            self.save(quick=True, stay=field is not self.form.fields[0])
+            self.save(quick=True, stay=not value or field is not self.form.fields[0])
 
     def _advance_clicked(self):
         if len(self.targets()) == 1:
             self.save(force_advance=True)
 
     def quick_digit(self, digit):
-        values = self.form.fields[0]["values"]
+        field = self.form.fields[0]
+        values = field["values"]
         if 1 <= digit <= len(values):
-            self.quick_label(values[digit - 1])
-            if self.form.fields[0]["type"] == "single" and len(self.targets()) == 1:
-                self.save(quick=True)
+            value = values[digit - 1]
+            if field["type"] == "single":
+                current = self.form.values[field["name"]]
+                self._field_clicked(field["name"], "" if value == current else value, quick=True)
+            else:
+                self.quick_label(value)
 
     def save(self, quick=False, force_advance=False, stay=False):
         if self.panel._csv_task_id:
@@ -436,10 +442,12 @@ class ReviewController:
         except ValueError as exc:
             self.panel._show_error(str(exc))
             return
+        clearing = self.form.clearing_choices()
         self.pending = {"store": self.owner.STATE.row_annotation_store, "targets": targets,
                         "current": self.owner.STATE.current_entry_id(), "undo": False,
-                         "advance": on_displayed_candidate and not stay, "updates": updates,
-                         "on_displayed_candidate": on_displayed_candidate,
+                        "advance": on_displayed_candidate and not stay and not clearing, "updates": updates,
+                        "clearing": clearing,
+                        "on_displayed_candidate": on_displayed_candidate,
                         "force_advance": bool(force_advance),
                         "fields": copy.deepcopy(self.form.fields)}
         store = self.pending["store"]
@@ -488,7 +496,8 @@ class ReviewController:
                                        "entry_ids": list(result["entry_ids"]), "entry_id": pending["current"]})
             state.undo_history[:] = state.undo_history[-100:]
             # A completed quality annotation is no longer a deferred triage item.
-            self.owner._clear_review_status_entries(result["entry_ids"])
+            if not pending["clearing"]:
+                self.owner._clear_review_status_entries(result["entry_ids"])
         self.owner._annotations_changed()
         fields = self.owner._annotation_fields()
         primary = fields[0]["name"]
@@ -512,7 +521,7 @@ class ReviewController:
         self.panel._schedule_state_save()
         self.panel._refresh_status()
         count = len(result["entry_ids"])
-        action = "Undid" if pending["undo"] else "Saved"
+        action = "Undid" if pending["undo"] else ("Cleared" if pending["clearing"] else "Saved")
         noun = "annotation" if count == 1 else "annotations"
         self.panel.status_label.set_transient(f"{action} {count} {noun}.")
         if pending.get("on_displayed_candidate", pending["advance"]) and state.current_entry_id() == pending["current"]:

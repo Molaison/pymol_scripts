@@ -7,19 +7,21 @@ from pymol.Qt import QtCore, QtWidgets
 
 from .qt_widgets import ColumnPicker, qt_enum
 from .panel_style import ElidedLabel, shortcut_keycap
-from .review_config import decode_value, encode_value, validate_fields, validate_score_config
+from .review_config import clearing_choices, decode_value, encode_value, validate_fields, validate_score_config
 
 
 _SAVE_CLICK = "Command+click" if sys.platform == "darwin" else "Ctrl+click"
 _SAVE_SHORTCUT = "Cmd+S" if sys.platform == "darwin" else "Ctrl+S"
 _SHORTCUT_MODIFIER = "Option" if sys.platform == "darwin" else "Alt"
+CHOICE_KEYS = "QWERASDFZXCV"
 
 
 class ChoicePicker(ColumnPicker):
     advanceRequested = QtCore.Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, keys=()):
         super().__init__(parent)
+        self.keys = keys
         self.search.setPlaceholderText("Search choices")
         self.setToolTip(f"Select choices; {_SAVE_CLICK} a choice to save and go to the next candidate.")
         self._pressed_choice = None
@@ -30,6 +32,9 @@ class ChoicePicker(ColumnPicker):
 
     def set_columns(self, columns, selected=()):
         super().set_columns(columns, selected)
+        for index, key in enumerate(self.keys):
+            if index < self.items.count():
+                self.items.item(index).setIcon(shortcut_keycap(key))
         self.setText(", ".join(self._selected) or "Choose values…")
 
     def _count(self, *args):
@@ -78,7 +83,7 @@ class _AnnotationScrollArea(QtWidgets.QScrollArea):
 
     def minimumSizeHint(self):
         hint = super().minimumSizeHint()
-        hint.setHeight(max(38, min(self.widget().sizeHint().height(), 160)))
+        hint.setHeight(max(38, min(self.widget().sizeHint().height(), 200)))
         return hint
 
     def eventFilter(self, watched, event):
@@ -102,7 +107,7 @@ class _ChoiceButton(QtWidgets.QPushButton):
 class ChoiceButtons(QtWidgets.QWidget):
     chosen = QtCore.Signal(str, bool)
 
-    def __init__(self, choices, *, shortcuts=False):
+    def __init__(self, choices, *, keys=()):
         super().__init__()
         self.buttons = []
         self.columns = 0
@@ -115,10 +120,12 @@ class ChoiceButtons(QtWidgets.QWidget):
             button.setAutoDefault(False)
             button.setCheckable(True)
             button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
-            tip = f"{choice} · {_SAVE_CLICK}: save and next."
-            if shortcuts:
-                tip = f"{_SHORTCUT_MODIFIER}+{index + 1}: save {choice}. {_SAVE_CLICK}: save and next."
-                button.setIcon(shortcut_keycap(index + 1))
+            tip = f"{choice} · Select again to clear. {_SAVE_CLICK} to save and advance."
+            if index < len(keys):
+                key = keys[index]
+                binding = f"{key} or {_SHORTCUT_MODIFIER}+{key}" if key.isdigit() else key
+                tip = f"{binding} · {tip}"
+                button.setIcon(shortcut_keycap(key))
                 button.setIconSize(QtCore.QSize(16, 16))
             button.setToolTip(tip)
             button.clicked.connect(lambda checked, value=choice: self.chosen.emit(value, checked))
@@ -136,8 +143,10 @@ class ChoiceButtons(QtWidgets.QWidget):
         grid = self.layout()
         gap = grid.spacing()
         widest = max(button.sizeHint().width() for button in self.buttons)
-        limit = 2 if len(self.buttons) == 4 else min(3, len(self.buttons))
+        limit = min(4, len(self.buttons))
         columns = max(1, min(limit, (self.width() + gap) // (widest + gap)))
+        if len(self.buttons) == 4 and columns == 3:
+            columns = 2
         if columns == self.columns:
             return
         for col in range(max(columns, self.columns)):
@@ -161,7 +170,6 @@ class ChoiceButtons(QtWidgets.QWidget):
 
 class AnnotationForm(QtWidgets.QWidget):
     changed = QtCore.Signal()
-    primaryChosen = QtCore.Signal(str)
     fieldChosen = QtCore.Signal(str, str)
     saveRequested = QtCore.Signal()
     advanceRequested = QtCore.Signal()
@@ -171,6 +179,8 @@ class AnnotationForm(QtWidgets.QWidget):
         self.setObjectName("annotationForm")
         self.fields = validate_fields(fields)
         self.editors, self.values, self.primary_buttons = {}, {}, []
+        self.choice_keys = {}
+        self.saved_values = {}
         self.dirty = set()
         self.required_filled = {}
         self._loading = False
@@ -189,8 +199,16 @@ class AnnotationForm(QtWidgets.QWidget):
         optional.setContentsMargins(0, 0, 0, 0)
         optional.setSpacing(5)
         self.optional_fields = set()
+        letters = iter(CHOICE_KEYS)
         for index, field in enumerate(self.fields):
-            editor = self._editor(field, index == 0)
+            keys = []
+            for position, choice in enumerate(field["values"]):
+                key = str(position + 1) if index == 0 and position < 9 else next(letters, None)
+                if key is None:
+                    break
+                keys.append(key)
+                self.choice_keys[key] = (field["name"], choice)
+            editor = self._editor(field, index == 0, keys)
             self.editors[field["name"]] = editor
             collapsed = index != 0 and not field["required"] and field["type"] == "text"
             section = optional if collapsed else form
@@ -265,7 +283,7 @@ class AnnotationForm(QtWidgets.QWidget):
     def _scroll_to_optional_fields(self):
         self.scroll.ensureWidgetVisible(self.optional_content, 0, 0)
 
-    def _editor(self, field, primary):
+    def _editor(self, field, primary, keys):
         name, kind = field["name"], field["type"]
         self.values[name] = [] if kind == "multiple" else ""
         if kind == "text":
@@ -273,16 +291,15 @@ class AnnotationForm(QtWidgets.QWidget):
             editor.setPlaceholderText("Enter " + name.replace("_", " "))
             editor.textEdited.connect(lambda value, key=name: self._change(key, value))
         elif not primary or (kind == "single" and len(field["values"]) <= 6 and max(map(len, field["values"])) <= 24):
-            editor = ChoiceButtons(field["values"], shortcuts=primary)
+            editor = ChoiceButtons(field["values"], keys=keys)
             if primary:
                 self.primary_buttons = editor.buttons
-                editor.chosen.connect(lambda value, _checked: self.primaryChosen.emit(value))
-            elif kind == "multiple":
+            if kind == "multiple":
                 editor.chosen.connect(lambda value, checked: self._toggle_choice(field, value, checked))
             else:
-                editor.chosen.connect(lambda value, _checked: self.fieldChosen.emit(name, value))
+                editor.chosen.connect(lambda value, checked: self.fieldChosen.emit(name, value if checked else ""))
         elif kind == "multiple":
-            editor = ChoicePicker()
+            editor = ChoicePicker(keys=keys)
             editor.set_columns(field["values"])
             editor.selectionChanged.connect(lambda value, key=name: self._change(key, value))
             editor.advanceRequested.connect(self.advanceRequested)
@@ -292,12 +309,23 @@ class AnnotationForm(QtWidgets.QWidget):
             editor.setMinimumContentsLength(12)
             editor.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
             editor.addItem("Choose…", "")
-            for value in field["values"]:
+            for index, value in enumerate(field["values"]):
                 editor.addItem(value, value)
-            editor.currentIndexChanged.connect(lambda _index, key=name, widget=editor: self._change(key, widget.currentData() or ""))
-            if primary:
-                editor.activated.connect(lambda _index, widget=editor: self.primaryChosen.emit(widget.currentData() or ""))
+                if index < len(keys):
+                    editor.setItemIcon(index + 1, shortcut_keycap(keys[index]))
+            editor.activated.connect(lambda _index: self.toggle_choice(name, editor.currentData() or ""))
         return editor
+
+    def toggle_choice(self, name, value):
+        field = next(item for item in self.fields if item["name"] == name)
+        current = self.values[name]
+        editor = self.editors[name]
+        if isinstance(editor, ChoiceButtons) and value in field["values"]:
+            self.scroll.ensureWidgetVisible(editor.buttons[field["values"].index(value)], 0, 2)
+        if field["type"] == "multiple":
+            self._toggle_choice(field, value, value not in current)
+        else:
+            self.fieldChosen.emit(name, "" if value == current else value)
 
     def _toggle_choice(self, field, value, checked):
         selected = set(self.values[field["name"]])
@@ -311,7 +339,10 @@ class AnnotationForm(QtWidgets.QWidget):
         if self._loading:
             return
         self.values[name] = value
-        self.dirty.add(name)
+        if name in self.saved_values and self.saved_values[name] == value:
+            self.dirty.discard(name)
+        else:
+            self.dirty.add(name)
         self.changed.emit()
 
     def set_value(self, field, value, dirty=False):
@@ -338,8 +369,7 @@ class AnnotationForm(QtWidgets.QWidget):
         finally:
             self._loading = False
         if dirty:
-            self.dirty.add(name)
-            self.changed.emit()
+            self._change(name, value)
 
     def load_annotations(self, values, mixed=(), drafts=None, required_filled=None):
         self.dirty.clear()
@@ -353,6 +383,7 @@ class AnnotationForm(QtWidgets.QWidget):
                 editor.setPlaceholderText("Mixed values" if field["name"] in mixed else "Enter " + field["name"].replace("_", " "))
             if field["name"] in self.optional_fields and (self.values[field["name"]] or field["name"] in mixed):
                 optional_visible = True
+        self.saved_values = {key: value for key, value in self.values.items() if key not in mixed}
         for field in self.fields:
             if drafts and field["name"] in drafts:
                 self.set_value(field, decode_value(field, drafts[field["name"]]), dirty=True)
@@ -363,7 +394,10 @@ class AnnotationForm(QtWidgets.QWidget):
             self.hint_label.setText("Not saved")
 
     def can_save(self):
-        return bool(self.dirty) and not self.required_missing()
+        return bool(self.dirty) and (self.clearing_choices() or not self.required_missing())
+
+    def clearing_choices(self):
+        return clearing_choices(self.fields, {name: self.values[name] for name in self.dirty})
 
     def required_missing(self):
         missing = []
@@ -509,6 +543,8 @@ class ScoreGuidanceDialog(QtWidgets.QDialog):
 
 
 class ScoreFooter(QtWidgets.QWidget):
+    copyRequested = QtCore.Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QtWidgets.QHBoxLayout(self)
@@ -539,13 +575,22 @@ class ScoreFooter(QtWidgets.QWidget):
         body.installEventFilter(self)
         layout.addWidget(self.scroll, 1)
 
+        actions = QtWidgets.QVBoxLayout()
+        actions.setSpacing(3)
+        self.copy_button = QtWidgets.QToolButton()
+        self.copy_button.setText("Copy ID")
+        self.copy_button.setProperty("role", "compact")
+        self.copy_button.clicked.connect(self.copyRequested)
+        actions.addWidget(self.copy_button)
         self.help_button = QtWidgets.QToolButton()
         self.help_button.setText("About scores")
         self.help_button.setProperty("role", "compact")
         self.help_button.setAccessibleName("About scores")
         self.help_button.setToolTip("About scores")
         self.help_button.clicked.connect(self._show_help)
-        layout.addWidget(self.help_button, 0, QtCore.Qt.AlignTop)
+        actions.addWidget(self.help_button)
+        layout.addLayout(actions)
+        layout.setAlignment(actions, QtCore.Qt.AlignTop)
         self.cards = {}
         self._grid_columns = 2
 
@@ -559,7 +604,15 @@ class ScoreFooter(QtWidgets.QWidget):
             "Target and CSV pass/fail badges use configured rules or table values.",
         )
 
+    def enable_copy(self, widget):
+        widget.setCursor(QtCore.Qt.PointingHandCursor)
+        widget.installEventFilter(self)
+
     def eventFilter(self, watched, event):
+        if (watched is not self.scroll.widget() and event.type() == QtCore.QEvent.MouseButtonRelease
+                and event.button() == QtCore.Qt.LeftButton and watched.rect().contains(event.pos())):
+            self.copyRequested.emit()
+            return True
         if watched is self.scroll.widget() and event.type() == QtCore.QEvent.LayoutRequest:
             height = watched.sizeHint().height()
             self.scroll.setFixedHeight(min(height, 110))
@@ -585,6 +638,7 @@ class ScoreFooter(QtWidgets.QWidget):
             self.cards = {}
             for index, name in enumerate(names):
                 frame = QtWidgets.QFrame()
+                self.enable_copy(frame)
                 box = QtWidgets.QVBoxLayout(frame)
                 box.setContentsMargins(2, 2, 6, 2)
                 box.setSpacing(1)
@@ -630,4 +684,4 @@ class ScoreFooter(QtWidgets.QWidget):
                 badge.update()
             labels[2].setVisible(card["absolute"] != "No absolute rule")
             direction = card["direction"]
-            frame.setToolTip("<qt>" + html.escape(f"{card['column']} = {card['raw']}\n{card['absolute']}\n{card['relative']}\nDirection: {direction}").replace("\n", "<br>") + "</qt>")
+            frame.setToolTip("<qt>" + html.escape(f"{card['column']} = {card['raw']}\n{card['absolute']}\n{card['relative']}\nDirection: {direction}\nClick to copy ID").replace("\n", "<br>") + "</qt>")

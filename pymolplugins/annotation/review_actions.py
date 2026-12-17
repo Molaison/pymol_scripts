@@ -1,6 +1,6 @@
 """Validated multi-field annotation saves, independent of PyMOL and Qt."""
 
-from .review_config import decode_value, encode_value, missing_required, validate_fields
+from .review_config import clearing_choices, decode_value, encode_value, missing_required, validate_fields
 
 
 def save_annotations(store, entry_ids, updates, fields, *, resolve_versions=None, cancel_event=None):
@@ -11,6 +11,7 @@ def save_annotations(store, entry_ids, updates, fields, *, resolve_versions=None
     by_name = {field["name"]: field for field in fields}
     updates = {name: encode_value(by_name[name], decode_value(by_name[name], value))
                for name, value in updates.items()}
+    removing = clearing_choices(fields, updates)
     entry_ids = tuple(dict.fromkeys(entry_ids))
     if not entry_ids:
         raise ValueError("Select at least one candidate")
@@ -34,7 +35,7 @@ def save_annotations(store, entry_ids, updates, fields, *, resolve_versions=None
                 if current.get(label) != value:
                     changes.append({"entry_id": entry_id, "label": label, "value": value, **version})
             missing = missing_required(fields, merged)
-            if missing:
+            if missing and not removing:
                 incomplete.append((entry_id, missing))
         if incomplete:
             names = sorted({name for _entry, labels in incomplete for name in labels})
