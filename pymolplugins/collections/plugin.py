@@ -52,6 +52,40 @@ def _form_layout(parent=None):
     return form
 
 
+def _score_columns(rows, control=None):
+    if not rows:
+        raise ValueError("打分表为空。")
+    columns = [name for name in dict.fromkeys(chain.from_iterable(rows))
+               if isinstance(name, str) and name]
+    metrics = []
+    for index, name in enumerate(columns):
+        if control is not None:
+            control.check()
+            control.report("识别打分列", index, len(columns))
+        values = []
+        for row in rows:
+            raw = row.get(name)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, str):
+                prefix = raw.lstrip()
+                if not prefix or (prefix[0] not in "+-." and not prefix[0].isdecimal()):
+                    continue
+            try:
+                value = float(raw)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if math.isfinite(value):
+                values.append(value)
+                if len(values) == 100:
+                    break
+        if values:
+            metrics.append((name, f"{min(values):.4g} … {max(values):.4g}"))
+    if control is not None:
+        control.check()
+    return columns, metrics
+
+
 class ScoreTable(QtWidgets.QTableWidget):
     def __init__(self):
         super().__init__(0, 5)
@@ -61,33 +95,27 @@ class ScoreTable(QtWidgets.QTableWidget):
         self.setMinimumHeight(190)
 
     def populate(self, rows):
-        self.setRowCount(0)
-        if not rows:
-            raise ValueError("打分表为空。")
-        columns = [name for name in dict.fromkeys(chain.from_iterable(rows))
-                   if isinstance(name, str) and name]
-        for name in columns:
-            values = []
-            for row in rows:
-                raw = row.get(name)
-                if raw is None or raw == "":
-                    continue
-                if isinstance(raw, str):
-                    prefix = raw.lstrip()
-                    if not prefix or (prefix[0] not in "+-." and not prefix[0].isdecimal()):
-                        continue
-                try:
-                    value = float(raw)
-                except (ValueError, TypeError, OverflowError):
-                    continue
-                if math.isfinite(value):
-                    values.append(value)
-                    if len(values) == 100:
-                        break
-            if not values:
-                continue
-            self.add_metric(name, f"{min(values):.4g} … {max(values):.4g}")
+        columns, metrics = _score_columns(rows)
+        self.set_metrics(metrics)
         return columns
+
+    def set_metrics(self, metrics):
+        with QtCore.QSignalBlocker(self):
+            self.setRowCount(0)
+            for name, example in metrics:
+                self.add_metric(name, example)
+
+    def apply_filter(self, text):
+        needle = text.strip().lower()
+        for row in range(self.rowCount()):
+            name = self.item(row, 0).text().lower()
+            self.setRowHidden(row, bool(needle) and needle not in name)
+
+    def set_visible_checked(self, checked):
+        state = QtCore.Qt.Checked if checked else QtCore.Qt.Unchecked
+        for row in range(self.rowCount()):
+            if not self.isRowHidden(row):
+                self.item(row, 0).setCheckState(state)
 
     def add_metric(self, name, example):
         index = self.rowCount()
@@ -144,6 +172,18 @@ class SamplingForm(QtWidgets.QGroupBox):
         form.addRow("保存目录", output_widget)
         layout.addLayout(form)
         self.table = ScoreTable()
+        self.metric_filter = QtWidgets.QLineEdit()
+        self.metric_filter.setPlaceholderText("筛选打分列…")
+        self.metric_filter.setClearButtonEnabled(True)
+        self.metric_filter.textChanged.connect(self.table.apply_filter)
+        tools = QtWidgets.QHBoxLayout()
+        tools.addWidget(self.metric_filter, 1)
+        for label, checked in (("选中可见列", True), ("取消选中可见列", False)):
+            button = QtWidgets.QPushButton(label)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _, value=checked: self.table.set_visible_checked(value))
+            tools.addWidget(button)
+        layout.addLayout(tools)
         layout.addWidget(self.table, 1)
         help_text = QtWidgets.QLabel("先用最低 / 最高值限定展示范围，再覆盖所选分数的联合分位层。\n"
                                     "相同分数不拆层；逐层轮询，所有已选样本之间执行结构去重。")
@@ -217,9 +257,9 @@ class SamplingForm(QtWidgets.QGroupBox):
         set_inline_validity(self.rmsd, self.rmsd.value() > 0, "最小结构差异必须大于 0")
         set_inline_validity(self.coverage, 0.1 <= self.coverage.value() <= 1.0, "覆盖率必须在 0.1 到 1.0 之间")
 
-    def load_columns(self):
-        rows = core.read_scores(self.scores.text().strip())
-        columns = self.table.populate(rows)
+    def apply_columns(self, columns, metrics, score_path):
+        self.metric_filter.clear()
+        self.table.set_metrics(metrics)
         self.path_column.clear()
         self.path_column.addItems(columns)
         for preferred in ("path", "structure_path", "file", "filename", "description", "id"):
@@ -228,7 +268,7 @@ class SamplingForm(QtWidgets.QGroupBox):
                 self.path_column.setCurrentIndex(index)
                 break
         if not self.output.text():
-            score_parent = Path(self.scores.text().strip()).resolve().parent
+            score_parent = score_path.parent
             stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             self.output.setText(str(score_parent / "collections" / f"collection_{stamp}"))
         self.validate_inputs()
@@ -248,6 +288,7 @@ class SamplingForm(QtWidgets.QGroupBox):
         self.output.setText(str(directory))
         self.path_column.clear()
         self.path_column.addItem(config.get("path_column", "path"))
+        self.metric_filter.clear()
         self.table.setRowCount(0)
         for spec in config["metrics"]:
             row = self.table.add_metric(spec["name"], "已保存的配置")
@@ -432,7 +473,7 @@ class CollectionTask(QtCore.QObject):
                 self.panel.recover_current()
                 self.panel.status.setText("已取消，后台进程已退出。已保存的结果保留，可重试未完成项。")
             else:
-                self.panel.status.setText("已取消展示页核对。")
+                self.panel.status.setText("任务已取消，原有设置已保留。")
         except Exception as error:
             if self.recover_on_failure:
                 self.panel.recover_current()
@@ -667,7 +708,7 @@ class CollectionDialog(QtWidgets.QDialog):
         self.cancel_button.setEnabled(False)
         self.status.setText("请选择打分文件并读取列；勾选关注的指标。")
         layout.addWidget(self.feedback_bar)
-        self.sampling.load_button.clicked.connect(lambda: self.guarded(self.sampling.load_columns))
+        self.sampling.load_button.clicked.connect(lambda: self.guarded(self.load_columns))
         self.samples.itemDoubleClicked.connect(lambda item: self.guarded(lambda: self.preview(self.samples.row(item))))
         install_wheel_guard(self)
         self._restore_splitter_state()
@@ -788,6 +829,26 @@ class CollectionDialog(QtWidgets.QDialog):
         if banner is not None:
             banner.show_message(message)
 
+    def load_columns(self):
+        """Read and classify score columns before replacing the active settings."""
+        path = self.sampling.scores.text().strip()
+        if not path:
+            raise ValueError("请选择打分文件。")
+
+        def read(control):
+            control.report("读取打分表", 0, 0)
+            score_path = Path(path).resolve()
+            rows = core.read_scores(score_path)
+            return _score_columns(rows, control), score_path
+
+        def apply(result):
+            self.task.control.check()
+            (columns, metrics), score_path = result
+            self.sampling.apply_columns(columns, metrics, score_path)
+            self.status.setText(f"已读取 {len(metrics)} 个数值指标，请勾选关注的打分列。")
+
+        self.task.start(read, apply, recover_on_failure=False)
+
     def guarded(self, operation):
         banner = getattr(self, "error_banner", None)
         if banner is not None:
@@ -879,15 +940,14 @@ class CollectionDialog(QtWidgets.QDialog):
             raise RuntimeError(f"无法打开展示页：{page}")
         self.status.setText("已打开当前展示页。")
 
-    def closeEvent(self, event):
+    def done(self, result):
         if self.task.future is not None:
             self.task.close_pending = True
             self.task.cancel()
-            event.ignore()
             return
         self._save_splitter_state()
         self.restore_scene()
-        super().closeEvent(event)
+        super().done(result)
 
 
 def collections_panel():
