@@ -211,21 +211,33 @@ def protein_ca_anchor_pairs(
     state: int = 1,
 ) -> List[Tuple[Sequence[float], Sequence[float]]]:
     """Match Cα atom pairs via non-mutating PyMOL sequence alignment (``transform=0``)."""
+    return matched_atom_pairs(
+        api, mobile_selection, target_selection, mobile_owner, target_owner,
+        method="align", cycles=0, state=state,
+    )
+
+
+def matched_atom_pairs(api, mobile_selection, target_selection, mobile_owner, target_owner,
+                       *, method, cycles=5, state=1):
+    """Resolve PyMOL correspondences without transforming either source object."""
+    if method == "pair_fit":
+        rows = api.get_coords(mobile_selection, state)
+        refs = api.get_coords(target_selection, state)
+        if rows is None or refs is None or len(rows) != len(refs) or len(rows) < 3:
+            raise ValueError("Atom order needs equal selection sizes and at least three atoms")
+        return list(zip(rows, refs))
+    if method not in ("align", "super", "fit"):
+        raise ValueError(f"Unknown alignment method {method}")
     alignment = f"sa_reference_alignment_{uuid4().hex}"
     mobile_models = _owner_molecule_names(api, mobile_owner)
     target_models = _owner_molecule_names(api, target_owner)
     try:
         with preserve_alignment_selections(api):
-            api.align(
-                mobile_selection,
-                target_selection,
-                cycles=0,
-                object=alignment,
-                mobile_state=state,
-                target_state=state,
-                transform=0,
-                quiet=1,
-            )
+            args = dict(object=alignment, mobile_state=state, target_state=state, quiet=1)
+            if method == "fit":
+                api.rms(mobile_selection, target_selection, matchmaker=0, cycles=0, **args)
+            else:
+                getattr(api, method)(mobile_selection, target_selection, cycles=cycles, transform=0, **args)
         mobile_coords = _model_index_coords(api, mobile_selection, mobile_models, state=state)
         target_coords = _model_index_coords(api, target_selection, target_models, state=state)
         pairs: List[Tuple[Sequence[float], Sequence[float]]] = []
@@ -246,7 +258,7 @@ def protein_ca_anchor_pairs(
             ):
                 pairs.append((mobile_coords[mobile_hit], target_coords[target_hit]))
         if len(pairs) < 3:
-            raise ValueError("Protein alignment needs at least three matched Cα atoms")
+            raise ValueError(f"{method} matched {len(pairs)} atoms · At least 3 required")
         return pairs
     finally:
         api.delete(alignment)

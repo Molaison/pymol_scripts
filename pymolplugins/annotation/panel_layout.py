@@ -151,6 +151,8 @@ def _header(panel, layout):
     panel.quick_start_button.setToolTip("Open the Structure Annotator quick start")
     tools_layout.addWidget(panel.import_button)
     tools_layout.addWidget(panel.view_open_button)
+    panel.align_button = _button("Align…", panel._edit_alignment, "compact")
+    tools_layout.addWidget(panel.align_button)
     tools_layout.addWidget(panel.compare_toggle)
     tools_layout.addWidget(panel.more_button)
     panel.reference_track_button = _button("References…", panel._edit_reference_track, "compact")
@@ -425,20 +427,8 @@ def _review_page(panel):
     panel.switch_focus.activated.connect(panel._choose_switch_focus)
     view_popup.aboutToShow.connect(panel._fill_switch_focus)
     view_layout.addWidget(_row(QtWidgets.QLabel("Focus on switch"), panel.switch_focus))
-    panel.align_to_first_cb = QtWidgets.QCheckBox("Align to first structure", view_popup.content)
-    panel.align_to_first_cb.setToolTip(
-        "Superpose imported candidates on the first displayed structure using matched protein Cα atoms. "
-        "An explicit row-to-reference alignment takes priority."
-    )
-    panel.alignment_chain_combo = QtWidgets.QComboBox(view_popup.content)
-    panel.alignment_chain_combo.setAccessibleName("Alignment chain")
-    panel.alignment_chain_combo.setToolTip(
-        "Fit only the selected chain to the same chain in the first structure. "
-        "The entire candidate moves together. Missing chains skip alignment."
-    )
-    panel.alignment_chain_combo.activated.connect(panel._choose_alignment_chain)
-    view_popup.aboutToShow.connect(panel._fill_alignment_chains)
-    view_layout.addWidget(_row(panel.align_to_first_cb, panel.alignment_chain_combo))
+    panel.view_align_button = _button("Align…", panel._edit_alignment, "compact")
+    view_layout.addWidget(panel.view_align_button)
     panel.view_colors_button = _button("Fixed colors…", panel._edit_view_colors, "compact")
     view_layout.addWidget(panel.view_colors_button)
     view_layout.addWidget(_interface_cavity_controls(panel))
@@ -530,7 +520,7 @@ def _review_page(panel):
     table_menu.addAction(panel.column_profiles_action)
     panel.reference_auto_align_action = table_menu.addAction("Auto-align to row reference")
     panel.reference_auto_align_action.setCheckable(True)
-    panel.reference_auto_align_action.setToolTip("Fit each candidate to its row reference using protein Cα atoms")
+    panel.reference_auto_align_action.setToolTip("Fit each candidate to its row reference using Align settings")
     panel.reference_auto_align_action.triggered.connect(panel._toggle_reference_auto_align)
     table_menu.aboutToShow.connect(lambda: panel.column_profiles_action.setEnabled(header.has_profiles))
     panel.dataset_table.setHorizontalHeader(header)

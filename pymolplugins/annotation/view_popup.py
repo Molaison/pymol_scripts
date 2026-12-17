@@ -7,6 +7,7 @@ FOCUS_TARGETS = (
     ("None · Keep current camera", "none"),
     ("Auto · Follow View and commands", "auto"),
     ("Whole candidate", "structure"),
+    ("Alignment region · including motif", "alignment"),
     ("Interface", "interface"),
     ("Protein–protein interface", "protein"),
     ("Ligand", "ligand"),

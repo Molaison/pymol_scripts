@@ -60,6 +60,7 @@ from pymolplugins.annotation.header_filters import normalize_filter_query, read_
 from pymolplugins.annotation.persistence import flush_writes, pending_errors, submit_write
 from pymolplugins.dataset.sources.csv_source import CsvReadCancelled, CsvSourceError, read_csv_header
 from pymolplugins.annotation.review_config import default_fields, decode_value, encode_value, field_key, missing_required, validate_fields, validate_score_config
+from pymolplugins.annotation.review_alignment import ReviewAlignment, saved_alignment
 from pymolplugins.annotation.reference_track import (
     FirstStructure, FixedReferenceAppearance, ReferenceTrack, ReferenceView, RowReferenceAlignment,
     hidden_reference_rows, reference_alignment_key, reference_color, reference_track_configs,
@@ -473,7 +474,7 @@ def _install_entries(
 def _runtime_snapshot() -> Dict[str, object]:
     names = (
         "group_candidates", "scene_groups", "scene_parent", "camera_source", "first_structure",
-        "alignment_chain", "dataset_camera",
+        "alignment", "dataset_camera",
         "source_mode", "dataset_dir", "csv_path", "path_column", "id_column",
         "display_columns", "csv_encoding", "csv_delimiter", "source_base",
         "mapping_profile", "filter_text", "sort_column", "sort_descending",
@@ -621,16 +622,10 @@ def _read_persisted_dataset_state(
         return None
 
 
-def _saved_alignment_chain(saved):
-    # An empty string selects an unnamed chain. Only null means all chains.
-    chain = (saved or {}).get("view", {}).get("alignment_chain")
-    return chain if isinstance(chain, str) else None
-
-
 def _begin_dataset_view(plan, *, restore_saved=True):
     # A same-source reload can precede the queued write of the latest selection.
     if not restore_saved or STATE.state_path != plan.state_path:
-        STATE.alignment_chain = plan.alignment_chain
+        STATE.alignment = plan.alignment
         STATE.dataset_camera = plan.dataset_camera
     STATE.camera_source = None
     STATE.state_path = plan.state_path
@@ -707,7 +702,7 @@ def _write_persisted_dataset_state(source_reference: str, *, background=False, f
                 "stage_alias": STATE.stage_alias,
             },
             "view": {
-                "alignment_chain": STATE.alignment_chain,
+                "alignment": asdict(STATE.alignment) if STATE.alignment else None,
                 "camera": asdict(STATE.dataset_camera) if STATE.dataset_camera else None,
                 "display_columns": list(STATE.display_columns),
                 "filters": {"text": STATE.filter_text},
@@ -2462,30 +2457,40 @@ def _process_preload_tick() -> None:
         _schedule_preload_tick()
 
 
+def _added_alignment_target():
+    return STATE.source_mode == "csv" and any(
+        track["direction"] == "row_to_reference" for track in reference_track_configs(STATE.reference_track)
+    )
+
+
 def _first_alignment_available():
     if STATE.source_mode == "groups":
         return False
     if STATE.source_mode == "csv":
         if STATE.reference_auto_align and _fixed_reference_step_name():
             return False
-        if any(track["direction"] == "row_to_reference"
-               for track in reference_track_configs(STATE.reference_track)):
+        if _added_alignment_target():
             return False
+    return not _commands_align_candidate()
+
+
+def _commands_align_candidate():
     for step in _configured_steps():
         commands = (step.get("commands", STATE.step_cmd) if step["type"] == "commands"
                     else step.get("on_load_cmd", ""))
         if re.search(r"(?:^|;)\s*(?:align|super|cealign|fit|pair_fit)\s", commands, re.I | re.M):
-            return False
-    return True
+            return True
+    return False
 
 
 def _sync_row_reference_alignment():
     owner = STATE.current_object
+    entry_id = STATE.current_entry_id() if owner else None
     step_name = _fixed_reference_step_name()
-    reference = STATE.step_context.get(step_name) if STATE.reference_auto_align and step_name else None
+    use_fixed = STATE.reference_auto_align and step_name and not _added_alignment_target()
+    reference = STATE.step_context.get(step_name) if use_fixed else None
     try:
         if owner and STATE.source_mode != "groups":
-            entry_id = STATE.current_entry_id()
             if STATE.first_structure is None:
                 camera = STATE.dataset_camera
                 alignment = None
@@ -2494,17 +2499,15 @@ def _sync_row_reference_alignment():
                     alignment = camera.alignment
                 STATE.first_structure = FirstStructure(cmd, owner, entry_id, alignment)
             first = STATE.first_structure
-            if STATE.align_to_first and (entry_id != first.entry_id or first.restored) and _first_alignment_available():
+            if STATE.align_to_first and (entry_id != first.entry_id or first.saved_pose) and _first_alignment_available():
                 reference = first
         scene = getattr(_panel, "_scene", None) if _panel is not None else None
         _row_reference_alignment.sync(
             cmd, owner, reference, _candidate_bundles.products.get(owner, ()),
-            scene=scene, center=not _camera_locked(), first_chain=STATE.alignment_chain,
+            scene=scene, center=not _camera_locked(), options=STATE.alignment, entry_id=entry_id,
         )
-        first = STATE.first_structure
-        if (first and STATE.align_to_first and STATE.alignment_chain is not None
-                and STATE.alignment_chain not in first.chains and _first_alignment_available()):
-            return f"First structure lacks chain {STATE.alignment_chain or '(blank)'} · Choose a chain in View"
+        if use_fixed and not reference:
+            return f"Alignment skipped · No row reference for {step_name}"
     except Exception as exc:
         if not isinstance(exc, ValueError):
             traceback.print_exc()
@@ -2536,7 +2539,6 @@ def _load_current_structure(*, trust_materialized: bool = False) -> str:
         camera.alignment is not None and not (STATE.align_to_first and _first_alignment_available())
     )):
         STATE.dataset_camera = None
-        STATE.alignment_chain = None
         camera = None
     restoring = camera is not None
     previous = cmd.get_view() if restoring else None
@@ -3779,7 +3781,7 @@ def _prepare_csv_load(
         annotated_entry_ids=annotated_entry_ids,
         source_fingerprint=after,
         state_path=dataset_state_path(canonical_csv, source_mode="csv", csv_path=canonical_csv),
-        alignment_chain=_saved_alignment_chain(saved_state),
+        alignment=saved_alignment(saved_state),
         dataset_camera=DatasetCamera.from_state(saved_state),
         review_config=review.config,
         bundle_view=bundle_view,
@@ -4034,7 +4036,7 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
                                 entries=tuple(all_entries), columns=("structure_path", "name", "relative_path"), path_column="structure_path")
     return _PreparedDirectoryLoad(dataset, entries, config, index, materialized, store, annotated,
                                   _new_navigation_session(entries, index), dataset_state_path(directory),
-                                  alignment_chain=_saved_alignment_chain(restored),
+                                  alignment=saved_alignment(restored),
                                   dataset_camera=DatasetCamera.from_state(restored),
                                   restore_saved=restore_saved)
 
@@ -4218,7 +4220,7 @@ def sa_load_groups(parent: str = "", review_path: str = "scene-review.json", res
         STATE.source_mode = "groups"
         STATE.dataset_camera = None
         STATE.first_structure = None
-        STATE.alignment_chain = None
+        STATE.alignment = None
         STATE.bundle_view = None
         STATE.scene_groups, STATE.scene_parent = names, parent
         STATE.dataset_dir, STATE.csv_path, STATE.state_path = os.path.dirname(path), "", path
@@ -6185,6 +6187,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
         self._preference_settings = window_settings()
         settings = self._preference_settings
+        STATE.align_to_first = settings.value(_REVIEW_PREFERENCES_PREFIX + "align_to_first",
+                                              STATE.align_to_first, type=bool)
         fixed = settings.value(_REVIEW_PREFERENCES_PREFIX + "fixed_camera", STATE.fixed_camera, type=bool)
         default_focus = "none" if fixed else "auto"
         mode = settings.value(_REVIEW_PREFERENCES_PREFIX + "switch_focus", default_focus, type=str)
@@ -6227,9 +6231,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._toggle_antibody_view(value)
         elif name == "reference_follows_view":
             self._toggle_reference_view(value)
-        elif name == "align_to_first" and STATE.current_object:
-            self.comparison.close_pocket()
-            self._start_candidate_views()
 
     def _show_overview(self):
         if not STATE.all_entries or self._csv_task_id:
@@ -6319,6 +6320,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.back_button.setVisible(batch or index == 2 or (index == 1 and STATE.dataset is not None))
         self.import_button.setVisible(index == 0)
         self.view_open_button.setVisible(index == 0)
+        self.align_button.setVisible(index == 0)
         show_tools = index == 0 or (index == 1 and not STATE.files)
         self.compare_toggle.setVisible(show_tools)
         self.reference_track_button.setVisible(index == 0 and STATE.source_mode == "csv")
@@ -6795,7 +6797,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 "info",
                 lambda: compare_toggle.setChecked(False),
             ))
-        if STATE.reference_auto_align:
+        if STATE.reference_auto_align and not _added_alignment_target():
             specs.append((
                 "auto_align",
                 "Auto-align ref",
@@ -9322,7 +9324,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 scene, _ = _panel_presentation_engine(self)
                 result = track.apply(
                     cmd, owner, config, self._reference_products(owner),
-                    scene=scene, center=not camera_fixed.get(),
+                    scene=scene, center=not camera_fixed.get(), options=STATE.alignment,
                 )
             except Exception as exc:
                 raise ValueError(f"Reference {label} · {exc}") from exc
@@ -9688,11 +9690,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._restore_fixed_reference_views(keep)
             self._restore_quick_view()
         warning = _sync_row_reference_alignment()
-        alignment_available = _first_alignment_available()
-        self.align_to_first_cb.setEnabled(alignment_available)
-        self.alignment_chain_combo.setEnabled(
-            alignment_available and STATE.align_to_first and STATE.first_structure is not None
-        )
+        self._update_alignment_controls()
         if warning:
             warnings = (*warnings, warning)
         owner = STATE.current_object
@@ -9834,6 +9832,16 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             from pymolplugins.presentation.presets import focus_candidate
 
             try:
+                if mode == "alignment":
+                    options = STATE.alignment or ReviewAlignment()
+                    first = STATE.first_structure
+                    target = bool(first and STATE.align_to_first and _first_alignment_available()
+                                  and first.entry_id == STATE.current_entry_id() and not first.saved_pose)
+                    selection = options.selection(cmd, owner, target=target)
+                    if not cmd.count_atoms(selection):
+                        raise ValueError("No matching atoms")
+                    cmd.zoom(selection, 5, state=-1, animate=0)
+                    return
                 refs = self._visible_reference_names(owner) if mode == "reference" else ()
                 focus_candidate(cmd, owner, mode, self._interface_radius, refs)
             except Exception as exc:
@@ -9850,29 +9858,96 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                      if track.owner == owner and track.name in enabled and track.loaded(cmd, track.key))
         return names
 
-    def _fill_alignment_chains(self):
-        combo = self.alignment_chain_combo
-        combo.clear()
-        combo.addItem("All chains", None)
-        first = STATE.first_structure
-        if first is not None:
-            for chain in first.chains:
-                combo.addItem(f"Chain {chain or '(blank)'}", chain)
-            selected = STATE.alignment_chain
-            if selected is not None:
-                if selected not in first.chains:
-                    combo.addItem(f"Chain {selected or '(blank)'} (missing)", selected)
-                combo.setCurrentIndex(combo.findData(selected))
+    def _alignment_targets(self):
+        commands = _commands_align_candidate()
+        targets = [("Review alignment off · commands active" if commands else "Off", "off")]
+        active = "off"
+        if not commands:
+            targets.append(("First displayed structure", "first"))
+            if STATE.align_to_first:
+                active = "first"
+        if STATE.source_mode == "csv":
+            fixed = _fixed_reference_step_name()
+            if fixed:
+                targets.append((f"Row reference · {fixed}", "fixed"))
+                if STATE.reference_auto_align:
+                    active = "fixed"
+            for index, config in enumerate(reference_track_configs(STATE.reference_track)):
+                value = f"track:{index}"
+                targets.append((f"Reference {index + 1} · {os.path.basename(config['value'])}", value))
+                if config["direction"] == "row_to_reference":
+                    active = value
+        return targets, active
 
-    def _choose_alignment_chain(self, index):
-        first = STATE.first_structure
-        chain = self.alignment_chain_combo.itemData(index)
-        if first is None or chain == STATE.alignment_chain:
+    def _update_alignment_controls(self):
+        from .review_alignment import REGIONS
+
+        targets, current = self._alignment_targets()
+        label = next(title for title, value in targets if current == value)
+        if current != "off":
+            region = STATE.alignment.region if STATE.alignment else "whole"
+            scope = next(title for title, value in REGIONS if region == value)
+            if current.startswith("track:") and STATE.alignment is None:
+                scope = "Reference settings"
+            label = f"{scope} · {label}"
+        self.align_button.setToolTip(label)
+        self.view_align_button.setText("Align…   " + (label if len(label) <= 48 else label[:47] + "…"))
+        self.view_align_button.setToolTip(label + "\n" + _row_reference_alignment.summary)
+
+    def _edit_alignment(self):
+        from .alignment_dialog import AlignmentDialog
+
+        self.review_view_dialog.hide()
+        if not STATE.current_object or self._pending_navigation is not None or _batch_owns_scene():
             return
-        STATE.alignment_chain = chain
-        _save_current_dataset_state(background=True)
+        targets, current = self._alignment_targets()
+        chains = list(cmd.get_chains(f"%{STATE.current_object} and polymer.protein"))
+        if STATE.first_structure:
+            chains.extend(STATE.first_structure.chains)
+        if STATE.alignment and STATE.alignment.region == "chain":
+            chains.append(STATE.alignment.chain)
+        dialog = AlignmentDialog(self, targets, current, list(dict.fromkeys(chains)),
+                                 STATE.alignment, _row_reference_alignment.summary)
+        if dialog.exec_() != QtWidgets.QDialog.Accepted:
+            return
+        destination = dialog.destination.currentData()
+        change_reference = destination != current and bool(
+            {current, destination} - {"off", "first"}
+        )
+        if change_reference:
+            try:
+                self._set_alignment_destination(destination)
+            except ValueError as exc:
+                self._show_error(str(exc))
+                return
+        if destination in ("off", "first"):
+            self._save_review_preference("align_to_first", destination == "first")
+        if destination != "off":
+            STATE.alignment = dialog.options
         self.comparison.close_pocket()
         self._start_candidate_views()
+        self._schedule_switch_focus()
+        self._sync_active_mode_chips()
+        _write_persisted_dataset_state(_active_source_reference(), background=True,
+                                       force_review_override=change_reference)
+
+    def _set_alignment_destination(self, destination):
+        configs = reference_track_configs(STATE.reference_track)
+        updated = []
+        hidden = set(getattr(self, "_hidden_reference_keys", ()))
+        for index, config in enumerate(configs):
+            direction = "row_to_reference" if destination == f"track:{index}" else "reference_to_row"
+            new = dict(config, direction=direction)
+            updated.append(new)
+            old_key = (STATE.csv_path, reference_alignment_key(config))
+            if old_key in hidden:
+                hidden.remove(old_key)
+                hidden.add((STATE.csv_path, reference_alignment_key(new)))
+        STATE.reference_track = validate_reference_tracks(updated)
+        self._hidden_reference_keys = hidden
+        STATE.reference_auto_align = destination == "fixed"
+        self.reference_auto_align_action.setChecked(STATE.reference_auto_align)
+        self.reference_auto_align_action.setEnabled(bool(_fixed_reference_step_name()) and not _added_alignment_target())
 
     def _fill_mass_view_menu(self, menu):
         menu.clear()
@@ -10044,7 +10119,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.save_on_label_click_cb.setChecked(bool(STATE.save_on_label_click))
         self.antibody_cdrs_cb.setChecked(self._review_preferences["antibody_cdrs"])
         self.reference_follows_view_cb.setChecked(self._review_preferences["reference_follows_view"])
-        self.align_to_first_cb.setChecked(STATE.align_to_first)
         self.show_source_row_action.setChecked(bool(STATE.show_source_row))
         self.show_file_status_action.setChecked(bool(STATE.show_file_status))
         self.column_profiles_action.setChecked(self._review_preferences["score_distributions"])
@@ -10583,10 +10657,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.reference_auto_align_action.setChecked(STATE.reference_auto_align)
         self.reference_auto_align_action.setEnabled(
             view_available and STATE.source_mode == "csv"
-            and bool(_fixed_reference_step_name())
+            and bool(_fixed_reference_step_name()) and not _added_alignment_target()
         )
         self.quick_views.setEnabled(view_available)
         self.view_open_button.setEnabled(view_available)
+        self.align_button.setEnabled(view_available and STATE.source_mode != "groups")
+        self.view_align_button.setEnabled(self.align_button.isEnabled())
         if hasattr(self, "view_colors_button"):
             self.view_colors_button.setEnabled(view_available and STATE.source_mode == "csv")
         self.compare_toggle.setEnabled(not busy)

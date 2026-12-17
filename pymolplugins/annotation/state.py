@@ -27,6 +27,7 @@ from .provenance import LoadedSourceVersion
 from .reference_track import FirstStructure, validate_reference_tracks
 from .review_config import validate_fields, validate_score_config
 from .review_steps import validate_steps
+from .review_alignment import ReviewAlignment
 from .view_colors import validate_view_colors
 
 
@@ -65,7 +66,6 @@ _REVIEW_CHECKBOX_PREFERENCES = {
     "auto_advance": "auto_advance_cb",
     "antibody_cdrs": "antibody_cdrs_cb",
     "reference_follows_view": "reference_follows_view_cb",
-    "align_to_first": "align_to_first_cb",
     "keep_previous": "keep_previous_cb",
     "prefer_gz": "prefer_gz_cb",
     "skip_annotated": "skip_annotated_cb",
@@ -218,7 +218,7 @@ class AnnotatorState:
     fixed_camera: bool = True
     align_to_first: bool = True
     first_structure: Optional[FirstStructure] = None
-    alignment_chain: Optional[str] = None
+    alignment: Optional[ReviewAlignment] = None
     camera_source: Optional[tuple] = None
     dataset_camera: Optional[DatasetCamera] = None
 
@@ -380,7 +380,7 @@ class _PreparedCsvLoad:
     bundle_view: Optional[dict] = None
     step_assets: dict = field(default_factory=dict)
     step_materialized: dict = field(default_factory=dict)
-    alignment_chain: Optional[str] = None
+    alignment: Optional[ReviewAlignment] = None
     dataset_camera: Optional[DatasetCamera] = None
 
 
@@ -395,7 +395,7 @@ class _PreparedDirectoryLoad:
     annotated_ids: frozenset
     navigation_session: NavigationSession
     state_path: str
-    alignment_chain: Optional[str] = None
+    alignment: Optional[ReviewAlignment] = None
     dataset_camera: Optional[DatasetCamera] = None
     restore_saved: bool = True
 

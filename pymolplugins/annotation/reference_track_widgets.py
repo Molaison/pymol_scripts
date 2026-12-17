@@ -263,6 +263,10 @@ class ReferenceTracksDialog(QtWidgets.QDialog):
         self.remove.setEnabled(selected)
 
     def _refresh(self, selected):
+        added_target = any(c["direction"] == "row_to_reference" for c in self.configs)
+        self.auto_align.setEnabled(not added_target)
+        if added_target:
+            self.auto_align.setChecked(False)
         self.references.clear()
         self.references.setVisible(bool(self.configs))
         self.empty.setVisible(not self.configs)

@@ -219,14 +219,14 @@ def _source_object(api, source):
     return source
 
 
-def _organic_ligand(source):
+def organic_ligand(source):
     return f"%{source} and organic and not ({LIPID_SELECTION})"
 
 
 def interface_partners(api, source, mode="auto", target=None, binder=None):
     """Resolve protein chains or the organic ligand forming the displayed interface."""
     protein = f"%{source} and polymer.protein"
-    ligand = _organic_ligand(source)
+    ligand = organic_ligand(source)
     if mode == "ligand" or (mode == "auto" and binder is None and api.count_atoms(ligand)):
         pairs = (
             [(target or protein, ligand)]
@@ -258,6 +258,20 @@ def _contact_sides(first, second, radius):
     return f"({left}) within {radius:g} of ({right})", f"({right}) within {radius:g} of ({left})"
 
 
+def contact_residues(api, source, mode, radius, *, ligand_filter=""):
+    """Select whole residues at the interface using the View contact definition."""
+    pairs, ligand = interface_partners(api, source, mode)
+    if not pairs:
+        raise ValueError("No protein–ligand pair" if ligand else "No interface partners")
+    if ligand_filter and ligand:
+        pairs = [(protein, f"({ligand}) and ({ligand_filter})") for protein, ligand in pairs]
+    sides = [
+        f"({side})" for first, second in pairs
+        for side in _contact_sides(first, second, float(radius))
+    ]
+    return "byres (" + " or ".join(sides) + ")"
+
+
 def focus_candidate(api, source, mode, radius, references=()):
     """Frame the requested target in the current orientation without changing its style."""
     selection = f"%{source}"
@@ -269,19 +283,12 @@ def focus_candidate(api, source, mode, radius, references=()):
     elif mode.startswith("chain:"):
         selection = _chain_arg(source, mode, api)
     elif mode == "ligand":
-        selection = _organic_ligand(source)
+        selection = organic_ligand(source)
         padding = 3
     elif mode in ("interface", "protein", "pocket"):
         source = _source_object(api, source)
         partner_mode = {"interface": "auto", "protein": "protein", "pocket": "ligand"}[mode]
-        pairs, ligand = interface_partners(api, source, partner_mode)
-        if not pairs:
-            raise ValueError("No protein–ligand pair" if ligand else "No interface partners")
-        sides = [
-            f"({side})" for first, second in pairs
-            for side in _contact_sides(first, second, float(radius))
-        ]
-        selection = "byres (" + " or ".join(sides) + ")"
+        selection = contact_residues(api, source, partner_mode, radius)
     elif mode != "structure":
         raise ValueError("Choose a focus target")
     if not api.count_atoms(selection):

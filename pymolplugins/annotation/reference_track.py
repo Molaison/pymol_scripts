@@ -18,6 +18,7 @@ from pymolplugins.alignment import (
     selection_coordinates as _coordinates,
 )
 from pymolplugins.core.math3d import apply_matrix, fit_rigid_transform
+from pymolplugins.core.pymol_display import display_updates
 from pymolplugins.core.windows_paths import windows_long_path
 from pymolplugins.presentation import (
     REFERENCE_COLORS as _REFERENCE_COLORS,
@@ -29,6 +30,7 @@ from pymolplugins.presentation import (
     reference_color,
 )
 from pymolplugins.scene import molecule_identity
+from .review_alignment import ReviewAlignment
 
 
 _PDB_ID = re.compile(r"[1-9][A-Za-z0-9]{3}")
@@ -189,12 +191,14 @@ class FirstStructure:
     def __init__(self, api, owner, entry_id, alignment=None):
         self.entry_id = entry_id
         self.model = api.get_model(_scope(owner, _PROTEIN_CA), state=1)
+        self.full_model = api.get_model(_scope(owner), state=1)
         # A resumed row may have been displayed far from its file coordinates.
         # Keep the snapshot and subsequent fits in the saved camera's frame.
-        self.restored = alignment is not None
-        if self.restored:
-            for atom in self.model.atom:
-                atom.coord = list(apply_matrix(alignment, atom.coord))
+        self.saved_pose = alignment
+        if alignment is not None:
+            for model in (self.model, self.full_model):
+                for atom in model.atom:
+                    atom.coord = list(apply_matrix(alignment, atom.coord))
         self.chains = tuple(dict.fromkeys(atom.chain for atom in self.model.atom))
 
     @staticmethod
@@ -207,7 +211,20 @@ class FirstStructure:
             raise ValueError(f"{label} needs at least three protein Cα atoms (found {len(atoms)})")
         return atoms
 
-    def pairs(self, api, owner, mobile, chain=None):
+    def pairs(self, api, owner, options):
+        if options.region in ("whole", "chain") and options.method == "rigid" and options.atoms == "ca":
+            chain = options.chain if options.region == "chain" else None
+            return self._ca_pairs(api, owner, _scope(owner, _PROTEIN_CA), chain)
+        with display_updates(api):
+            name = f"sa_first_{uuid4().hex}"
+            try:
+                api.load_model(self.full_model, name, state=1, zoom=0, quiet=1)
+                api.disable(name)
+                return options.pairs(api, owner, name)
+            finally:
+                api.delete(name)
+
+    def _ca_pairs(self, api, owner, mobile, chain):
         target = self._anchors(self.model, "First structure", chain)
         atoms = self._anchors(api.get_model(mobile, state=1), "Candidate", chain)
         if len(atoms) == len(target) and all(
@@ -243,33 +260,39 @@ class RowReferenceAlignment(ReversibleAlignment):
     def __init__(self):
         super().__init__()
         self.key = None
+        self.summary = ""
 
-    def sync(self, api, owner, reference, products, *, scene=None, center=True, first_chain=None):
+    def sync(self, api, owner, reference, products, *, scene=None, center=True, options=None, entry_id=None):
+        options = options or ReviewAlignment()
         key = None
         if owner and reference:
-            identity = first_chain if isinstance(reference, FirstStructure) else molecule_identity(api, reference)
-            target_id = (reference, identity)
-            key = (owner, molecule_identity(api, owner), target_id)
+            identity = None if isinstance(reference, FirstStructure) else molecule_identity(api, reference)
+            target_id = (reference, identity, options)
+            key = (owner, molecule_identity(api, owner), entry_id, target_id)
         if key == self.key:
             return
         previous_owner = self.owner
         self.restore_transform(api)
         self.key = None
+        self.summary = ""
         if key is None:
             if center and owner and owner == previous_owner:
                 api.center(_scope(owner, ""), state=1, origin=0, animate=0)
             return
-        mobile = _scope(owner, _PROTEIN_CA)
-        if isinstance(reference, FirstStructure):
-            pairs = reference.pairs(api, owner, mobile, first_chain)
-            target = mobile
+        first = isinstance(reference, FirstStructure)
+        target = _scope(owner if first else reference)
+        if first and entry_id == reference.entry_id and reference.saved_pose is not None:
+            # The resumed row is the new anchor. Re-fitting two different motif
+            # selections on that same row would compound the saved transform.
+            matrix = reference.saved_pose
+            summary = "Restored first pose"
         else:
-            target = _scope(reference, _PROTEIN_CA)
-            if min(api.count_atoms(mobile, state=1), api.count_atoms(target, state=1)) < 3:
-                raise ValueError("Both structures need at least three protein Cα atoms")
-            pairs = _protein_pairs(api, mobile, target, owner, reference)
-        rows, refs = zip(*pairs)
-        self.owner, self.delta = owner, fit_rigid_transform(rows, refs).matrix
+            pairs = reference.pairs(api, owner, options) if first else options.pairs(api, owner, reference)
+            rows, refs = zip(*pairs)
+            fit = fit_rigid_transform(rows, refs)
+            matrix = fit.matrix
+            summary = f"{len(pairs)} atoms · RMSD {fit.rmsd_after:.3f} Å"
+        self.owner, self.delta = owner, matrix
         try:
             self.move_products(api, owner, {owner, *products}, scene=scene)
             if center:
@@ -278,6 +301,7 @@ class RowReferenceAlignment(ReversibleAlignment):
             self.restore_transform(api)
             raise
         self.key = key
+        self.summary = summary
 
 
 class ReferenceTrack(ReversibleAlignment):
@@ -333,7 +357,7 @@ class ReferenceTrack(ReversibleAlignment):
         finally:
             api.delete(source)
 
-    def apply(self, api, owner, config, products, *, scene=None, center=True):
+    def apply(self, api, owner, config, products, *, scene=None, center=True, options=None):
         self.suspend(api)
         ref_name = self.name
         ref = _scope(ref_name, "")
@@ -343,14 +367,16 @@ class ReferenceTrack(ReversibleAlignment):
         row = _scope(owner, config["row_selection"] or ("polymer.protein" if protein else "organic"))
         api.enable(ref_name)
         try:
-            if protein:
+            move_row = config["direction"] == "row_to_reference"
+            if move_row and options:
+                pairs = options.pairs(api, owner, ref_name, config["row_selection"])
+            elif protein:
                 ca = " and polymer.protein and name CA"
                 pairs = _protein_pairs(api, row + ca, ref + ca, owner, ref_name)
             else:
                 pairs = ligand_anchor_pairs(_coordinates(api, f"({row}) and not hydro"),
                                             _coordinates(api, f"({ref}) and not hydro"))
             rows, refs = zip(*pairs)
-            move_row = config["direction"] == "row_to_reference"
             fit = fit_rigid_transform(rows, refs) if move_row else fit_rigid_transform(refs, rows)
             self.owner, self.delta = owner, fit.matrix
             self.move_products(
@@ -368,7 +394,7 @@ class ReferenceTrack(ReversibleAlignment):
         except Exception:
             self.suspend(api)
             raise
-        unit = "Cα" if protein else "heavy atoms"
+        unit = "atoms" if move_row and options else ("Cα" if protein else "heavy atoms")
         return f"{len(pairs)} {unit} · RMSD {fit.rmsd_after:.3f} Å"
 
     def restore_view(self, api):
