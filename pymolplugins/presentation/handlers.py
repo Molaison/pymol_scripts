@@ -19,9 +19,12 @@ from .reconciler import SceneReconciler
 BUILTIN_HANDLER_VIEWS = ("overview", "interface", "membrane", "mass", "chain_surface")
 
 
-def quick_view_commands(name, views, radius, mass_chain):
+def quick_view_commands(name, views, radius, mass_chain, *, all_interactions=False):
     """Build the ordered commands for a candidate or its references."""
-    return {view: quick_view_command(view, name, radius, mass_chain) for view in views}
+    return {
+        view: quick_view_command(view, name, radius, mass_chain, all_interactions=all_interactions)
+        for view in views
+    }
 
 
 def prepare_quick_views(api, commands, warnings):
@@ -85,6 +88,7 @@ def _build_command(
         transparency=opts["transparency"],
         nucleic=opts["nucleic"],
         cutoff=opts["cutoff"],
+        all_interactions=opts["all_interactions"],
     )
 
 

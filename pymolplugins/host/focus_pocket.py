@@ -109,7 +109,7 @@ class PocketLayers(QtWidgets.QWidget):
         if hasattr(self, "neighbor_contacts"):
             return
         check = self.neighbor_contacts = QtWidgets.QCheckBox("Contacts between neighbors")
-        check.setToolTip("Also show contacts between the surrounding protein residues inside the pocket radius.")
+        check.setToolTip("Include contacts among all neighbors inside the pocket radius, including ligands.")
         check.toggled.connect(self.pocket.set_neighbor_contacts)
         self.layout().insertWidget(self.layout().indexOf(self.cavities), check)
 

@@ -5,6 +5,12 @@ from pymol.Qt import QtCore, QtWidgets
 
 from .tokens import get_theme
 
+ALL_INTERACTIONS_LABEL = "All interactions within pocket or interface"
+ALL_INTERACTIONS_TIP = (
+    "Show polar contacts, salt bridges and π stacking between all included residues, "
+    "including neighbors on the same chain. Off shows only contacts across the two sides."
+)
+
 
 class ViewLayers(QtWidgets.QWidget):
     """Shared layer options for the view window and saved review recipes."""
@@ -14,6 +20,8 @@ class ViewLayers(QtWidgets.QWidget):
         form = QtWidgets.QFormLayout(self)
         form.setContentsMargins(0, 0, 0, 0)
         self.surface = QtWidgets.QCheckBox("Show surface")
+        self.all_interactions = QtWidgets.QCheckBox(ALL_INTERACTIONS_LABEL)
+        self.all_interactions.setToolTip(ALL_INTERACTIONS_TIP)
         self.transparency = QtWidgets.QSpinBox()
         self.transparency.setRange(0, 95)
         self.transparency.setValue(50)
@@ -43,6 +51,7 @@ class ViewLayers(QtWidgets.QWidget):
         self.chain_hint.hide()
         self.nucleic = QtWidgets.QCheckBox("Show DNA/RNA sticks")
         self.nucleic.setChecked(True)
+        form.addRow(self.all_interactions)
         form.addRow(self.surface)
         form.addRow(self.contacts_only, self.cutoff)
         form.addRow("Surface transparency", self.transparency)
@@ -53,6 +62,7 @@ class ViewLayers(QtWidgets.QWidget):
         by_chain = view == "chain_surface"
         self.setVisible(view in {"overview", "interface", "chain_surface"})
         self.chain_hint.setVisible(by_chain)
+        self.all_interactions.setVisible(view == "interface")
         self.contacts_only.setVisible(by_chain)
         self.cutoff.setVisible(by_chain)
         self.surface.setVisible(not by_chain)
@@ -66,6 +76,8 @@ class ViewLayers(QtWidgets.QWidget):
             "transparency": str(self.transparency.value() / 100),
             "nucleic": self.nucleic.isChecked(),
         }
+        if not self.all_interactions.isHidden() and self.all_interactions.isChecked():
+            options["all_interactions"] = True
         if not self.contacts_only.isHidden() and self.contacts_only.isChecked():
             options["cutoff"] = self.cutoff.value()
         return options

@@ -65,6 +65,7 @@ VIEW_DEFAULT_OPTIONS = {
     "transparency": "0.5",
     "nucleic": "1",
     "cutoff": "",
+    "all_interactions": "0",
 }
 
 
@@ -97,11 +98,12 @@ def encode_review_command(name, *values):
     return name + " " + buffer.getvalue().rstrip("\n")
 
 
-def quick_view_command(view, source, radius=VIEW_DEFAULT_OPTIONS["radius"], mass_chain=None):
+def quick_view_command(view, source, radius=VIEW_DEFAULT_OPTIONS["radius"], mass_chain=None, *,
+                       all_interactions=False):
     if view == "mass":
         return show_preset_command(view, source, binder_chain=mass_chain)
     if view == "interface":
-        return show_preset_command(view, source, radius=radius)
+        return show_preset_command(view, source, radius=radius, all_interactions=all_interactions)
     return show_preset_command(view, source)
 
 
@@ -124,6 +126,7 @@ def show_preset_command(
     transparency=VIEW_DEFAULT_OPTIONS["transparency"],
     nucleic=VIEW_DEFAULT_OPTIONS["nucleic"],
     cutoff=VIEW_DEFAULT_OPTIONS["cutoff"],
+    all_interactions=VIEW_DEFAULT_OPTIONS["all_interactions"],
 ):
     if view not in SHOW_PRESETS and view not in _OVERVIEW_ALIASES:
         raise ValueError("Choose " + ", ".join(SHOW_PRESETS))
@@ -145,6 +148,8 @@ def show_preset_command(
             options += ("surface=1", f"transparency={transparency}")
         if view == "overview" and not as_bool(nucleic):
             options += ("nucleic=0",)
+        if view == "interface" and as_bool(all_interactions):
+            options += ("all_interactions=1",)
     return encode_review_command("pp_view", view, source, *options)
 
 
@@ -164,7 +169,7 @@ def _preset_fields(name, raw):
             defaults[key] = value
         else:
             defaults[keys[index]] = option
-    mode, radius, scope, target, binder, surface, transparency, nucleic, cutoff = defaults.values()
+    mode, radius, scope, target, binder, surface, transparency, nucleic, cutoff, all_interactions = defaults.values()
     if view == "chain_surface":
         return view, source, (_surface_alpha(transparency), _contact_cutoff(cutoff))
     if view == "overview":
@@ -178,6 +183,7 @@ def _preset_fields(name, raw):
             _chain_option(binder),
             as_bool(surface),
             _surface_alpha(transparency),
+            as_bool(all_interactions),
         )
     if view == "mass":
         return view, source, (_chain_option(binder), _chain_option(target))
@@ -338,9 +344,10 @@ def parse_review_command(line, api):
         if binder is not None and binder == target:
             raise ValueError("Binder and target must be different chains")
         return _show_mass, source, (tuple(filter(None, (binder or protein, target))),)
-    if view == "interface" and len(args) in (5, 7):
+    if view == "interface" and len(args) in (5, 7, 8):
         mode, radius, scope, target_id, binder_id = args[:5]
-        surface, transparency = args[5:] or (False, 0.5)
+        surface, transparency = args[5:7] or (False, 0.5)
+        all_interactions = len(args) == 8 and as_bool(args[7])
         if (
             mode not in {"auto", "protein", "ligand"}
             or radius not in {"4", "6"}
@@ -366,6 +373,7 @@ def parse_review_command(line, api):
             scope,
             surface,
             transparency,
+            all_interactions,
         )
     raise ValueError(f"Invalid arguments for {view} preset.")
 
@@ -407,8 +415,8 @@ def prepare_review_command(line, api):
     """Capture PyMOL data on the UI thread and return separate compute and draw calls."""
     action, source, args = parse_review_command(line, api)
     if action is _draw_interface:
-        snapshots, polar_snapshot, scene = _capture_interface(api, source, *args)
-        compute = partial(_compute_interface_view, snapshots, polar_snapshot)
+        contacts, polar_snapshot, scene = _capture_interface(api, source, *args)
+        compute = partial(_compute_interface_view, contacts, polar_snapshot)
         return source, action, compute, partial(_draw_interface, api, source, *scene)
     if action is draw_membrane:
         state, calpha, markers, phosphorus, pdb, chains = _capture_membrane(
@@ -535,7 +543,7 @@ def _typed_contact_pairs(api, first, second, state):
     ):
         typed[kind] = {
             tuple(sorted((a[1], b[1])))
-            for sel1, sel2, cutoff, mode, *_ in specs
+            for sel1, sel2, cutoff, mode, *_ in dict.fromkeys(specs)
             for a, b in find_pairs(api, sel1, sel2, cutoff, mode, state)
         }
     typed["polar_contacts"].difference_update(typed["salt_bridges"])
@@ -560,18 +568,25 @@ def residue_interactions(api, source, model, first_ids, second_ids, state, *, po
     Returns:
         Atom coordinates, contact atom indices, polar pairs, salt pairs and π segments.
     """
+    indices = {atom.index for atom in model.atom}
+    first, second = first_ids & indices, second_ids & indices
+    typed = None
+    if polar and first and second:
+        typed = _typed_contact_pairs(api, _indices(source, first), _indices(source, second), state)
+    return _compute_residue_interactions(model, first, second, typed, stacking)
+
+
+def _compute_residue_interactions(model, first, second, typed, stacking):
     from .view_geometry import aromatic_rings, residue_key, stacking_pairs
 
     by_index = {atom.index: atom for atom in model.atom}
-    first, second = first_ids & by_index.keys(), second_ids & by_index.keys()
     coords = {index: atom.coord for index, atom in by_index.items()}
     endpoints, hydrogen_bonds, salts, stacks = set(), set(), set(), {}
     if not first or not second:
         return coords, endpoints, hydrogen_bonds, salts, []
     sites = {index: residue_key(atom)[:3] for index, atom in by_index.items()}
-    if polar:
+    if typed:
         bonded = {tuple(sorted(model.atom[i].index for i in bond.index)) for bond in model.bond}
-        typed = _typed_contact_pairs(api, _indices(source, first), _indices(source, second), state)
         for kind, pairs in (("polar_contacts", hydrogen_bonds), ("salt_bridges", salts)):
             pairs.update((a, b) for a, b in typed[kind] - bonded if sites[a] != sites[b])
             endpoints.update(index for pair in pairs for index in pair)
@@ -641,7 +656,8 @@ def draw_interface_segments(api, source, polar, salt, pi_pairs, names):
     return layers
 
 
-def _capture_interface(api, source, protein, partners, ligand, radius, scope, surface, transparency):
+def _capture_interface(api, source, protein, partners, ligand, radius, scope, surface, transparency,
+                       all_interactions):
     from .interface_polar import capture_interface_polar
 
     state = api.get_object_state(source) or min(api.get_state(), api.count_states(f"%{source}"))
@@ -656,14 +672,21 @@ def _capture_interface(api, source, protein, partners, ligand, radius, scope, su
         left = _indices(source, left_ids)
         right = _indices(source, right_ids) if right_ids else "none"
         proximity.append((left, right))
-        typed, models = _capture_interactions(api, f"byres ({left})", f"byres ({right})", state)
-        snapshots.append((typed, models))
+        if not all_interactions:
+            snapshots.append(_capture_interactions(api, f"byres ({left})", f"byres ({right})", state))
     if not proximity:
         raise ValueError(f"No interface atoms found within {radius:g} Å")
     focus = "byres (" + " or ".join(f"({part})" for pair in proximity for part in pair) + ")"
+    if all_interactions:
+        model = api.get_model(focus, state)
+        ids = {atom.index for atom in model.atom}
+        typed = _typed_contact_pairs(api, focus, focus, state)
+        contacts = partial(_compute_residue_interactions, model, ids, ids, typed, True)
+    else:
+        contacts = partial(_compute_interface, snapshots)
     pocket = ligand is not None and partners[0][0] == protein
     polar_snapshot = capture_interface_polar(api, source, state, focus, partners)
-    return snapshots, polar_snapshot, (
+    return contacts, polar_snapshot, (
         protein,
         ligand,
         scope,
@@ -695,10 +718,10 @@ def _compute_interface(snapshots):
     return coords, contacts, polar, salt, pi_pairs
 
 
-def _compute_interface_view(snapshots, polar_snapshot):
+def _compute_interface_view(contacts, polar_snapshot):
     from .interface_polar import find_buried_unsatisfied
 
-    return _compute_interface(snapshots), find_buried_unsatisfied(polar_snapshot)
+    return contacts(), find_buried_unsatisfied(polar_snapshot)
 
 
 def _draw_interface(

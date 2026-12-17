@@ -371,11 +371,12 @@ _COMMAND_ROWS = {
     "pp_view": (
         "Open Structure views, toggle Interactive focus, or apply overview, chain_surface, interface, membrane or mass to a loaded object.",
         "pp_view [PRESET, OBJECT [, mode=auto|protein|ligand] [, radius=4|6] "
-        "[, scope=nearby|interacting] [, target_chain=ID] [, binder_chain=ID] [, transparency=0..1] [, cutoff=Å]]",
+        "[, scope=nearby|interacting] [, target_chain=ID] [, binder_chain=ID] [, transparency=0..1] "
+        "[, cutoff=Å] [, all_interactions=0|1]]",
         "pp_view interface, model, radius=6, target_chain=A, binder_chain=B",
         True,
         "Apply pp_view cartoon, OBJECT to clear preset overlays and show a basic view.",
-        ("pp_view focus", "pp_view", "pp_help surface", "pp_help publication"),
+        ("pp_view interface, model, all_interactions=1", "pp_view focus", "pp_view", "pp_help surface", "pp_help publication"),
         ("view", "preset", "interface", "membrane", "mass", "display", "显示预设", "interactive focus"),
     ),
     "pp_review_groups": (

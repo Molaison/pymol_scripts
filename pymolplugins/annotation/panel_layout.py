@@ -336,6 +336,8 @@ def _csv_fields(panel, form):
 
 
 def _quick_views(panel):
+    from pymolplugins.ui.view_controls import ALL_INTERACTIONS_LABEL, ALL_INTERACTIONS_TIP
+
     from .review_view_presets import QUICK_VIEWS
     from .view_popup import review_color_button
 
@@ -371,6 +373,12 @@ def _quick_views(panel):
                 action.setChecked(radius == "4")
                 action.triggered.connect(lambda _checked, value=radius: panel._choose_quick_view("interface", value))
                 panel.interface_radius_actions[radius] = action
+            menu.addSeparator()
+            panel.all_interactions = menu.addAction(ALL_INTERACTIONS_LABEL)
+            panel.all_interactions.setCheckable(True)
+            panel.all_interactions.setToolTip(ALL_INTERACTIONS_TIP)
+            menu.setToolTipsVisible(True)
+            panel.all_interactions.triggered.connect(lambda _: panel._choose_quick_view("interface"))
             button.setMenu(menu)
             button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
         elif name == "mass":

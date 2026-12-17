@@ -105,7 +105,7 @@ class FocusLayer:
                     self.set_product_visible(api, name, kind in kinds or (kind == "atoms" and visible))
 
     def _draw_neighbor_contacts(self, api, radius, replacing):
-        nearby = f"%{self.source} and polymer.protein and not hydro and not (byres ({self.focus_selection}))"
+        nearby = f"%{self.source} and not hydro and not (byres ({self.focus_selection}))"
         pairs = find_pairs(api, nearby, self.focus_selection, radius, 0, self.state)
         indices = {first[1] for first, _ in pairs}
         if not indices:
