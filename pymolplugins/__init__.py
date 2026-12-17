@@ -5,7 +5,7 @@ PyMOL.  Host-only modules import :mod:`pymol` lazily or behind an explicit
 adapter boundary; pure computation lives under :mod:`pymolplugins.core`.
 """
 
-__version__ = "0.28.0"
+__version__ = "0.28.1"
 _installing_default_hooks = False
 
 

@@ -1,5 +1,20 @@
-"""Route arrow keys according to which part of the PyMOL window was clicked."""
+"""Track PyMOL's viewport focus proxy and route keys to the active navigator."""
 import sys
+
+
+def scene_key_target(window, widget):
+    """A click in the viewport can leave Qt keyboard focus in the command line."""
+    if window is None:
+        return False
+    if widget is window:
+        widget = window.focusWidget() or window
+    viewport = getattr(window, "pymolwidget", None)
+    if widget is viewport or widget is window:
+        return True
+    if widget is getattr(window, "lineedit", None):
+        dispatcher = getattr(window, "_pp_navigation_keys", None)
+        return bool(dispatcher and dispatcher.scene_clicked)
+    return viewport is not None and viewport.isAncestorOf(widget)
 
 
 def install_qt_navigation_keys():
@@ -27,7 +42,7 @@ def install_qt_navigation_keys():
                 self.scene_clicked = watched is viewport
             elif event.type() == events.FocusIn and watched is lineedit:
                 self.scene_clicked = False
-            if event.type() != events.KeyPress:
+            if event.type() not in (events.ShortcutOverride, events.KeyPress):
                 return False
             if watched is lineedit and lineedit.text() and not self.scene_clicked:
                 return False
@@ -39,10 +54,13 @@ def install_qt_navigation_keys():
             name = "left" if event.key() == keys.Key_Left else "right"
             if modifier == modifiers.ControlModifier:
                 name = "CTRL-" + name
-            if self.step_navigation(name):
+            action = self.navigation_action(name)
+            if action is not None:
                 event.accept()
+                if event.type() == events.KeyPress:
+                    action()
                 return True
-            if watched is not lineedit or not self.scene_clicked:
+            if event.type() != events.KeyPress or watched is not lineedit or not self.scene_clicked:
                 return False
             # PyMOL's viewport can give keyboard focus to the console. Route
             # scene-origin arrows through the usual native dispatch in that case.
@@ -51,20 +69,19 @@ def install_qt_navigation_keys():
             return True
 
         @staticmethod
-        def step_navigation(name):
+        def navigation_action(name):
             navigation = sys.modules.get("pymolplugins.navigation.commands")
             controller = getattr(navigation, "_CONTROLLER", None)
             if controller is None or not controller.keys_bound:
-                return False
+                return None
             if navigation.cmd.key_mappings.get(name) != controller.installed_key_mappings.get(name):
-                return False
+                return None
             callbacks = {
                 "left": navigation.pp_nav_prev, "right": navigation.pp_nav_next,
                 "CTRL-left": navigation.pp_nav_prev_batch,
                 "CTRL-right": navigation.pp_nav_next_batch,
             }
-            callbacks[name]()
-            return True
+            return callbacks[name]
 
     dispatcher = NavigationKeys(window)
     for widget in (lineedit, viewport):

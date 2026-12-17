@@ -3,7 +3,7 @@
 import sys
 
 # Bump when live toolkit objects cannot be reused across an update.
-RELOAD_PROTOCOL = 4
+RELOAD_PROTOCOL = 5
 
 # Legacy loaders skip their own source. This dependency-free package runs
 # before host.plugin's dependencies, while reload can still roll back.
