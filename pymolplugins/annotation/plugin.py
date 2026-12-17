@@ -9041,7 +9041,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _fixed_reference_frame(self, name, label, color):
         state = cmd.get_object_state(name) or cmd.get_state()
-        options = (self._selected_views(), self._interface_radius, self.all_interactions.isChecked(), self._mass_chain,
+        options = (self._selected_views(), self._interface_radius, self.all_interactions.isChecked(),
+                   self.network_menu.arguments(), self._mass_chain,
                    STATE.view_colors.get("fixed", {}).get(label), color, state)
         return options, cmd.get_coords(f"%{name}", state)
 
@@ -9444,7 +9445,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             chain = None
         try:
             commands = quick_view_commands(name, views, self._interface_radius, chain,
-                                           all_interactions=self.all_interactions.isChecked())
+                                           all_interactions=self.all_interactions.isChecked(),
+                                           **self.network_menu.arguments())
             source, compute, draw = prepare_quick_views(cmd, commands, self._view_jobs.warnings)
         except ValueError as exc:
             raise ValueError(f"Reference {request.label} · {exc}") from exc
@@ -9487,7 +9489,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
             views = (line.base_view_id, *line.overlays)
             commands = quick_view_commands(owner, views, self._interface_radius, self._mass_chain,
-                                           all_interactions=self.all_interactions.isChecked())
+                                           all_interactions=self.all_interactions.isChecked(),
+                                           **self.network_menu.arguments())
             if owner in STATE.managed_objects:
                 _candidate_bundles.check_command_references(owner, enumerate(commands.values(), 1))
             source, compute, draw = prepare_quick_views(cmd, commands, self._view_jobs.warnings)

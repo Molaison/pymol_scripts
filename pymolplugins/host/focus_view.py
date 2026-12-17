@@ -14,7 +14,7 @@ from pymolplugins.interactions.interface_atoms import draw_buried_unsatisfied, i
 from pymolplugins.presentation.interface_polar import capture_interface_polar, find_buried_unsatisfied
 from pymolplugins.presentation.presets import (
     _capture_interactions, _compute_interface, _indices, draw_interface_contacts, interface_partners,
-    residue_interactions,
+    capture_network, residue_interactions,
 )
 from pymolplugins.presentation.selections import POCKET_LIGAND
 from pymolplugins.presentation.view_geometry import residue_key
@@ -40,6 +40,7 @@ class FocusLayer:
     frame_selection: str
     ligand_selection: str
     source_signature: tuple
+    contact_seeds: dict
     buried_count: int = 0
     surface: str = ""
     surface_shape: tuple = ()
@@ -84,18 +85,20 @@ class FocusLayer:
         for kind, name in self.contact_layers.items():
             self.set_product_visible(api, name, kind in kinds)
 
-    def show_neighbor_contacts(self, api, radius, kinds):
+    def show_neighbor_contacts(self, api, radius, kinds, *, neighbors=True, network=0, backbone=False):
         kinds = set(kinds) - {"buried_unsatisfied_polar"}
         cache = getattr(self, "_neighbor_contacts", None)
-        if kinds and (cache is None or cache[0] != radius):
-            layers = self._draw_neighbor_contacts(api, radius, cache[1].get("atoms") if cache else None)
+        key = (radius, neighbors, network, backbone, kinds)
+        if kinds and (cache is None or cache[0] != key):
+            data = self._neighbor_data(api, radius, kinds, neighbors, network, backbone)
+            layers = self._draw_neighbor_contacts(api, data, cache[1].get("atoms") if cache else None, network)
             if cache is not None:
                 for name in cache[1].values():
                     self.set_product_visible(api, name, False)
                     api.delete(name)
                     self.copy_indices.pop(name, None)
                     self.names.remove(name)
-            self._neighbor_contacts = cache = radius, layers
+            self._neighbor_contacts = cache = key, layers
         if cache is not None:
             layers = cache[1]
             visible = bool(kinds.intersection(layers))
@@ -104,16 +107,31 @@ class FocusLayer:
                 if name in existing:
                     self.set_product_visible(api, name, kind in kinds or (kind == "atoms" and visible))
 
-    def _draw_neighbor_contacts(self, api, radius, replacing):
+    def _neighbor_data(self, api, radius, kinds, neighbors, network, backbone):
         nearby = f"%{self.source} and not hydro and not (byres ({self.focus_selection}))"
+        base = ({}, set(), set(), set(), [])
+        if neighbors:
+            base = self._local_neighbors(api, nearby, radius, kinds)
+        if not network:
+            return base
+        seeds = set().union(*(self.contact_seeds[kind] for kind in kinds))
+        compute = capture_network(api, nearby, self.state, lambda: base, network, backbone,
+                                  seeds=seeds, kinds=kinds)
+        return compute()
+
+    def _local_neighbors(self, api, nearby, radius, kinds):
         pairs = find_pairs(api, nearby, self.focus_selection, radius, 0, self.state)
         indices = {first[1] for first, _ in pairs}
         if not indices:
-            return {}
+            return {}, set(), set(), set(), []
         neighbors = f"(byres ({_indices(self.source, indices)})) and not hydro and alt ''+A"
         model = api.get_model(neighbors, self.state)
         ids = {atom.index for atom in model.atom}
-        coords, endpoints, polar, salts, pi = residue_interactions(api, self.source, model, ids, ids, self.state)
+        return residue_interactions(api, self.source, model, ids, ids, self.state,
+                                    stacking="pi_stacks" in kinds, kinds=kinds)
+
+    def _draw_neighbor_contacts(self, api, data, replacing, network):
+        coords, endpoints, polar, salts, pi = data
         names, copies = [], {}
         prefix = f"{self.copies[0]}_neighbor"
         try:
@@ -124,7 +142,12 @@ class FocusLayer:
             if extra:
                 name = api.get_unused_name(f"{prefix}_contact_atoms")
                 names.append(name)
-                copies[name] = _copy_residues(api, name, _indices(self.source, extra), self.state, 0.15)
+                selection = _indices(self.source, extra)
+                if network:
+                    selection = interface_atom_sticks(f"byres ({selection})", selection)
+                    if shown:
+                        selection = f"({selection}) and not ({_indices(self.source, shown)})"
+                copies[name] = _copy_residues(api, name, selection, self.state, 0.15)
                 api.show("nonbonded", f"%{name}")
                 util.cbc(f"%{name}", _self=api)
                 util.cnc(f"%{name}", _self=api)
@@ -141,7 +164,14 @@ class FocusLayer:
         if camera == "center":
             api.center(self.focus_selection, state=self.state, animate=0.25)
         elif camera == "frame":
-            api.zoom(self.frame_selection, 4, state=self.state, complete=1, animate=0.3)
+            selection = self.frame_selection
+            cache = getattr(self, "_neighbor_contacts", None)
+            if cache:
+                atoms = cache[1].get("atoms")
+                if atoms and atoms in api.get_names("objects", enabled_only=1):
+                    extra = _indices(self.source, self.copy_indices[atoms].values())
+                    selection = f"({selection}) or ({extra})"
+            api.zoom(selection, 4, state=self.state, complete=1, animate=0.3)
 
     def pocket_wall(self):
         wall = f"%{self.source} and polymer"
@@ -342,8 +372,11 @@ def draw_focus(api, prefix, source, index, state, residue):
         raise
     _, chain, resi, resn = residue
     label = f"{source} / {chain or '–'} / {resn} {resi}"
+    polar_ids = {i for pair in polar for i in pair}
+    salt_ids = {i for pair in salt for i in pair}
+    seeds = {"polar_contacts": polar_ids, "salt_bridges": salt_ids, "pi_stacks": endpoints - polar_ids - salt_ids}
     return FocusLayer(
         source, state, residue, label, names, copy_indices, (len(polar), len(salt), len(pi)),
         layers, focus, f"({focus}) or ({surrounding})",
-        ligand, molecule_signature(api, source), buried_count=len(buried),
+        ligand, molecule_signature(api, source), seeds, buried_count=len(buried),
     )

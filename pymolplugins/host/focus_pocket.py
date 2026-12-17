@@ -10,14 +10,15 @@ from pymolplugins.presentation.selections import CandidateCavity
 from pymolplugins.scene.signatures import molecule_signature
 from pymolplugins.ui.panel_style import apply_style
 from pymolplugins.ui.tokens import LIGHT_THEME
-from pymolplugins.ui.view_controls import CavityControls
+from pymolplugins.ui.view_controls import CavityControls, InteractionNetworkMenu
 from pymolplugins.ui.view_jobs import CavityJobs
 from pymolplugins.core.pymol_display import display_updates
 
 from .workspace import _check_settings, window_settings
 
 
-_DEFAULTS = {"radius": 5.0, "transparency": 0.7, "facing": True, "neighbor_contacts": False}
+_DEFAULTS = {"radius": 5.0, "transparency": 0.7, "facing": True, "neighbor_contacts": False,
+             "network": 0, "backbone": False}
 _LAYERS = {"surface": "Pocket surface", "ligand": "Ligand surface", "voids": "Void points"}
 _SHOW_ALL_SETTING = "interactive_focus/show_all_pockets"
 if "_POCKETS" not in globals():
@@ -63,6 +64,10 @@ class PocketLayers(QtWidgets.QWidget):
             self.checks[kind] = check
             layout.addWidget(check)
         self.cavities = CavityControls(self, on_toggle=pocket.set_void_layer, compact=True)
+        self.network_menu = InteractionNetworkMenu(self, pocket.options["network"], pocket.options["backbone"])
+        self.network_button = self.network_menu.button(compact=True)
+        self.network_menu.changed.connect(lambda: pocket.set_network(**self.network_menu.arguments()))
+        layout.addWidget(self.network_button)
         layout.addWidget(self.cavities)
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
@@ -111,7 +116,7 @@ class PocketLayers(QtWidgets.QWidget):
         check = self.neighbor_contacts = QtWidgets.QCheckBox("Contacts between neighbors")
         check.setToolTip("Include contacts among all neighbors inside the pocket radius, including ligands.")
         check.toggled.connect(self.pocket.set_neighbor_contacts)
-        self.layout().insertWidget(self.layout().indexOf(self.cavities), check)
+        self.layout().insertWidget(self.layout().indexOf(self.network_button), check)
 
 
 class FocusPocket:
@@ -236,6 +241,12 @@ class FocusPocket:
         self.update()
         self.api.refresh_wizard()
 
+    def set_network(self, network, backbone):
+        self.options["network"] = network
+        self.set_option("backbone", backbone)
+        self.update()
+        self.api.refresh_wizard()
+
     def set_option(self, key, value):
         self.options[key] = value
         self.session["pocket_options"] = dict(self.options)
@@ -294,9 +305,12 @@ class FocusPocket:
 
     def _draw_neighbor_contacts(self, layer):
         wizard = self.wizard_ref()
-        kinds = wizard.contact_kinds() if wizard and self.options.get("neighbor_contacts") else ()
+        neighbors = self.options["neighbor_contacts"]
+        network = self.options["network"]
+        kinds = wizard.contact_kinds() if wizard and (neighbors or network) else ()
         try:
-            layer.show_neighbor_contacts(self.api, self.options["radius"], kinds)
+            layer.show_neighbor_contacts(self.api, self.options["radius"], kinds, neighbors=neighbors,
+                                         network=network, backbone=self.options["backbone"])
         except Exception as error:
             self.notes.append(f"{layer.source} · Contacts between neighbors: {error}")
 

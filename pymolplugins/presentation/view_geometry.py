@@ -4,6 +4,8 @@ from collections import defaultdict
 
 import numpy as np
 
+STACKING_CUTOFF = 5.5
+
 
 HYDROPHOBIC = frozenset("ALA CYS PHE ILE LEU MET VAL TRP TYR".split())
 _RING_NAMES = {
@@ -77,7 +79,7 @@ def stacking_pairs(first, second):
         for b, nb, ib in second:
             delta = b - a
             distance = np.linalg.norm(delta)
-            if not 2.5 <= distance <= 5.5:
+            if not 2.5 <= distance <= STACKING_CUTOFF:
                 continue
             angle = abs(np.dot(na, nb))
             offset = min(np.linalg.norm(delta - np.dot(delta, n) * n) for n in (na, nb))

@@ -19,10 +19,10 @@ from .reconciler import SceneReconciler
 BUILTIN_HANDLER_VIEWS = ("overview", "interface", "membrane", "mass", "chain_surface")
 
 
-def quick_view_commands(name, views, radius, mass_chain, *, all_interactions=False):
+def quick_view_commands(name, views, radius, mass_chain, **interface_options):
     """Build the ordered commands for a candidate or its references."""
     return {
-        view: quick_view_command(view, name, radius, mass_chain, all_interactions=all_interactions)
+        view: quick_view_command(view, name, radius, mass_chain, **interface_options)
         for view in views
     }
 
@@ -76,20 +76,7 @@ def _build_command(
             opts[key] = defaults[key]
         if key in obj.metadata:
             opts[key] = obj.metadata[key]
-    return show_preset_command(
-        view_id,
-        obj.name,
-        mode=opts["mode"],
-        radius=opts["radius"],
-        scope=opts["scope"],
-        target_chain=opts["target_chain"],
-        binder_chain=opts["binder_chain"],
-        surface=opts["surface"],
-        transparency=opts["transparency"],
-        nucleic=opts["nucleic"],
-        cutoff=opts["cutoff"],
-        all_interactions=opts["all_interactions"],
-    )
+    return show_preset_command(view_id, obj.name, **opts)
 
 
 def make_preset_view_handler(

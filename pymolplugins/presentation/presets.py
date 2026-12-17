@@ -19,6 +19,7 @@ from pymolplugins.interactions.interface_atoms import (
     draw_buried_unsatisfied,
     show_interface_sticks,
 )
+from .contact_network import network_depth, residue_contacts
 from .membrane import MembraneNotice, draw_membrane, estimate_membrane
 from .reference_style import AppearanceSnapshot, reference_color
 from .selections import CandidateCavity, LIPID_SELECTION, POCKET_LIGAND, POCKET_PROTEIN, chain_selection
@@ -66,6 +67,8 @@ VIEW_DEFAULT_OPTIONS = {
     "nucleic": "1",
     "cutoff": "",
     "all_interactions": "0",
+    "network": "0",
+    "backbone": "0",
 }
 
 
@@ -98,12 +101,12 @@ def encode_review_command(name, *values):
     return name + " " + buffer.getvalue().rstrip("\n")
 
 
-def quick_view_command(view, source, radius=VIEW_DEFAULT_OPTIONS["radius"], mass_chain=None, *,
-                       all_interactions=False):
+def quick_view_command(view, source, radius=VIEW_DEFAULT_OPTIONS["radius"], mass_chain=None,
+                       **interface_options):
     if view == "mass":
         return show_preset_command(view, source, binder_chain=mass_chain)
     if view == "interface":
-        return show_preset_command(view, source, radius=radius, all_interactions=all_interactions)
+        return show_preset_command(view, source, radius=radius, **interface_options)
     return show_preset_command(view, source)
 
 
@@ -127,6 +130,8 @@ def show_preset_command(
     nucleic=VIEW_DEFAULT_OPTIONS["nucleic"],
     cutoff=VIEW_DEFAULT_OPTIONS["cutoff"],
     all_interactions=VIEW_DEFAULT_OPTIONS["all_interactions"],
+    network=VIEW_DEFAULT_OPTIONS["network"],
+    backbone=VIEW_DEFAULT_OPTIONS["backbone"],
 ):
     if view not in SHOW_PRESETS and view not in _OVERVIEW_ALIASES:
         raise ValueError("Choose " + ", ".join(SHOW_PRESETS))
@@ -150,6 +155,11 @@ def show_preset_command(
             options += ("nucleic=0",)
         if view == "interface" and as_bool(all_interactions):
             options += ("all_interactions=1",)
+        depth = network_depth(network) if view == "interface" else 0
+        if depth:
+            options += (f"network={depth}",)
+            if as_bool(backbone):
+                options += ("backbone=1",)
     return encode_review_command("pp_view", view, source, *options)
 
 
@@ -169,21 +179,25 @@ def _preset_fields(name, raw):
             defaults[key] = value
         else:
             defaults[keys[index]] = option
-    mode, radius, scope, target, binder, surface, transparency, nucleic, cutoff, all_interactions = defaults.values()
+    surface = defaults["surface"]
+    transparency = defaults["transparency"]
+    target, binder = defaults["target_chain"], defaults["binder_chain"]
     if view == "chain_surface":
-        return view, source, (_surface_alpha(transparency), _contact_cutoff(cutoff))
+        return view, source, (_surface_alpha(transparency), _contact_cutoff(defaults["cutoff"]))
     if view == "overview":
-        return view, source, (as_bool(surface), _surface_alpha(transparency), as_bool(nucleic))
+        return view, source, (as_bool(surface), _surface_alpha(transparency), as_bool(defaults["nucleic"]))
     if view == "interface":
         return view, source, (
-            mode,
-            radius,
-            scope,
+            defaults["mode"],
+            defaults["radius"],
+            defaults["scope"],
             _chain_option(target),
             _chain_option(binder),
             as_bool(surface),
             _surface_alpha(transparency),
-            as_bool(all_interactions),
+            defaults["all_interactions"],
+            defaults["network"],
+            defaults["backbone"],
         )
     if view == "mass":
         return view, source, (_chain_option(binder), _chain_option(target))
@@ -344,10 +358,11 @@ def parse_review_command(line, api):
         if binder is not None and binder == target:
             raise ValueError("Binder and target must be different chains")
         return _show_mass, source, (tuple(filter(None, (binder or protein, target))),)
-    if view == "interface" and len(args) in (5, 7, 8):
+    if view == "interface" and len(args) in (5, 7, 8, 10):
         mode, radius, scope, target_id, binder_id = args[:5]
         surface, transparency = args[5:7] or (False, 0.5)
-        all_interactions = len(args) == 8 and as_bool(args[7])
+        all_interactions = len(args) >= 8 and as_bool(args[7])
+        network, backbone = (network_depth(args[8]), as_bool(args[9])) if len(args) == 10 else (0, False)
         if (
             mode not in {"auto", "protein", "ligand"}
             or radius not in {"4", "6"}
@@ -374,6 +389,8 @@ def parse_review_command(line, api):
             surface,
             transparency,
             all_interactions,
+            network,
+            backbone,
         )
     raise ValueError(f"Invalid arguments for {view} preset.")
 
@@ -529,7 +546,7 @@ def _indices(source, ids):
     return f"%{source} and index " + "+".join(str(i) for i in sorted(set(ids)))
 
 
-def _typed_contact_pairs(api, first, second, state):
+def _typed_contact_pairs(api, first, second, state, kinds=None):
     from pymolplugins.interactions.contact_queries import (
         find_pairs,
         hydrogen_bond_specs,
@@ -547,6 +564,8 @@ def _typed_contact_pairs(api, first, second, state):
             for a, b in find_pairs(api, sel1, sel2, cutoff, mode, state)
         }
     typed["polar_contacts"].difference_update(typed["salt_bridges"])
+    if kinds is not None:
+        return {kind: pairs for kind, pairs in typed.items() if kind in kinds}
     return typed
 
 
@@ -555,7 +574,7 @@ def _capture_interactions(api, first, second, state):
     return _typed_contact_pairs(api, first, second, state), models
 
 
-def residue_interactions(api, source, model, first_ids, second_ids, state, *, polar=True, stacking=True):
+def residue_interactions(api, source, model, first_ids, second_ids, state, *, polar=True, stacking=True, kinds=None):
     """Find typed contacts between distinct residues in one coordinate model.
 
     Args:
@@ -572,35 +591,28 @@ def residue_interactions(api, source, model, first_ids, second_ids, state, *, po
     first, second = first_ids & indices, second_ids & indices
     typed = None
     if polar and first and second:
-        typed = _typed_contact_pairs(api, _indices(source, first), _indices(source, second), state)
-    return _compute_residue_interactions(model, first, second, typed, stacking)
+        typed = _typed_contact_pairs(api, _indices(source, first), _indices(source, second), state, kinds)
+    return residue_contacts(model, first, second, typed, stacking)
 
 
-def _compute_residue_interactions(model, first, second, typed, stacking):
-    from .view_geometry import aromatic_rings, residue_key, stacking_pairs
+def capture_network(api, selection, state, base_contacts, depth, backbone, *, seeds=(), kinds=None):
+    """Freeze native contacts on the UI thread and traverse them during geometry computation."""
+    selection = f"({selection}) and not hydro"
+    model = api.get_model(selection, state)
+    ids = {atom.index for atom in model.atom}
+    blocked = set()
+    if not backbone:
+        main_chain = f"({selection}) and polymer.protein and name N+CA+C+O+OXT"
+        blocked = {index for _, index in api.index(main_chain)}
+    typed = _typed_contact_pairs(api, selection, selection, state, kinds)
+    stacking = kinds is None or "pi_stacks" in kinds
 
-    by_index = {atom.index: atom for atom in model.atom}
-    coords = {index: atom.coord for index, atom in by_index.items()}
-    endpoints, hydrogen_bonds, salts, stacks = set(), set(), set(), {}
-    if not first or not second:
-        return coords, endpoints, hydrogen_bonds, salts, []
-    sites = {index: residue_key(atom)[:3] for index, atom in by_index.items()}
-    if typed:
-        bonded = {tuple(sorted(model.atom[i].index for i in bond.index)) for bond in model.bond}
-        for kind, pairs in (("polar_contacts", hydrogen_bonds), ("salt_bridges", salts)):
-            pairs.update((a, b) for a, b in typed[kind] - bonded if sites[a] != sites[b])
-            endpoints.update(index for pair in pairs for index in pair)
-    if stacking:
-        rings = list(aromatic_rings(model))
-        left = [ring for ring in rings if first.intersection(ring[2])]
-        right = [ring for ring in rings if second.intersection(ring[2])]
-        for a, b, a_ids, b_ids in stacking_pairs(left, right):
-            if sites[a_ids[0]] == sites[b_ids[0]]:
-                continue
-            key = tuple(sorted((tuple(sorted(a_ids)), tuple(sorted(b_ids)))))
-            stacks.setdefault(key, (a, b))
-            endpoints.update(a_ids + b_ids)
-    return coords, endpoints, hydrogen_bonds, salts, list(stacks.values())
+    def compute():
+        base = base_contacts()
+        return residue_contacts(model, ids, ids, typed, stacking, base=base,
+                                seeds=base[1].union(seeds), backbone=blocked, depth=depth)
+
+    return compute
 
 
 def _cylinders(api, source, kind, pairs, color, radius, dash, *, zoom=-1):
@@ -657,7 +669,7 @@ def draw_interface_segments(api, source, polar, salt, pi_pairs, names):
 
 
 def _capture_interface(api, source, protein, partners, ligand, radius, scope, surface, transparency,
-                       all_interactions):
+                       all_interactions, network, backbone):
     from .interface_polar import capture_interface_polar
 
     state = api.get_object_state(source) or min(api.get_state(), api.count_states(f"%{source}"))
@@ -681,9 +693,11 @@ def _capture_interface(api, source, protein, partners, ligand, radius, scope, su
         model = api.get_model(focus, state)
         ids = {atom.index for atom in model.atom}
         typed = _typed_contact_pairs(api, focus, focus, state)
-        contacts = partial(_compute_residue_interactions, model, ids, ids, typed, True)
+        contacts = partial(residue_contacts, model, ids, ids, typed, True)
     else:
         contacts = partial(_compute_interface, snapshots)
+    if network:
+        contacts = capture_network(api, f"%{source}", state, contacts, network, backbone)
     pocket = ligand is not None and partners[0][0] == protein
     polar_snapshot = capture_interface_polar(api, source, state, focus, partners)
     return contacts, polar_snapshot, (
@@ -696,6 +710,7 @@ def _capture_interface(api, source, protein, partners, ligand, radius, scope, su
         pocket,
         surface,
         transparency,
+        network,
     )
 
 
@@ -725,17 +740,14 @@ def _compute_interface_view(contacts, polar_snapshot):
 
 
 def _draw_interface(
-    api, source, protein, ligand, scope, state, focus, proximity, pocket, surface, transparency, data
+    api, source, protein, ligand, scope, state, focus, proximity, pocket, surface, transparency, network, data
 ):
     from pymol import util
 
     (coords, contacts, polar, salt, pi_pairs), buried = data
-    residues = (
-        focus
-        if scope == "nearby"
-        else ("byres (" + _indices(source, contacts) + ")" if contacts else "none")
-    )
     endpoints = _indices(source, contacts) if contacts else "none"
+    frame = f"({focus}) or (byres ({endpoints}))" if network else focus
+    residues = frame if scope == "nearby" else f"byres ({endpoints})"
     buried_atoms = _indices(source, buried) if buried else "none"
     api.show("cartoon", f"%{source} and polymer.protein")
     if ligand is None:
@@ -744,6 +756,11 @@ def _draw_interface(
     sticks = show_interface_sticks(
         api, f"({residues}) and ({protein})", endpoints, buried_atoms
     )
+    if network:
+        extra = f"(byres ({endpoints})) and not polymer.protein and not hydro"
+        api.show("sticks", extra)
+        api.show("nonbonded", extra)
+        util.cnc(extra, _self=api)
     util.cnc(sticks, _self=api)
     if ligand:
         api.show("sticks", ligand)
@@ -754,7 +771,7 @@ def _draw_interface(
     if surface:
         _surface_overlay(api, source, f"({focus}) and ({protein})", state, transparency, "interface")
     if not camera_fixed.get():
-        api.zoom(focus, 5, state=state)
+        api.zoom(frame, 5, state=state)
     print(
         f"Interface: {len(polar)} polar contacts, {len(salt)} salt bridges, {len(pi_pairs)} π stacks"
     )

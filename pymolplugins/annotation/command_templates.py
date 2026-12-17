@@ -25,7 +25,8 @@ CORE_VIEW_PRESETS = ("overview", "interface_detail", "membrane_layer", "mass_res
 def viewing_preset(name, object_name, api, *, reference_name="", reference_object="",
                    target_chain=None, binder_chain=None, reference_chain=None,
                    interface_mode="auto", contact_radius="4", sidechain_scope="nearby",
-                   surface="0", transparency="0.5", nucleic="1", all_interactions=False):
+                   surface="0", transparency="0.5", nucleic="1", all_interactions=False,
+                   network=0, backbone=False):
     """Build an editable, candidate-scoped recipe from the loaded structure."""
     if name not in VIEW_PRESETS:
         raise ValueError("Choose a viewing preset")
@@ -33,7 +34,8 @@ def viewing_preset(name, object_name, api, *, reference_name="", reference_objec
         raise ValueError("Open a candidate structure first")
     if name in CORE_VIEW_PRESETS:
         return _review_viewing_preset(name, target_chain, binder_chain, interface_mode,
-                                      contact_radius, sidechain_scope, surface, transparency, nucleic, all_interactions)
+                                      contact_radius, sidechain_scope, surface, transparency, nucleic,
+                                      all_interactions=all_interactions, network=network, backbone=backbone)
     if name.startswith("reference_"):
         return _reference_preset(name, object_name, api, reference_name, reference_object,
                                  target_chain, binder_chain, reference_chain)
@@ -48,7 +50,7 @@ def viewing_preset(name, object_name, api, *, reference_name="", reference_objec
 
 
 def _review_viewing_preset(name, target_chain, binder_chain, mode, radius, scope, surface, transparency,
-                           nucleic, all_interactions):
+                           nucleic, **interface_options):
     from .review_view_presets import show_preset_command
 
     if name == "overview":
@@ -57,7 +59,7 @@ def _review_viewing_preset(name, target_chain, binder_chain, mode, radius, scope
         note = "Chain-colored cartoon with ligand sticks and optional surface or nucleic-acid sticks."
     elif name == "interface_detail":
         command = show_preset_command("interface", "{object}", mode, radius, scope, target_chain, binder_chain,
-                                      surface=surface, transparency=transparency, all_interactions=all_interactions)
+                                      surface=surface, transparency=transparency, **interface_options)
         note = ("Teal dashes: polar contacts. Thick pink dashes: salt bridges. "
                 "Blue beads: pi stacking. Cyan dots: accessible recesses. Violet dots: enclosed voids. "
                 "Orange spheres: buried unsatisfied polar atoms (when present).")

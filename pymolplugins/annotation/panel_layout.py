@@ -336,7 +336,7 @@ def _csv_fields(panel, form):
 
 
 def _quick_views(panel):
-    from pymolplugins.ui.view_controls import ALL_INTERACTIONS_LABEL, ALL_INTERACTIONS_TIP
+    from pymolplugins.ui.view_controls import ALL_INTERACTIONS_LABEL, ALL_INTERACTIONS_TIP, InteractionNetworkMenu
 
     from .review_view_presets import QUICK_VIEWS
     from .view_popup import review_color_button
@@ -379,6 +379,9 @@ def _quick_views(panel):
             panel.all_interactions.setToolTip(ALL_INTERACTIONS_TIP)
             menu.setToolTipsVisible(True)
             panel.all_interactions.triggered.connect(lambda _: panel._choose_quick_view("interface"))
+            panel.network_menu = InteractionNetworkMenu(menu)
+            menu.addMenu(panel.network_menu)
+            panel.network_menu.changed.connect(lambda: panel._choose_quick_view("interface"))
             button.setMenu(menu)
             button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
         elif name == "mass":

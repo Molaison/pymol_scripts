@@ -1,7 +1,7 @@
 """Shared visibility controls for the two pocket-cavity layers."""
 
 from pymol import cmd
-from pymol.Qt import QtCore, QtWidgets
+from pymol.Qt import QtCore, QtGui, QtWidgets
 
 from .tokens import get_theme
 
@@ -10,6 +10,59 @@ ALL_INTERACTIONS_TIP = (
     "Show polar contacts, salt bridges and π stacking between all included residues, "
     "including neighbors on the same chain. Off shows only contacts across the two sides."
 )
+
+
+class InteractionNetworkMenu(QtWidgets.QMenu):
+    """Select how far to extend the contacts shown by a pocket view."""
+
+    changed = QtCore.Signal()
+
+    def __init__(self, parent, network=0, backbone=False):
+        super().__init__(parent)
+        group_class = getattr(QtWidgets, "QActionGroup", None) or QtGui.QActionGroup
+        self.depths = group_class(self)
+        for depth, label in ((0, "Off"), (1, "1 step"), (2, "2 steps"), (3, "3 steps"),
+                             ("all", "Full network")):
+            action = self.addAction(label)
+            self.depths.addAction(action)
+            action.setData(depth)
+            action.setCheckable(True)
+            action.setChecked(depth == network)
+        self.addSeparator()
+        self.backbone = self.addAction("Propagate through backbone")
+        self.backbone.setCheckable(True)
+        self.backbone.setChecked(backbone)
+        self.backbone.setToolTip("Off stops each path at a protein backbone atom.")
+        self.setToolTipsVisible(True)
+        self.triggered.connect(self._update_title)
+        self._update_title()
+
+    def arguments(self):
+        return {"network": self.depths.checkedAction().data(), "backbone": self.backbone.isChecked()}
+
+    def _update_title(self):
+        active = self.depths.checkedAction()
+        self.backbone.setEnabled(bool(active.data()))
+        label = active.text()
+        if active.data() and self.backbone.isChecked():
+            label += " + backbone"
+        self.setTitle("Interaction network · " + label)
+        self.changed.emit()
+
+    def button(self, *, compact=False):
+        button = QtWidgets.QPushButton(self.parentWidget())
+        button.setMenu(self)
+        button.setToolTip("Follow contacts outward from the displayed interactions, one residue per step.")
+
+        def update_label():
+            label = self.title()
+            if compact:
+                label = label.replace("Interaction network", "Network").replace("Full network", "Full")
+            button.setText(label)
+
+        update_label()
+        self.changed.connect(update_label)
+        return button
 
 
 class ViewLayers(QtWidgets.QWidget):
@@ -22,6 +75,8 @@ class ViewLayers(QtWidgets.QWidget):
         self.surface = QtWidgets.QCheckBox("Show surface")
         self.all_interactions = QtWidgets.QCheckBox(ALL_INTERACTIONS_LABEL)
         self.all_interactions.setToolTip(ALL_INTERACTIONS_TIP)
+        self.network_menu = InteractionNetworkMenu(self)
+        self.network_button = self.network_menu.button()
         self.transparency = QtWidgets.QSpinBox()
         self.transparency.setRange(0, 95)
         self.transparency.setValue(50)
@@ -52,6 +107,7 @@ class ViewLayers(QtWidgets.QWidget):
         self.nucleic = QtWidgets.QCheckBox("Show DNA/RNA sticks")
         self.nucleic.setChecked(True)
         form.addRow(self.all_interactions)
+        form.addRow(self.network_button)
         form.addRow(self.surface)
         form.addRow(self.contacts_only, self.cutoff)
         form.addRow("Surface transparency", self.transparency)
@@ -63,6 +119,7 @@ class ViewLayers(QtWidgets.QWidget):
         self.setVisible(view in {"overview", "interface", "chain_surface"})
         self.chain_hint.setVisible(by_chain)
         self.all_interactions.setVisible(view == "interface")
+        self.network_button.setVisible(view == "interface")
         self.contacts_only.setVisible(by_chain)
         self.cutoff.setVisible(by_chain)
         self.surface.setVisible(not by_chain)
@@ -78,6 +135,8 @@ class ViewLayers(QtWidgets.QWidget):
         }
         if not self.all_interactions.isHidden() and self.all_interactions.isChecked():
             options["all_interactions"] = True
+        if not self.network_button.isHidden():
+            options.update(self.network_menu.arguments())
         if not self.contacts_only.isHidden() and self.contacts_only.isChecked():
             options["cutoff"] = self.cutoff.value()
         return options

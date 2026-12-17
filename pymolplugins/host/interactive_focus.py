@@ -164,7 +164,7 @@ class InteractiveFocus(Wizard):
         for layer in self.layers.values():
             layer.show_contacts(self.cmd, _CONTACT_LEVELS[level][1])
         pocket = pocket_for(self)
-        if pocket.options.get("neighbor_contacts"):
+        if pocket.options["neighbor_contacts"] or pocket.options["network"]:
             pocket.update()
         self.cmd.refresh_wizard()
 

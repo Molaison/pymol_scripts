@@ -818,7 +818,8 @@ def pp_view(preset="", object_name="", mode=VIEW_DEFAULT_OPTIONS["mode"],
             transparency=VIEW_DEFAULT_OPTIONS["transparency"],
             nucleic=VIEW_DEFAULT_OPTIONS["nucleic"],
             cutoff=VIEW_DEFAULT_OPTIONS["cutoff"],
-            all_interactions=VIEW_DEFAULT_OPTIONS["all_interactions"]):
+            all_interactions=VIEW_DEFAULT_OPTIONS["all_interactions"],
+            network=VIEW_DEFAULT_OPTIONS["network"], backbone=VIEW_DEFAULT_OPTIONS["backbone"]):
     """Open Structure views, toggle Interactive focus, or apply a structure view."""
     preset = str(preset).strip().lower()
     if not preset:
@@ -836,7 +837,7 @@ def pp_view(preset="", object_name="", mode=VIEW_DEFAULT_OPTIONS["mode"],
         raise ValueError("Specify a loaded object, or open the picker with pp_view.")
     ensure_cavity_renderer()
     command = show_preset_command(preset, object_name, mode, radius, scope, target_chain, binder_chain,
-                                  surface, transparency, nucleic, cutoff, all_interactions)
+                                  surface, transparency, nucleic, cutoff, all_interactions, network, backbone)
     scene, reconciler = shared_preset_engine()
     scene.prune_missing(cmd)
     if object_name in scene or reconciler.has_snapshot(object_name):
