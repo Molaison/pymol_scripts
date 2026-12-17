@@ -416,12 +416,15 @@ def _review_page(panel):
     panel.reference_follows_view_cb = QtWidgets.QCheckBox("Apply View style to references", view_popup.content)
     panel.reference_follows_view_cb.setToolTip("Apply the selected preset to each visible reference and display it as a translucent overlay.")
     view_layout.addWidget(panel.reference_follows_view_cb)
-    panel.fixed_camera_cb = QtWidgets.QCheckBox("Keep camera fixed", view_popup.content)
-    panel.fixed_camera_cb.setToolTip(
-        "Frame the first candidate, then keep your latest rotation, pan and zoom "
-        "when switching candidates or applying views. Reference alignment stays active."
+    panel.switch_focus = QtWidgets.QComboBox(view_popup.content)
+    panel.switch_focus.setAccessibleName("Focus on switch")
+    panel.switch_focus.setToolTip(
+        "Frame the target after alignment. Interface follows the View partner and radius settings. "
+        "None keeps your camera after the first candidate. Auto lets views and commands move it."
     )
-    view_layout.addWidget(panel.fixed_camera_cb)
+    panel.switch_focus.activated.connect(panel._choose_switch_focus)
+    view_popup.aboutToShow.connect(panel._fill_switch_focus)
+    view_layout.addWidget(_row(QtWidgets.QLabel("Focus on switch"), panel.switch_focus))
     panel.align_to_first_cb = QtWidgets.QCheckBox("Align to first structure", view_popup.content)
     panel.align_to_first_cb.setToolTip(
         "Superpose imported candidates on the first displayed structure using matched protein Cα atoms. "

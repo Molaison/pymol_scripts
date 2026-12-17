@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from pymol.Qt import QtCore
 
-class _CavityCompletion(QtCore.QObject):
+class _Completion(QtCore.QObject):
     ready = QtCore.Signal(object)
 
 
@@ -14,7 +14,7 @@ class CavityJobs:
         self.is_current, self._cavity_status = is_current, status
         self.on_finished = on_finished
         self.cavity_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pymol-cavity")
-        self._cavity_completion = _CavityCompletion(parent)
+        self._cavity_completion = _Completion(parent)
         connection = getattr(QtCore.Qt, "ConnectionType", QtCore.Qt)
         self._cavity_completion.ready.connect(self._advance_cavity, connection.QueuedConnection)
         self.cavity_job = None
@@ -67,10 +67,21 @@ class ViewJobs(CavityJobs):
         self.panel = panel
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pymol-review-view")
         self.timer = QtCore.QTimer(panel)
-        self.timer.setInterval(20)
+        self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._advance)
+        self._completion = _Completion(panel)
+        connection = getattr(QtCore.Qt, "ConnectionType", QtCore.Qt)
+        self._completion.ready.connect(self._computed, connection.QueuedConnection)
         self.queue = deque()
         self.job = None
+        self._after_draw = None
+
+    def after_draw(self, callback):
+        """Run once after this view queue, before any slow cavity follow-up."""
+        if self.job is None and not self.queue and not self.timer.isActive():
+            callback()
+        else:
+            self._after_draw = callback
 
     def start(self, identity, recipes, *, title="", warnings=(), exclusive=False):
         self.cancel()
@@ -86,6 +97,7 @@ class ViewJobs(CavityJobs):
 
     def cancel(self):
         self.timer.stop()
+        self._after_draw = None
         self.cancel_cavity()
         self.queue.clear()
         if self.job is not None:
@@ -98,7 +110,7 @@ class ViewJobs(CavityJobs):
             return
         if recipe not in self.queue:
             self.queue.append(recipe)
-        if not self.timer.isActive():
+        if self.job is None and not self.timer.isActive():
             self.title = title
             self._status(f"{title} · preparing…")
             self.timer.start()
@@ -111,6 +123,16 @@ class ViewJobs(CavityJobs):
     def _status(self, message, tooltip=""):
         self.panel.quick_view_status.setText(message)
         self.panel.quick_view_status.setToolTip(tooltip or message)
+
+    def _notify_ready(self, future):
+        try:
+            self._completion.ready.emit(future)
+        except RuntimeError:
+            pass  # The parent may close while a worker finishes.
+
+    def _computed(self, future):
+        if self.job is not None and self.job[0] is future:
+            self._advance()
 
     def _advance(self):
         if not self.is_current(self.identity):
@@ -131,7 +153,9 @@ class ViewJobs(CavityJobs):
                 if compute is None:
                     notice = self.draw(owner, source, action, draw, None, self.exclusive)
                 else:
-                    self.job = (self.pool.submit(compute), owner, source, action, draw)
+                    future = self.pool.submit(compute)
+                    self.job = (future, owner, source, action, draw)
+                    future.add_done_callback(self._notify_ready)
             if notice is not None:
                 self.notice = notice
         except Exception as exc:
@@ -139,8 +163,15 @@ class ViewJobs(CavityJobs):
             message = f"{self.title or 'Saved view'} skipped · {detail.splitlines()[0]}"
             print(f"Structure Annotator: {message}")
             self.warnings.append(message)
-        if self.job is None and not self.queue:
+        if self.job is not None:
+            return
+        if self.queue:
+            self.timer.start()
+        else:
             self.timer.stop()
+            callback, self._after_draw = self._after_draw, None
+            if callback is not None:
+                callback()
             if self.cavity_job is None:
                 message = self.warnings[-1] if self.warnings else ""
                 if self.notice is not None:

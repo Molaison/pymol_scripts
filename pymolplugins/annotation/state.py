@@ -65,7 +65,6 @@ _REVIEW_CHECKBOX_PREFERENCES = {
     "auto_advance": "auto_advance_cb",
     "antibody_cdrs": "antibody_cdrs_cb",
     "reference_follows_view": "reference_follows_view_cb",
-    "fixed_camera": "fixed_camera_cb",
     "align_to_first": "align_to_first_cb",
     "keep_previous": "keep_previous_cb",
     "prefer_gz": "prefer_gz_cb",

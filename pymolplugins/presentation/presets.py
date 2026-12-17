@@ -219,10 +219,14 @@ def _source_object(api, source):
     return source
 
 
+def _organic_ligand(source):
+    return f"%{source} and organic and not ({LIPID_SELECTION})"
+
+
 def interface_partners(api, source, mode="auto", target=None, binder=None):
     """Resolve protein chains or the organic ligand forming the displayed interface."""
     protein = f"%{source} and polymer.protein"
-    ligand = f"%{source} and organic and not ({LIPID_SELECTION})"
+    ligand = _organic_ligand(source)
     if mode == "ligand" or (mode == "auto" and binder is None and api.count_atoms(ligand)):
         pairs = (
             [(target or protein, ligand)]
@@ -246,6 +250,43 @@ def interface_partners(api, source, mode="auto", target=None, binder=None):
         ),
         None,
     )
+
+
+def _contact_sides(first, second, radius):
+    left = f"({first}) and not elem H"
+    right = f"({second}) and not elem H"
+    return f"({left}) within {radius:g} of ({right})", f"({right}) within {radius:g} of ({left})"
+
+
+def focus_candidate(api, source, mode, radius, references=()):
+    """Frame the requested target in the current orientation without changing its style."""
+    selection = f"%{source}"
+    padding = 5
+    if mode == "reference":
+        if not references:
+            raise ValueError("No visible reference")
+        selection = " or ".join(f"%{name}" for name in references)
+    elif mode.startswith("chain:"):
+        selection = _chain_arg(source, mode, api)
+    elif mode == "ligand":
+        selection = _organic_ligand(source)
+        padding = 3
+    elif mode in ("interface", "protein", "pocket"):
+        source = _source_object(api, source)
+        partner_mode = {"interface": "auto", "protein": "protein", "pocket": "ligand"}[mode]
+        pairs, ligand = interface_partners(api, source, partner_mode)
+        if not pairs:
+            raise ValueError("No protein–ligand pair" if ligand else "No interface partners")
+        sides = [
+            f"({side})" for first, second in pairs
+            for side in _contact_sides(first, second, float(radius))
+        ]
+        selection = "byres (" + " or ".join(sides) + ")"
+    elif mode != "structure":
+        raise ValueError("Choose a focus target")
+    if not api.count_atoms(selection):
+        raise ValueError("No matching atoms")
+    api.zoom(selection, padding, state=-1, animate=0)
 
 
 def parse_review_command(line, api):
@@ -600,8 +641,7 @@ def _capture_interface(api, source, protein, partners, ligand, radius, scope, su
     state = api.get_object_state(source) or min(api.get_state(), api.count_states(f"%{source}"))
     proximity, snapshots = [], []
     for first, second in partners:
-        left = f"(({first}) and not elem H) within {radius:g} of (({second}) and not elem H)"
-        right = f"(({second}) and not elem H) within {radius:g} of (({first}) and not elem H)"
+        left, right = _contact_sides(first, second, radius)
         # Freeze the two spatial selections once for contacts, polar capture, and draw.
         left_ids = [atom.index for atom in api.get_model(left, state).atom]
         if not left_ids:

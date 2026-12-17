@@ -332,6 +332,17 @@ class SceneReconciler:
     def snapshot_for(self, name: str) -> Optional[AppearanceSnapshot]:
         return self._snapshots.get(name)
 
+    def view_intact(self, api, name: str, snapshot: AppearanceSnapshot) -> bool:
+        """Check the identity and visibility of an already rendered molecule and its layers."""
+        if snapshot is None or snapshot is not self._refresh_baseline_snapshot(api, name):
+            return False
+        visible = _enabled_objects(api)
+        meta = self._derived_meta.get(name, {})
+        return name in visible and all(
+            child in visible and self._matches_derived_meta(api, child, meta.get(child))
+            for child in self._reconciler_derived.get(name, ())
+        )
+
     def apply_color_overrides(
         self,
         api,

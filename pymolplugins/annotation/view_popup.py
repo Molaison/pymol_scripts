@@ -3,6 +3,30 @@
 from pymol.Qt import QtWidgets
 
 
+FOCUS_TARGETS = (
+    ("None · Keep current camera", "none"),
+    ("Auto · Follow View and commands", "auto"),
+    ("Whole candidate", "structure"),
+    ("Interface", "interface"),
+    ("Protein–protein interface", "protein"),
+    ("Ligand", "ligand"),
+    ("Ligand pocket", "pocket"),
+    ("Visible references", "reference"),
+)
+
+
+def fill_focus_targets(combo, mode, chains):
+    """Keep a selected chain across rows even if it is missing on this row."""
+    combo.clear()
+    for title, key in FOCUS_TARGETS:
+        combo.addItem(title, key)
+    for chain in chains:
+        combo.addItem(f"Chain {chain or '(blank)'}", "chain:" + chain)
+    if mode.startswith("chain:") and combo.findData(mode) < 0:
+        combo.addItem(f"Chain {mode[6:] or '(blank)'} (missing)", mode)
+    combo.setCurrentIndex(max(0, combo.findData(mode)))
+
+
 def review_color_button(panel):
     button = QtWidgets.QToolButton(panel.quick_views)
     button.setText("Color…")

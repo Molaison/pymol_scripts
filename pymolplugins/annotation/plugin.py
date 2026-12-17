@@ -2550,6 +2550,8 @@ def _load_current_structure(*, trust_materialized: bool = False) -> str:
             cmd.set_view(previous, animate=0)
         raise
     STATE.camera_source = (STATE.source_mode, _active_source_reference())
+    if not restoring and _panel is not None and not _panel._closed:
+        _panel._schedule_switch_focus()
     return loaded
 
 
@@ -2570,7 +2572,7 @@ def _display_current_structure(*, trust_materialized: bool) -> str:
         raise RuntimeError(f"failed to load structure at index {STATE.index}")
     if _panel is not None and not _panel._closed:
         try:
-            _panel._start_candidate_views(*views)
+            _panel._start_candidate_views(*views, switching=True)
         except Exception:
             print("Structure Annotator: could not start the optional view.")
             traceback.print_exc()
@@ -5995,6 +5997,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._reference_tracks = {}
         self._reference_results = {}
         self._fixed_reference_appearances = {}
+        self._fixed_reference_frames = {}
         _panel_presentation_engine(self)
         self._initial_camera = None
         self._protect_restored_view = False
@@ -6178,8 +6181,15 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _load_review_preferences(self):
         from pymolplugins.host.workspace import window_settings
+        from .view_popup import FOCUS_TARGETS
 
         self._preference_settings = window_settings()
+        settings = self._preference_settings
+        fixed = settings.value(_REVIEW_PREFERENCES_PREFIX + "fixed_camera", STATE.fixed_camera, type=bool)
+        default_focus = "none" if fixed else "auto"
+        mode = settings.value(_REVIEW_PREFERENCES_PREFIX + "switch_focus", default_focus, type=str)
+        self._switch_focus = mode if mode.startswith("chain:") or mode in dict(FOCUS_TARGETS).values() else default_focus
+        STATE.fixed_camera = self._switch_focus != "auto"
         defaults = {"save_on_label_click": True, **_REVIEW_VIEW_PREFERENCE_DEFAULTS}
         self._review_preferences = dict(defaults)
         fields = _REVIEW_CHECKBOX_PREFERENCES.keys() | _REVIEW_ACTION_PREFERENCES.keys() | _REVIEW_SPIN_PREFERENCES.keys()
@@ -9010,14 +9020,41 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 references.append((name, label, reference_color(index)))
         return references
 
-    def _restore_fixed_reference_views(self):
+    def _fixed_reference_frame(self, name, label, color):
+        state = cmd.get_object_state(name) or cmd.get_state()
+        options = (self._selected_views(), self._interface_radius, self._mass_chain,
+                   STATE.view_colors.get("fixed", {}).get(label), color, state)
+        return options, cmd.get_coords(f"%{name}", state)
+
+    def _reusable_fixed_references(self):
+        if not (STATE.current_object and self._quick_view and self._review_preferences["reference_follows_view"]):
+            return set()
+        if _bundle_view_for_index(STATE.index) is not self._last_bundle_view:
+            return set()
+        import numpy as np
+
+        keep = set()
+        for name, label, color in self._fixed_reference_objects():
+            frame = self._fixed_reference_frames.get(name)
+            snapshot = self._fixed_reference_appearances.get(name)
+            if not frame or not self._reference_visible(label) or not self._reconciler.view_intact(cmd, name, snapshot):
+                continue
+            options, coords = self._fixed_reference_frame(name, label, color)
+            if options == frame[0] and coords is not None and np.array_equal(coords, frame[1]):
+                keep.add(name)
+        return keep
+
+    def _restore_fixed_reference_views(self, keep=()):
         _, reconciler = _panel_presentation_engine(self)
         for name, appearance in list(self._fixed_reference_appearances.items()):
+            if name in keep:
+                continue
             if reconciler.has_snapshot(name) or name in reconciler.scene:
                 reconciler.restore_object(cmd, name)
             elif appearance is not None:
                 appearance.restore(cmd, name)
-        self._fixed_reference_appearances.clear()
+            self._fixed_reference_appearances.pop(name)
+            self._fixed_reference_frames.pop(name, None)
 
     def _edit_view_colors(self):
         from .view_color_widgets import choose_structure_colors
@@ -9307,7 +9344,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         enabled = set(cmd.get_names("objects", enabled_only=1))
         return [
             (owner, ReferenceView(name, label, color))
-            for name, label, color in self._fixed_reference_objects() if name in enabled
+            for name, label, color in self._fixed_reference_objects()
+            if name in enabled and name not in self._fixed_reference_appearances
         ]
 
     def _toggle_reference_view(self, enabled):
@@ -9418,6 +9456,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 raise
             if track is None:
                 self._fixed_reference_appearances[name] = reconciler.snapshot_for(name)
+                self._fixed_reference_frames[name] = self._fixed_reference_frame(name, request.label, request.color)
             self._mark_element_sticks(name, any(map(view_preserves_heteroatom_colors, views)))
 
         return source, request, compute, show
@@ -9631,18 +9670,23 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 reconciler.restore_object(cmd, source)
             self._quick_view_source = None
 
-    def _start_candidate_views(self, recipes=(), warnings=()):
+    def _start_candidate_views(self, recipes=(), warnings=(), *, switching=False):
+        from pymolplugins.core.pymol_display import display_updates
         from .bundle_view import BundleViewRequest, clear_bundle_legend
         from .review_view_presets import QUICK_VIEWS
 
         if not hasattr(self, "_view_jobs"):
             return
-        self._clear_antibody_view()
-        self._restore_view_colors()
-        self._element_stick_sources = set()
-        self._suspend_reference_tracks()
-        self._restore_fixed_reference_views()
-        self._restore_quick_view()
+        keep = self._reusable_fixed_references() if switching else set()
+        # Match the draw transaction: transient view cleanup must not create
+        # one native undo session per restored atom setting.
+        with display_updates(cmd):
+            self._clear_antibody_view()
+            self._restore_view_colors()
+            self._element_stick_sources = keep.intersection(getattr(self, "_element_stick_sources", ()))
+            self._suspend_reference_tracks()
+            self._restore_fixed_reference_views(keep)
+            self._restore_quick_view()
         warning = _sync_row_reference_alignment()
         alignment_available = _first_alignment_available()
         self.align_to_first_cb.setEnabled(alignment_available)
@@ -9759,6 +9803,52 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._sync_active_mode_chips()
         if STATE.current_object:
             self._start_candidate_views()
+
+    def _fill_switch_focus(self):
+        from .view_popup import fill_focus_targets
+
+        owner = STATE.current_object
+        chains = cmd.get_chains(f"%{owner} and polymer.protein") if owner else ()
+        fill_focus_targets(self.switch_focus, self._switch_focus, chains)
+
+    def _choose_switch_focus(self, index):
+        mode = self.switch_focus.itemData(index)
+        if not mode:
+            return
+        self._switch_focus = mode
+        self._preference_settings.setValue(_REVIEW_PREFERENCES_PREFIX + "switch_focus", mode)
+        self._save_review_preference("fixed_camera", mode != "auto")
+        self._initial_camera = None
+        self._schedule_switch_focus()
+
+    def _schedule_switch_focus(self):
+        mode, owner = self._switch_focus, STATE.current_object
+        if mode in ("none", "auto") or not owner or self.comparison.pocket.track.active:
+            return
+        self._initial_camera = None
+        before = tuple(cmd.get_view())
+
+        def focus():
+            if self._switch_focus != mode or owner != STATE.current_object or tuple(cmd.get_view()) != before:
+                return
+            from pymolplugins.presentation.presets import focus_candidate
+
+            try:
+                refs = self._visible_reference_names(owner) if mode == "reference" else ()
+                focus_candidate(cmd, owner, mode, self._interface_radius, refs)
+            except Exception as exc:
+                if not isinstance(exc, ValueError):
+                    traceback.print_exc()
+                self.status_label.set_transient(f"Focus {mode} skipped · {exc}")
+
+        self._view_jobs.after_draw(focus)
+
+    def _visible_reference_names(self, owner):
+        enabled = set(cmd.get_names("objects", enabled_only=1))
+        names = [name for name, _, _ in self._fixed_reference_objects() if name in enabled]
+        names.extend(track.name for track in self._reference_tracks.values()
+                     if track.owner == owner and track.name in enabled and track.loaded(cmd, track.key))
+        return names
 
     def _fill_alignment_chains(self):
         combo = self.alignment_chain_combo
@@ -9954,7 +10044,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.save_on_label_click_cb.setChecked(bool(STATE.save_on_label_click))
         self.antibody_cdrs_cb.setChecked(self._review_preferences["antibody_cdrs"])
         self.reference_follows_view_cb.setChecked(self._review_preferences["reference_follows_view"])
-        self.fixed_camera_cb.setChecked(STATE.fixed_camera)
         self.align_to_first_cb.setChecked(STATE.align_to_first)
         self.show_source_row_action.setChecked(bool(STATE.show_source_row))
         self.show_file_status_action.setChecked(bool(STATE.show_file_status))
