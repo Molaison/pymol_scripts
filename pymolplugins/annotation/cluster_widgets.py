@@ -15,7 +15,7 @@ from .panel_style import apply_style
 
 
 class ClusterTable(QtCore.QAbstractTableModel):
-    headers = ("Cluster", "Members", "Representative", "Score")
+    headers = ("Cluster", "Members", "Representative", "Source", "Score")
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -42,7 +42,8 @@ class ClusterTable(QtCore.QAbstractTableModel):
             return None
         cluster = self.rows[index.row()]
         score = "—" if cluster.score is None else f"{cluster.score:.6g}"
-        return (self.numbers[cluster.key], len(cluster.members), cluster.label, score)[index.column()]
+        return (self.numbers[cluster.key], len(cluster.members), cluster.label,
+                cluster.source or "All sources", score)[index.column()]
 
 
 class ClusterDialog(QtWidgets.QDialog):
@@ -80,6 +81,12 @@ class ClusterDialog(QtWidgets.QDialog):
         self.sequence = _combo((("Read from structure", ""), *((name, name) for name in self.columns)))
         if "sequence" in self.columns and all(row.metadata.get("sequence") for row in self.rows):
             self.sequence.setCurrentIndex(self.sequence.findData("sequence"))
+        source_columns = (("No source grouping", ""), *((name, name) for name in self.columns))
+        self.source_column = _combo(source_columns)
+        for preferred in ("source_method", "model_type", "structure_source", "source"):
+            if preferred in self.columns:
+                self.source_column.setCurrentIndex(self.source_column.findData(preferred))
+                break
         self.chain = QtWidgets.QLineEdit()
         self.ligand_names = QtWidgets.QLineEdit()
         self.ligand_names.setPlaceholderText("Auto, or residue names separated by commas")
@@ -96,6 +103,7 @@ class ClusterDialog(QtWidgets.QDialog):
         self.threads.setRange(1, 32)
         self.threads.setValue(2)
         for label, field in (("Cluster by", self.method), ("Run on", self.location), ("Sequence", self.sequence),
+                             ("Structure source", self.source_column),
                              ("Protein chain", self.chain), ("Minimum sequence identity", self.identity),
                              ("Minimum TM-score", self.tm), ("Coverage on both sides", self.coverage),
                              ("CPU threads", self.threads), ("Ligand residue names", self.ligand_names),
@@ -116,9 +124,13 @@ class ClusterDialog(QtWidgets.QDialog):
             self.score.setEditText(column_expression(sort))
         self.direction = _combo((("Higher is better", True), ("Lower is better", False)))
         self.direction.setCurrentIndex(0 if higher else 1)
+        self.display_mode = _combo((("One per sequence cluster", "sequence"),
+                                    ("One per source", "source")))
         rank.addWidget(QtWidgets.QLabel("Representative score"))
         rank.addWidget(self.score, 1)
         rank.addWidget(self.direction)
+        rank.addWidget(QtWidgets.QLabel("Display"))
+        rank.addWidget(self.display_mode)
         layout.addLayout(rank)
 
         self.table = QtWidgets.QTableView()
@@ -140,9 +152,11 @@ class ClusterDialog(QtWidgets.QDialog):
         self.all = _button("Full list", self._show_all)
         self.representatives = _button("Representatives", self._show_representatives)
         self.members = _button("Members", self._show_members)
+        self.ensemble = _button("Ensemble", self._show_ensemble)
         self.all.setToolTip("Show the full filtered list")
-        self.representatives.setToolTip("Show one representative per cluster. Use ← / → to step through them.")
+        self.representatives.setToolTip("Show representatives using the selected display mode. Use ← / → to step through them.")
         self.members.setToolTip("Show members of the selected cluster. Use ← / → to step through them.")
+        self.ensemble.setToolTip("Add every structure in the selected sequence cluster to Compare mode")
         self.compare = _button("Compare PPI…", self._compare_members)
         self.compare.setToolTip("Compare interface contacts within this cluster using its representative as reference")
         self.table.selectionModel().currentChanged.connect(lambda *_: self._compare_enabled())
@@ -161,7 +175,7 @@ class ClusterDialog(QtWidgets.QDialog):
         execution.addWidget(self.cancel)
         execution.addStretch()
         layout.insertLayout(3, execution)
-        for button in (self.all, self.representatives, self.members, self.compare):
+        for button in (self.all, self.representatives, self.members, self.ensemble, self.compare):
             actions.addWidget(button)
         layout.addLayout(actions)
         apply_style(self, "clusterReview")
@@ -186,6 +200,7 @@ class ClusterDialog(QtWidgets.QDialog):
         self.run.setEnabled(not running)
         self.representatives.setEnabled(not running and self.result is not None)
         self.members.setEnabled(not running and self.result is not None)
+        self.ensemble.setEnabled(not running and self.result is not None)
         self.cancel.setVisible(running)
         self._environment_actions()
         self._compare_enabled()
@@ -291,34 +306,39 @@ class ClusterDialog(QtWidgets.QDialog):
             return
         try:
             score = compile_cluster_score(self.score.currentText(), self.columns)
-            rows = rank_clusters(self.rows, self.result["groups"], score, self.direction.currentData())
+            source_column = self.source_column.currentData() if self.display_mode.currentData() == "source" else ""
+            if self.display_mode.currentData() == "source" and not source_column:
+                raise ValueError("Choose a Structure source column before using One per source.")
+            rows = rank_clusters(self.rows, self.result["groups"], score, self.direction.currentData(), source_column)
         except ValueError as error:
             self.status.setText(str(error))
             return
         if not rows:
             return
-        assignments = self.result["groups"]
-        keys = dict.fromkeys(assignments[row.id] for row in sorted(self.rows, key=lambda row: row.ordinal)
-                             if row.id in assignments)
-        self.model.update(rows, {key: index for index, key in enumerate(keys, 1)})
+        groups = dict.fromkeys(row.group_key for row in rows)
+        numbers = {row.key: index for index, group in enumerate(groups, 1)
+                   for row in rows if row.group_key == group}
+        self.model.update(rows, numbers)
         self.table.selectRow(0)
         skipped = self.result["skipped"]
         missing = sum(row.score is None for row in rows) if score else 0
         positions = self.result.get("pocket_positions")
-        self.status.setText(f"{len(rows):,} clusters · {len(self.result['groups']):,} members"
+        mode = "source representatives" if self.display_mode.currentData() == "source" else "sequence representatives"
+        self.status.setText(f"{len(rows):,} {mode} · {len(groups):,} sequence clusters · {len(self.result['groups']):,} members"
                             + (f" · {len(positions):,} pocket positions" if positions is not None else "")
                             + (f" · {len(skipped):,} skipped" if skipped else "")
                             + (f" · {missing:,} representatives without a score" if missing else ""))
         labels = {row.id: row.display_name for row in self.rows if row.id in skipped}
         reasons = [f"{labels.get(key, key)}: {value}" for key, value in list(skipped.items())[:15]]
         self.status.setToolTip("\n".join(reasons))
-        self._request_view(tuple(row.members[0] for row in rows), "Cluster representatives")
+        title = "Source representatives" if self.display_mode.currentData() == "source" else "Cluster representatives"
+        self._request_view(tuple(row.members[0] for row in rows), title)
 
-    def _request_view(self, ids, title, *, compare=False):
+    def _request_view(self, ids, title, *, compare=False, ensemble=False):
         if not self.is_current():
             self.status.setText("The dataset or filter changed. Reopen Cluster to use the current candidates.")
             return False
-        opened = self.show_view(ids, title, compare=True) if compare else self.show_view(ids, title)
+        opened = self.show_view(ids, title, compare=compare, ensemble=ensemble)
         if not opened:
             self.status.setText("Wait for the current table operation, then try again.")
             return False
@@ -329,6 +349,16 @@ class ClusterDialog(QtWidgets.QDialog):
         if 0 <= row < len(self.model.rows):
             cluster = self.model.rows[row]
             self._request_view(cluster.members, f"Cluster {self.model.numbers[cluster.key]} members")
+
+    def _show_ensemble(self):
+        row = self.table.currentIndex().row()
+        if 0 <= row < len(self.model.rows):
+            cluster = self.model.rows[row]
+            self._request_view(
+                cluster.all_members,
+                f"Cluster {self.model.numbers[cluster.key]} ensemble",
+                ensemble=True,
+            )
 
     def _compare_enabled(self):
         row = self.table.currentIndex().row()

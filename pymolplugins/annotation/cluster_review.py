@@ -24,13 +24,24 @@ from pymolplugins.remote.ssh import SshClient, local_source_file, parse_ssh_path
 @dataclass(frozen=True)
 class RankedCluster:
     key: str
+    group_key: str
     label: str
+    source: str
     members: tuple
+    all_members: tuple
     score: float | None
 
 
-def rank_clusters(entries, assignments, score, higher=True):
-    """Retain the original IDs and rank ties by their source row order."""
+def _source_label(entry, source_column):
+    value = str(entry.metadata.get(source_column, "") or "").strip()
+    if value:
+        return value
+    path = str(entry.source_path or "").replace("\\", "/")
+    return Path(path).name or entry.display_name
+
+
+def rank_clusters(entries, assignments, score, higher=True, source_column=""):
+    """Rank one representative per cluster or per explicit structure source."""
     groups = defaultdict(list)
     values = {}
     for entry in entries:
@@ -44,9 +55,21 @@ def rank_clusters(entries, assignments, score, higher=True):
 
     result = []
     for group, members in groups.items():
-        rows = sorted(members, key=key)
-        result.append((key(rows[0]), RankedCluster(group, rows[0].display_name,
-                       tuple(entry.id for entry in rows), values[rows[0].id])))
+        all_members = tuple(entry.id for entry in members)
+        source_groups = {"": members}
+        if source_column:
+            source_groups = defaultdict(list)
+            for entry in members:
+                label = _source_label(entry, source_column)
+                source_groups[label.casefold()].append(entry)
+
+        for source_key, source_members in source_groups.items():
+            rows = sorted(source_members, key=key)
+            source = "" if not source_column else _source_label(rows[0], source_column)
+            unique_key = group if not source_column else f"{group}\x1f{source_key}"
+            result.append((key(rows[0]) + (source,), RankedCluster(
+                unique_key, group, rows[0].display_name, source,
+                tuple(entry.id for entry in rows), all_members, values[rows[0].id])))
     return [cluster for _, cluster in sorted(result, key=lambda row: row[0])]
 
 

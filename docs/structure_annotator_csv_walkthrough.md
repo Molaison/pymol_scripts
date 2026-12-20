@@ -79,7 +79,7 @@ design_a,structures/model_a.pdb,0.82,典型模式
 
 口袋位置来自当前候选中所有选中配体的重原子邻域并集。每个候选都在同一组位置取序列，链 ID、残基编号和插入码须能对应。缺失位置记为 `-`，与实际残基相差一位。**Max. mismatches** 为 `0` 时按相同序列分组，调高阈值后按 Hamming 距离连边，连通的候选归为同一簇。
 
-在 **Representative score** 选一列或填组合表达式，例如 `ipsae - 0.1 * rmsd`，再选分数越高或越低越好。列名有空格时用反引号。缺失与计算无效的分数排在末尾，同分按原始行序。改分数后点 **Representatives** 可重选代表，不会重跑聚类。选择簇后点 **Members** 查看该簇，**Full list** 返回完整筛选结果。状态栏显示跳过的行数，悬停可看原因。
+在 **Structure source** 选择 CSV 中的来源列，例如 `source_method` 或 `model_type`。该列只影响代表结构的展示，CSV 行仍然独立保留。**One per sequence cluster** 每个序列簇选一个代表，**One per source** 在同一序列簇内按来源各选一个代表。**Representative score** 选一列或填组合表达式，例如 `ipsae - 0.1 * rmsd`，再选分数越高或越低越好。列名有空格时用反引号。缺失与计算无效的分数排在末尾，同分按原始行序。改分数或展示模式后点 **Representatives** 可重选代表，不会重跑聚类。选择簇后点 **Members** 查看当前来源的成员，点 **Ensemble** 把该序列簇的全部来源结构加入 Compare mode，**Full list** 返回完整筛选结果。状态栏显示跳过的行数，悬停可看原因。
 
 聚类后点击 PyMOL 的 3D viewer，按 **← / →** 切换当前显示的结构。选 **Representatives** 时逐个查看代表，选 **Members** 时查看该簇内的成员。聚类结果窗口也支持左右键，**↑ / ↓** 用于选择聚类结果行。
 

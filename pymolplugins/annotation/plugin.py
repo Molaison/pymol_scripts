@@ -6270,7 +6270,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return (not self._closed and STATE.dataset is dataset and STATE.filter_text == query
                     and hidden == hidden_reference_rows(STATE.reference_track))
 
-        def show_view(ids, title, *, compare=False):
+        def show_view(ids, title, *, compare=False, ensemble=False):
             if self._csv_task_id or self._pending_navigation is not None or self._table_mode == "preview":
                 return False
 
@@ -6278,9 +6278,17 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 self.main_tabs.setCurrentWidget(self.review_tab)
                 self.comparison.start_pocket(tuple(STATE.entries), choose_proteins=True)
 
-            self._apply_view(cluster_scope={"ids": ids, "title": title} if title else {},
-                             reference_id=ids[0] if compare else None,
-                             on_applied=open_pocket if compare else None)
+            def open_ensemble():
+                self.main_tabs.setCurrentWidget(self.review_tab)
+                if not self.compare_toggle.isChecked():
+                    self.compare_toggle.setChecked(True)
+                self.comparison.add_entries(ids)
+
+            self._apply_view(
+                cluster_scope={"ids": ids, "title": title} if title else {},
+                reference_id=ids[0] if compare or ensemble else None,
+                on_applied=open_ensemble if ensemble else (open_pocket if compare else None),
+            )
             return bool(self._csv_task_id)
 
         self._cluster_dialog = ClusterDialog(self, rows, dataset.columns, remote, current, show_view,
