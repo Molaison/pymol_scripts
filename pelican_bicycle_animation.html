@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>鹈鹕骑自行车 · 2D SVG 动画</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17324d;
+      --paper: #fffaf0;
+      --sky: #bfe6f5;
+      --sun: #ffd76f;
+      --coral: #f47c67;
+      --teal: #2f9d9a;
+      --mustard: #f3b64b;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-height: 100vh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 20% 15%, rgba(255,255,255,.72), transparent 28%),
+        linear-gradient(135deg, #fff3d4 0%, #f7c9a8 48%, #b8d9ea 100%);
+      font-family: "Atkinson Hyperlegible Next", "Trebuchet MS", sans-serif;
+      color: var(--ink);
+    }
+
+    .stage {
+      width: min(1100px, 94vw);
+      aspect-ratio: 16 / 10;
+      min-height: 520px;
+      overflow: hidden;
+      position: relative;
+      border: 8px solid rgba(255, 250, 240, .8);
+      border-radius: 28px;
+      background: var(--paper);
+      box-shadow: 0 26px 60px rgba(78, 57, 48, .22);
+    }
+
+    svg { width: 100%; height: 100%; display: block; }
+
+    .title {
+      position: absolute;
+      top: 28px;
+      left: 36px;
+      z-index: 2;
+      letter-spacing: .05em;
+      font: 800 clamp(18px, 3vw, 31px)/1.1 "Archivo Black", "Trebuchet MS", sans-serif;
+      color: #244862;
+      text-shadow: 2px 2px 0 rgba(255,255,255,.6);
+    }
+
+    .subtitle {
+      position: absolute;
+      left: 39px;
+      top: 67px;
+      z-index: 2;
+      font-size: clamp(11px, 1.4vw, 15px);
+      letter-spacing: .12em;
+      color: #56718a;
+    }
+
+    .scene { transform-box: fill-box; transform-origin: center; }
+    .bicycle { transform-box: fill-box; transform-origin: center; }
+    .wheel { transform-box: fill-box; transform-origin: center; }
+    .pedal-arm { transform-box: fill-box; transform-origin: 50% 50%; }
+
+    .wheel { animation: spin 1.35s linear infinite; }
+    .pedal-arm { animation: pedal .92s linear infinite; }
+    .pelican { animation: ride-bob .92s ease-in-out infinite; transform-origin: 50% 80%; }
+    .wing-back { animation: wing-flap .92s ease-in-out infinite; transform-origin: 88% 60%; }
+    .wing-front { animation: wing-flap-front .92s ease-in-out infinite; transform-origin: 12% 55%; }
+    .cloud { animation: cloud-drift 22s linear infinite; }
+    .cloud.slow { animation-duration: 32s; animation-delay: -10s; }
+    .road-mark { animation: road-move 1.5s linear infinite; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pedal { to { transform: rotate(360deg); } }
+    @keyframes ride-bob {
+      0%, 100% { transform: translateY(0) rotate(-1deg); }
+      50% { transform: translateY(-4px) rotate(1deg); }
+    }
+    @keyframes wing-flap {
+      0%, 100% { transform: rotate(0deg); }
+      50% { transform: rotate(-9deg) translate(-2px, -5px); }
+    }
+    @keyframes wing-flap-front {
+      0%, 100% { transform: rotate(0deg); }
+      50% { transform: rotate(8deg) translate(2px, 5px); }
+    }
+    @keyframes cloud-drift { from { transform: translateX(-70px); } to { transform: translateX(1100px); } }
+    @keyframes road-move { from { transform: translateX(0); } to { transform: translateX(-100px); } }
+
+    @media (prefers-reduced-motion: reduce) {
+      .wheel, .pedal-arm, .pelican, .wing-back, .wing-front, .cloud, .road-mark { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="stage" aria-label="一只鹈鹕骑自行车穿过海边小镇的二维 SVG 动画">
+    <div class="title">鹈鹕出发啦</div>
+    <div class="subtitle">SEA-SIDE MORNING RIDE</div>
+
+    <svg viewBox="0 0 1000 625" role="img" aria-labelledby="svg-title svg-desc">
+      <title id="svg-title">鹈鹕骑自行车</title>
+      <desc id="svg-desc">一只戴着帽子的鹈鹕骑着蓝绿色自行车，沿着海边道路向右前进。</desc>
+
+      <defs>
+        <linearGradient id="skyGradient" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#8dd4ed" />
+          <stop offset="1" stop-color="#e3f4e9" />
+        </linearGradient>
+        <linearGradient id="waterGradient" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#5bbcc2" />
+          <stop offset="1" stop-color="#8ed6c8" />
+        </linearGradient>
+        <linearGradient id="roadGradient" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#d4a788" />
+          <stop offset="1" stop-color="#b57d6e" />
+        </linearGradient>
+        <filter id="softShadow" x="-20%" y="-20%" width="140%" height="160%">
+          <feGaussianBlur stdDeviation="7" />
+        </filter>
+        <filter id="smallShadow" x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="2.5" />
+        </filter>
+      </defs>
+
+      <!-- sky and sun -->
+      <rect width="1000" height="625" fill="url(#skyGradient)" />
+      <circle cx="836" cy="121" r="55" fill="#ffd76f" opacity=".92" />
+      <circle cx="836" cy="121" r="73" fill="none" stroke="#ffe9a9" stroke-width="4" opacity=".65" />
+      <g class="cloud" fill="#fffaf0" opacity=".78">
+        <path d="M-70 157 C-40 121 8 130 20 160 C43 130 91 138 103 173 H-70 Z" />
+      </g>
+      <g class="cloud slow" fill="#fffaf0" opacity=".6">
+        <path d="M-190 245 C-160 209 -112 218 -100 248 C-77 218 -29 226 -17 261 H-190 Z" />
+      </g>
+
+      <!-- distant coast and water -->
+      <path d="M0 297 C135 279 218 311 331 292 C466 269 578 306 689 288 C815 268 885 291 1000 280 V429 H0Z" fill="#e6e0b4" />
+      <path d="M0 348 C160 330 289 365 423 343 C574 319 729 358 1000 326 V505 H0Z" fill="url(#waterGradient)" />
+      <g fill="none" stroke="#d3f0de" stroke-width="5" opacity=".75">
+        <path d="M70 376 C115 361 159 391 206 376 S298 360 342 377" />
+        <path d="M645 391 C699 375 747 404 802 387 S902 374 956 392" />
+        <path d="M325 448 C368 433 414 459 456 445 S544 432 590 448" />
+      </g>
+
+      <!-- lighthouse and seaside houses -->
+      <g stroke="#244862" stroke-width="4" stroke-linejoin="round">
+        <path d="M89 334 L102 203 H155 L168 334Z" fill="#f5f1d8" />
+        <path d="M96 253 H160" stroke="#f47c67" stroke-width="18" />
+        <path d="M93 306 H165" stroke="#f47c67" stroke-width="18" />
+        <path d="M92 201 H166 L178 186 H80Z" fill="#f47c67" />
+        <rect x="107" y="167" width="45" height="19" rx="4" fill="#ffd76f" />
+        <path d="M115 167 V151 H146 V167" fill="none" />
+      </g>
+      <g stroke="#244862" stroke-width="4" stroke-linejoin="round">
+        <path d="M198 337 V273 L245 234 L292 273 V337Z" fill="#f7d5a5" />
+        <path d="M182 276 L245 220 L308 276" fill="#f47c67" />
+        <rect x="218" y="287" width="29" height="50" rx="3" fill="#8bcbd0" />
+        <rect x="259" y="278" width="21" height="24" fill="#8bcbd0" />
+        <path d="M212 337 V305 H232 V337 M266 337 V305 H286 V337" fill="#e4af75" />
+      </g>
+      <g fill="#f8fcdf" stroke="#244862" stroke-width="3">
+        <path d="M355 338 V289 L397 256 L439 289 V338Z" />
+        <path d="M344 291 L397 243 L450 291" fill="#2f9d9a" />
+        <rect x="377" y="300" width="23" height="38" fill="#f3b64b" />
+        <rect x="413" y="292" width="17" height="18" fill="#8bcbd0" />
+      </g>
+
+      <!-- road -->
+      <path d="M0 438 C205 418 364 442 520 431 C713 417 857 430 1000 413 V625 H0Z" fill="url(#roadGradient)" />
+      <path d="M0 438 C205 418 364 442 520 431 C713 417 857 430 1000 413" fill="none" stroke="#f7ddae" stroke-width="7" />
+      <g class="road-mark" fill="#f8dfb6" opacity=".9">
+        <rect x="52" y="530" width="70" height="9" rx="5" />
+        <rect x="245" y="514" width="70" height="9" rx="5" />
+        <rect x="438" y="503" width="70" height="9" rx="5" />
+        <rect x="631" y="496" width="70" height="9" rx="5" />
+        <rect x="824" y="483" width="70" height="9" rx="5" />
+      </g>
+
+      <!-- ground shadow -->
+      <ellipse cx="540" cy="519" rx="209" ry="22" fill="#5b4c50" opacity=".22" filter="url(#softShadow)" />
+
+      <!-- bicycle -->
+      <g class="bicycle" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <g class="wheel" stroke="#244862">
+          <circle cx="384" cy="479" r="66" stroke-width="7" fill="#fffaf0" opacity=".85" />
+          <circle cx="384" cy="479" r="9" stroke-width="5" fill="#f47c67" />
+          <path d="M384 413 V545 M318 479 H450 M337 432 L431 526 M431 432 L337 526" stroke-width="2.5" opacity=".7" />
+        </g>
+        <g class="wheel" stroke="#244862">
+          <circle cx="684" cy="479" r="66" stroke-width="7" fill="#fffaf0" opacity=".85" />
+          <circle cx="684" cy="479" r="9" stroke-width="5" fill="#f47c67" />
+          <path d="M684 413 V545 M618 479 H750 M637 432 L731 526 M731 432 L637 526" stroke-width="2.5" opacity=".7" />
+        </g>
+        <path d="M384 479 L486 476 L578 479 L684 479 L558 381 L486 476 L430 392" stroke="#2f9d9a" stroke-width="9" />
+        <path d="M578 479 L560 368 M550 366 H588 M430 392 L412 377 M401 376 H435" stroke="#244862" stroke-width="8" />
+        <path d="M558 381 L610 361" stroke="#244862" stroke-width="7" />
+        <circle cx="486" cy="476" r="15" fill="#f3b64b" stroke="#244862" stroke-width="5" />
+        <g class="pedal-arm" stroke="#244862" stroke-width="5">
+          <path d="M486 476 L511 450 M486 476 L460 502" />
+          <path d="M506 445 H524 M453 507 H471" />
+        </g>
+        <path d="M377 410 Q350 389 334 407" stroke="#f47c67" stroke-width="7" />
+      </g>
+
+      <!-- pelican rider -->
+      <g class="pelican">
+        <!-- rear wing -->
+        <path class="wing-back" d="M500 292 C546 256 608 266 635 312 C604 302 586 331 558 348 C540 345 519 326 500 292Z" fill="#e0a443" stroke="#244862" stroke-width="5" />
+        <path d="M523 293 C559 286 585 297 607 317" fill="none" stroke="#f7d77a" stroke-width="8" stroke-linecap="round" />
+
+        <!-- body and neck -->
+        <path d="M465 302 C485 275 522 270 555 291 C584 309 585 354 568 381 C548 409 494 403 470 377 C450 355 449 324 465 302Z" fill="#fffaf0" stroke="#244862" stroke-width="5" />
+        <path d="M510 304 C495 271 502 223 532 194 C553 174 591 182 604 207 C621 239 595 282 569 309" fill="#fffaf0" stroke="#244862" stroke-width="5" />
+
+        <!-- front wing -->
+        <path class="wing-front" d="M478 313 C442 300 415 317 408 345 C430 334 451 354 478 368 C493 359 499 338 478 313Z" fill="#e0a443" stroke="#244862" stroke-width="5" />
+
+        <!-- head, eye, beak -->
+        <path d="M521 207 C530 176 566 164 591 180 C612 194 610 225 594 240 C575 257 540 248 521 230Z" fill="#fffaf0" stroke="#244862" stroke-width="5" />
+        <path d="M591 205 C635 201 692 220 712 243 C683 260 629 258 590 236Z" fill="#f3b64b" stroke="#244862" stroke-width="5" />
+        <path d="M594 236 C629 245 675 244 704 239" fill="none" stroke="#d88148" stroke-width="4" />
+        <circle cx="574" cy="205" r="7" fill="#244862" />
+        <circle cx="576" cy="202" r="2.5" fill="#fffaf0" />
+
+        <!-- cap -->
+        <path d="M524 185 C531 153 565 143 590 161 C598 167 602 177 601 188 C576 176 550 177 524 185Z" fill="#f47c67" stroke="#244862" stroke-width="5" />
+        <path d="M536 164 C539 142 553 129 570 132 C587 135 596 150 596 164" fill="#f47c67" stroke="#244862" stroke-width="5" />
+        <path d="M518 186 Q553 177 603 189" fill="none" stroke="#244862" stroke-width="8" stroke-linecap="round" />
+        <circle cx="570" cy="131" r="5" fill="#f3b64b" stroke="#244862" stroke-width="3" />
+
+        <!-- legs and feet -->
+        <path d="M503 376 L486 447 M538 378 L557 447" stroke="#d88148" stroke-width="8" stroke-linecap="round" />
+        <path d="M474 450 Q488 444 500 451 M548 450 Q559 443 570 451" fill="none" stroke="#d88148" stroke-width="7" stroke-linecap="round" />
+        <path d="M496 301 Q520 316 539 301" fill="none" stroke="#f3b64b" stroke-width="8" stroke-linecap="round" />
+      </g>
+
+      <!-- foreground flowers -->
+      <g stroke="#3d806d" stroke-width="4" stroke-linecap="round">
+        <path d="M80 625 C91 582 94 550 90 521 M90 583 L70 558 M91 568 L113 543" fill="none" />
+        <path d="M872 625 C860 584 861 550 876 514 M868 579 L846 550 M868 564 L896 538" fill="none" />
+      </g>
+      <g fill="#f47c67" stroke="#244862" stroke-width="3">
+        <circle cx="89" cy="516" r="11" /><circle cx="76" cy="525" r="8" /><circle cx="102" cy="525" r="8" />
+        <circle cx="876" cy="509" r="11" /><circle cx="863" cy="518" r="8" /><circle cx="889" cy="518" r="8" />
+      </g>
+      <g fill="#ffd76f" stroke="#244862" stroke-width="3">
+        <circle cx="89" cy="524" r="5" /><circle cx="876" cy="517" r="5" />
+      </g>
+    </svg>
+  </main>
+</body>
+</html>
