@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
+import time
 import traceback
 import uuid
 
@@ -33,6 +35,43 @@ _PRESETS = {
     "Superpose": "super {A}, {B}",
     "RMSD without fitting": "rms_cur {A}, {B}",
 }
+
+_RERUN_HINT = "Run batch disabled (existing outputs) — choose a new output folder and preview to rerun."
+
+
+def _next_output_folder(path):
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    current = Path(raw)
+    name = current.name
+    parent = current.parent
+    match = re.match(r"^(.*)_run(\d+)$", name)
+    if match:
+        stem, number = match.group(1), int(match.group(2)) + 1
+    else:
+        stem, number = name, 2
+    while True:
+        candidate = parent / f"{stem}_run{number}"
+        if not os.path.lexists(native_path(str(candidate))):
+            return str(candidate)
+        number += 1
+
+
+def _format_batch_errors(report):
+    errors = [row for row in report.get("results", ()) if row.get("status") == "failed"]
+    sections = []
+    if report.get("error"):
+        sections.append(str(report["error"]))
+    if errors:
+        noun = "pair" if len(errors) == 1 else "pairs"
+        sections.append(f"{len(errors)} {noun} failed")
+        for err in errors:
+            step = err.get("failed_step") or ""
+            msg = err.get("error") or ""
+            header = f"ID {err['id']}: {step}" if step else f"ID {err['id']}"
+            sections.append(f"{header}\n{msg}" if msg else header)
+    return "\n\n".join(sections)
 
 
 class PairTableModel(QtCore.QAbstractTableModel):
@@ -292,6 +331,10 @@ def _footer(dialog, layout):
     dialog.summary.setAccessibleName("Batch status")
     dialog.summary.setText("Choose inputs, then preview the pairs.")
     dialog.progress = dialog.feedback_bar.progress
+    dialog.progress.setObjectName("batchProgress")
+    dialog.progress.setFixedHeight(16)
+    dialog.progress.setTextVisible(True)
+    dialog.feedback_bar._sync_reserved_metrics()
     dialog.stop_button = dialog.feedback_bar.cancel_button
     layout.addWidget(dialog.feedback_bar)
     dialog.error_box = QtWidgets.QPlainTextEdit()
@@ -304,6 +347,7 @@ def _footer(dialog, layout):
     row = QtWidgets.QHBoxLayout()
     for name, title, callback in (
         ("preview_button", "Preview pairs", dialog.preview),
+        ("new_output_button", "New output folder…", dialog._choose_new_output_folder),
         ("export_button", "Export results", dialog.export_results),
         ("run_button", "Run batch", dialog.run_batch),
     ):
@@ -316,6 +360,7 @@ def _footer(dialog, layout):
             button.setProperty("role", "primary")
         row.addWidget(button)
     layout.addLayout(row)
+    dialog.new_output_button.hide()
     dialog.run_button.setEnabled(False)
     dialog.stop_button.setEnabled(False)
     dialog.stop_button.hide()
@@ -335,6 +380,11 @@ class BatchPage(QtWidgets.QWidget):
         self._last_failed_items = []
         self._last_failed_indices = []
         self._plan_item_indices = ()
+        self._run_started = None
+        self._last_scrolled_row = -1
+        self._pending_review = None
+        self._draft_modified = False
+        self._suppress_draft_flag = False
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pymol-batch-input")
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -354,6 +404,11 @@ class BatchPage(QtWidgets.QWidget):
         self.scope_choice.currentIndexChanged.connect(self._scope_changed)
         self.scope_choice.hide()
         source_row.addWidget(self.source_scope_label, 1)
+        self.switch_review_scope_button = QtWidgets.QPushButton("Switch to review scope")
+        self.switch_review_scope_button.setAutoDefault(False)
+        self.switch_review_scope_button.clicked.connect(self._apply_pending_review_scope)
+        self.switch_review_scope_button.hide()
+        source_row.addWidget(self.switch_review_scope_button)
         self.use_annotator_source = QtWidgets.QPushButton("Use review source")
         self.use_annotator_source.clicked.connect(self._apply_annotator_inputs)
         source_row.addWidget(self.use_annotator_source)
@@ -419,6 +474,7 @@ class BatchPage(QtWidgets.QWidget):
         self._commands_changed()
         install_wheel_guard(self)
         self._pristine = True
+        self._draft_modified = False
 
     def _reveal_recipe(self, expanded):
         if expanded:
@@ -437,6 +493,9 @@ class BatchPage(QtWidgets.QWidget):
         self._refresh_annotator_source()
 
     def _refresh_annotator_source(self):
+        if self._pending_review is not None:
+            self.use_annotator_source.hide()
+            return
         source = self._annotator_inputs
         if source is None:
             self.use_annotator_source.hide()
@@ -448,6 +507,8 @@ class BatchPage(QtWidgets.QWidget):
 
     def _apply_annotator_inputs(self):
         self._pristine = False
+        self._pending_review = None
+        self.switch_review_scope_button.hide()
         current = self.config()
         self.scope_choice.setCurrentIndex(self.scope_choice.findData(""))
         self._set_initial(replace(self._annotator_inputs, output=current.output, commands=current.commands,
@@ -482,27 +543,69 @@ class BatchPage(QtWidgets.QWidget):
             self.b_column.setCurrentText(config.b)
         self._pristine = True
 
+    def _has_active_draft(self):
+        if self.plan is not None or self.runner is not None:
+            return True
+        if self.ids.text().strip() or self.output.text().strip():
+            return True
+        if self.commands.toPlainText().strip() != _PRESETS["Align"]:
+            return True
+        return bool(self._draft_modified)
+
+    def _apply_review_scope(self, source, scopes, preferred, *, activate=False):
+        self._suppress_draft_flag = True
+        try:
+            self.review_source = source
+            self.review_scopes = scopes
+            self.scope_choice.blockSignals(True)
+            self.scope_choice.clear()
+            for title, rows in scopes.items():
+                self.scope_choice.addItem(f"{title} ({len(rows):,})", title)
+            self.scope_choice.addItem("Choose a different source", "")
+            self.scope_choice.setCurrentIndex(self.scope_choice.findData(preferred))
+            self.scope_choice.blockSignals(False)
+            self.scope_choice.show()
+            self.source_scope.show()
+            self.source_scope_label.show()
+            self._scope_changed()
+            if activate:
+                self.workflow.setCurrentIndex(self.workflow.findData("review"))
+                self._mode_changed()
+        finally:
+            self._suppress_draft_flag = False
+
+    def _apply_pending_review_scope(self):
+        if self.busy or self._pending_review is None:
+            return
+        source, scopes, preferred, _activate = self._pending_review
+        self._pending_review = None
+        self.switch_review_scope_button.hide()
+        self._apply_review_scope(source, scopes, preferred, activate=False)
+        self._draft_modified = False
+
     def offer_review(self, source, scopes, preferred, *, activate=False):
         if self.future is not None or (self.runner is not None and self.runner.running):
             self.summary.setText("Finish or stop the current batch, then reopen from the review.")
             return
+        if self._has_active_draft():
+            self.review_source = source
+            self.review_scopes = scopes
+            self._pending_review = (source, scopes, preferred, activate)
+            count = len(scopes.get(preferred, ()))
+            self.source_scope_label.setText(
+                f"Draft preserved · Review scope available: {preferred} ({count:,})"
+            )
+            self.use_annotator_source.hide()
+            self.switch_review_scope_button.setEnabled(True)
+            self.switch_review_scope_button.show()
+            self.source_scope.show()
+            self.source_scope_label.show()
+            return
         pristine = self._pristine
-        self.review_source = source
-        self.review_scopes = scopes
-        self.scope_choice.blockSignals(True)
-        self.scope_choice.clear()
-        for title, rows in scopes.items():
-            self.scope_choice.addItem(f"{title} ({len(rows):,})", title)
-        self.scope_choice.addItem("Choose a different source", "")
-        self.scope_choice.setCurrentIndex(self.scope_choice.findData(preferred))
-        self.scope_choice.blockSignals(False)
-        self.scope_choice.show()
-        self.source_scope.show()
-        self.source_scope_label.show()
-        self._scope_changed()
-        if activate and pristine:
-            self.workflow.setCurrentIndex(self.workflow.findData("review"))
-            self._mode_changed()
+        self._pending_review = None
+        self.switch_review_scope_button.hide()
+        self._apply_review_scope(source, scopes, preferred, activate=activate and pristine)
+        self._draft_modified = False
 
     def _scope_changed(self, *args):
         scope = self.scope_choice.currentData()
@@ -544,6 +647,8 @@ class BatchPage(QtWidgets.QWidget):
         self.review_view.setVisible(review)
         for widget in (self.output_label, self.output_row, self.save_b, self.on_error, self.export_button):
             widget.setVisible(not review)
+        if review:
+            self.new_output_button.hide()
         self.command_section.setVisible(not review)
         locked_review = review and self.scope_choice.currentData() in self.review_scopes
         self.run_button.setText("Create review from this scope" if locked_review
@@ -681,13 +786,18 @@ class BatchPage(QtWidgets.QWidget):
         if self.future is not None or (self.runner is not None and self.runner.running):
             return
         self._pristine = False
+        if not self._suppress_draft_flag:
+            self._draft_modified = True
         self.plan = self.runner = None
+        self._run_started = None
+        self._last_scrolled_row = -1
         self._last_failed_items = []
         self._last_failed_indices = []
         self._plan_item_indices = ()
         feedback_bar = getattr(self, "feedback_bar", None)
         if feedback_bar is not None:
             feedback_bar.clear_action()
+        self.new_output_button.hide()
         if self.model.rows:
             self.model.set_rows([])
         self.run_button.setEnabled(False)
@@ -723,8 +833,10 @@ class BatchPage(QtWidgets.QWidget):
                 self.progress.setRange(0, 1)
                 self.progress.setValue(0)
         self.use_annotator_source.setEnabled(not busy)
+        self.switch_review_scope_button.setEnabled(not busy)
+        self.new_output_button.setEnabled(not busy)
         if busy:
-            footer = (self.preview_button, self.run_button, self.export_button)
+            footer = (self.preview_button, self.new_output_button, self.run_button, self.export_button)
             # Disabling the form or a footer button would otherwise drop
             # keyboard focus (or eject it to a host sibling when docked) while
             # Stop is the only live action, without stealing focus if the user
@@ -776,12 +888,15 @@ class BatchPage(QtWidgets.QWidget):
             return
         self.runner = None
         self.plan = None
+        self._run_started = None
+        self._last_scrolled_row = -1
         self._last_failed_items = []
         self._last_failed_indices = []
         self._plan_item_indices = ()
         feedback_bar = getattr(self, "feedback_bar", None)
         if feedback_bar is not None:
             feedback_bar.clear_action()
+        self.new_output_button.hide()
         self.model.set_rows([])
         self.table.hide()
         self.progress.setRange(0, 1)
@@ -890,6 +1005,41 @@ class BatchPage(QtWidgets.QWidget):
                 self._retry_failed_items,
             )
 
+    def _format_run_summary(self, *, running):
+        total = len(self.plan.items) if self.plan is not None else 0
+        elapsed = (
+            max(0.0, time.monotonic() - self._run_started)
+            if self._run_started is not None
+            else 0.0
+        )
+        parts = [
+            "%s: %d / %d completed, %d failed"
+            % (self.runner.status, self.runner.completed, total, self.runner.failed)
+        ]
+        if running:
+            idx = self.runner.index
+            if 0 <= idx < len(self.runner.results):
+                pair_id = self.runner.results[idx].get("id")
+                if pair_id:
+                    parts.append(f"Pair {pair_id}")
+            if self.runner.step:
+                parts.append(self.runner.step)
+        parts.append(f"{elapsed:.1f} s")
+        return " · ".join(parts)
+
+    def _choose_new_output_folder(self):
+        if self.busy:
+            return
+        next_path = _next_output_folder(self.output.text())
+        if not next_path:
+            self.browse_output()
+            return
+        self.output.setText(next_path)
+        self.summary.setText(
+            f"Output folder set to {Path(next_path).name} — click Preview pairs to re-preview."
+        )
+        self.preview_button.setEnabled(True)
+
     def _start_plan(self, plan, item_indices=()):
         self.error_box.hide()
         runner = BatchRunner(plan, self.cmd, self.execute)
@@ -907,16 +1057,19 @@ class BatchPage(QtWidgets.QWidget):
             else tuple(self._item_original_index(item, idx) for idx, item in enumerate(plan.items))
         )
         self.runner = runner
+        self._run_started = time.monotonic()
+        self._last_scrolled_row = -1
         self._last_failed_items = []
         self._last_failed_indices = []
         feedback_bar = getattr(self, "feedback_bar", None)
         if feedback_bar is not None:
             feedback_bar.clear_action()
+        self.new_output_button.hide()
         self.model.set_rows(self.runner.results)
         self.export_button.setEnabled(False)
         self._busy(True)
         total = len(self.plan.items)
-        status_text = "running: 0 / %d completed, 0 failed" % total
+        status_text = self._format_run_summary(running=True)
         if feedback_bar is not None:
             feedback_bar.set_determinate_progress(
                 0,
@@ -948,15 +1101,16 @@ class BatchPage(QtWidgets.QWidget):
             self.run_timer.stop()
             self._busy(False)
             self.export_button.setEnabled(True)
+            if self.workflow.currentData() != "review":
+                self.new_output_button.show()
+                self.new_output_button.setEnabled(True)
             self._error(exc)
-            self.summary.setText("Batch/report failure")
+            self.summary.setText(f"Batch/report failure · {_RERUN_HINT}")
             return
         self.model.refresh_rows(before, self.runner.index)
         total = len(self.plan.items)
         done = self.runner.completed + self.runner.failed
-        status_text = "%s: %d / %d completed, %d failed" % (
-            self.runner.status, self.runner.completed, total, self.runner.failed
-        )
+        status_text = self._format_run_summary(running=running)
         feedback_bar = getattr(self, "feedback_bar", None)
         if running:
             if feedback_bar is not None:
@@ -967,12 +1121,18 @@ class BatchPage(QtWidgets.QWidget):
                 self.progress.setRange(0, total)
                 self.progress.setValue(done)
                 self.summary.setText(status_text)
+            if 0 <= self.runner.index < self.model.rowCount() and self.runner.index != self._last_scrolled_row:
+                self.table.scrollTo(self.model.index(self.runner.index, 0))
+                self._last_scrolled_row = self.runner.index
             return
         report = self.runner.report()
         self.run_timer.stop()
         self._busy(False)
-        self.summary.setText(status_text)
+        self.summary.setText(f"{status_text} · {_RERUN_HINT}")
         self.export_button.setEnabled(True)
+        if self.workflow.currentData() != "review":
+            self.new_output_button.show()
+            self.new_output_button.setEnabled(True)
         failed_indices = [
             idx for idx, row in enumerate(report["results"])
             if row["status"] == "failed" and idx < len(self.plan.items)
@@ -982,13 +1142,9 @@ class BatchPage(QtWidgets.QWidget):
             self._item_original_index(self.plan.items[idx], idx)
             for idx in failed_indices
         ]
-        errors = [row for row in report["results"] if row["status"] == "failed"]
-        if report["error"]:
-            self.error_box.setPlainText(report["error"])
-            self.error_box.show()
-        elif errors:
-            self.error_box.setPlainText("ID %s: %s\n%s" %
-                                       (errors[0]["id"], errors[0]["failed_step"], errors[0]["error"]))
+        error_text = _format_batch_errors(report)
+        if error_text:
+            self.error_box.setPlainText(error_text)
             self.error_box.show()
         if self._last_failed_items and not report["error"]:
             self._restore_retry_action()
@@ -1111,11 +1267,28 @@ class BatchPage(QtWidgets.QWidget):
             return
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export results", "", "JSON (*.json)")
         if path:
+            target_path = native_path(path)
+            target_dir = os.path.dirname(target_path) or "."
+            tmp_path = None
             try:
-                with open(native_path(path), "w", encoding="utf-8") as handle:
+                fd, tmp_path = tempfile.mkstemp(
+                    prefix=".batch-export-",
+                    suffix=".tmp",
+                    dir=target_dir,
+                )
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     json.dump(self.runner.report(), handle, indent=2, ensure_ascii=False)
                     handle.write("\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp_path, target_path)
+                tmp_path = None
             except Exception as exc:
+                if tmp_path and os.path.lexists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
                 self._error(exc)
 
     def shutdown(self):

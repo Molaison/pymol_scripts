@@ -379,6 +379,8 @@ QTreeWidget#conditionPreview::item {{ min-height: 22px; }}
 QTreeWidget#conditionPreview::item:selected {{ background: {t.surface_selected}; color: {t.text_selected}; }}
 QProgressBar {{ border: 0; background: {t.accent_progress_track}; max-height: 4px; border-radius: 2px; }}
 QProgressBar::chunk {{ background: {t.accent_progress_fill}; border-radius: 2px; }}
+QProgressBar#batchProgress {{ border: 0; background: {t.accent_progress_track}; min-height: 16px; max-height: 16px; border-radius: 4px; text-align: center; color: {t.text_primary}; font-size: 11px; }}
+QProgressBar#batchProgress::chunk {{ background: {t.accent_progress_fill}; border-radius: 4px; }}
 QGroupBox {{
     border: 0; border-top: 1px solid {t.border_subtle};
     margin-top: 10px; padding-top: 14px; font-weight: 600; color: {t.text_primary};
@@ -705,7 +707,8 @@ class InlineFeedbackBar(QtWidgets.QWidget):
         action_button = getattr(self, "action_button", None)
         if action_button is not None:
             row_h = max(row_h, action_button.sizeHint().height())
-        self.setMinimumHeight(max(HIT_TARGET["feedback_bar_min_height"], 4 + 3 + 2 + row_h))
+        progress_h = max(4, self.progress.minimumHeight())
+        self.setMinimumHeight(max(HIT_TARGET["feedback_bar_min_height"], progress_h + 3 + 2 + row_h))
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
