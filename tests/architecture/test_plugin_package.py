@@ -93,6 +93,7 @@ bundle.__init_plugin__()
 assert set(menus) == {
     "PymolPlugins|Change scene view…",
     "PymolPlugins|Click to focus",
+    "PymolPlugins|Command Palette… (Ctrl+Shift+P)",
     "PymolPlugins|Getting Started",
     "PymolPlugins|Maintenance|Reload toolkit", "PymolPlugins|Maintenance|Doctor",
     "PymolPlugins|Maintenance|Capabilities", "PymolPlugins|Command Help…",

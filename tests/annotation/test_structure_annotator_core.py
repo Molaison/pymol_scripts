@@ -20,6 +20,20 @@ class DummyWidget:
         pass
 
 
+class DummySignal:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def connect(self, *args, **kwargs):
+        pass
+
+    def disconnect(self, *args, **kwargs):
+        pass
+
+    def emit(self, *args, **kwargs):
+        pass
+
+
 class DummyApplication:
     @staticmethod
     def instance():
@@ -93,7 +107,7 @@ class FakeCmd:
     def get_view(self):
         return (0.0,) * 18
 
-    def set_view(self, view):
+    def set_view(self, view, animate=0):
         self.view = view
 
     def do(self, command, echo=1):
@@ -137,6 +151,7 @@ def _qt_modules():
     return types.SimpleNamespace(
         QTimer=DummyWidget,
         QAbstractTableModel=DummyWidget,
+        Signal=DummySignal,
     ), qt_widgets
 
 
