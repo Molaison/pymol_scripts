@@ -56,6 +56,7 @@ class AIConnectionDialog(QtWidgets.QDialog):
         self.process = None
         self.saved = False
         self.connection = connection_settings()
+        self._initial_host = self._url_host(self.connection["base_url"])
         layout = QtWidgets.QVBoxLayout(self)
         layout.setSizeConstraint(QtWidgets.QLayout.SetFixedSize)
         self.mode = QtWidgets.QComboBox()
@@ -77,7 +78,12 @@ class AIConnectionDialog(QtWidgets.QDialog):
         self.key = QtWidgets.QLineEdit(self.connection["api_key"])
         self.key.setEchoMode(QtWidgets.QLineEdit.Password)
         self.key.setAccessibleName("API key")
-        self.base_url.textEdited.connect(lambda: self.key.clear())
+        self.key_notice = QtWidgets.QLabel()
+        self.key_notice.setWordWrap(True)
+        self.key_notice.setProperty("role", "muted")
+        self.key_notice.hide()
+        self.base_url.editingFinished.connect(self._check_host_change)
+        self.key.textEdited.connect(self._clear_key_notice_if_entered)
         self.remember = QtWidgets.QCheckBox("Remember key on this computer")
         self.remember.setVisible(os.name == "nt")
         settings = window_settings()
@@ -96,6 +102,7 @@ class AIConnectionDialog(QtWidgets.QDialog):
         form.addRow("API URL", self.base_url)
         form.addRow("API format", self.api)
         form.addRow("API key", self.key)
+        form.addRow(self.key_notice)
         form.addRow(self.remember)
         form.addRow("Model", model_row)
         layout.addWidget(self.custom)
@@ -110,6 +117,25 @@ class AIConnectionDialog(QtWidgets.QDialog):
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    @staticmethod
+    def _url_host(url_text):
+        return urlsplit((url_text or "").strip()).netloc.lower()
+
+    def _clear_key_notice_if_entered(self, text=""):
+        if (text or self.key.text()).strip():
+            self.key_notice.hide()
+
+    def _check_host_change(self):
+        new_host = self._url_host(self.base_url.text())
+        if self._initial_host and new_host and new_host != self._initial_host:
+            self._initial_host = new_host
+            if self.key.text():
+                self.key.clear()
+            self.key_notice.setText("Host changed · Re-enter API key for this host")
+            self.key_notice.show()
+            return True
+        return False
 
     def values(self):
         return {"mode": self.mode.currentData(), "base_url": self.base_url.text().strip(),
@@ -161,6 +187,8 @@ class AIConnectionDialog(QtWidgets.QDialog):
     def save(self):
         global _SESSION_API_KEY
         try:
+            if self.mode.currentData() == "custom" and self._check_host_change():
+                raise ValueError("Host changed · Re-enter API key for this host")
             connection = self.values()
             if connection["mode"] == "custom":
                 url = urlsplit(connection["base_url"])
@@ -258,6 +286,10 @@ def _draft_disclosure(layout, key, text):
     return {"frame": section, "toggle": toggle, "editor": edit}
 
 
+_GENERATION_TIMEOUT_S = 135
+_GENERATION_TIMEOUT_MS = _GENERATION_TIMEOUT_S * 1000
+
+
 class AICommandDialog(QtWidgets.QDialog):
     def __init__(self, panel, preset=False):
         super().__init__(panel)
@@ -269,7 +301,15 @@ class AICommandDialog(QtWidgets.QDialog):
         self.preview_sections = {}
         self.draft_context = None
         self.draft_steps = {}
+        self.draft_local_presets = False
+        self._preview_dirty = False
+        self._pending_commit = None
+        self._disposing = False
+        self._elapsed_seconds = 0
+        self._synced_object = None
+        self._synced_review_objects = None
         self.setWindowTitle("Command drafts")
+        self.setModal(False)
         self.preset_only = preset
         self.setStyleSheet(workspace_style())
         self.resize(720, 700)
@@ -278,6 +318,9 @@ class AICommandDialog(QtWidgets.QDialog):
         self.deadline = QtCore.QTimer(self)
         self.deadline.setSingleShot(True)
         self.deadline.timeout.connect(lambda: self.cancel("Timed out — editors unchanged"))
+        self.elapsed_timer = QtCore.QTimer(self)
+        self.elapsed_timer.setInterval(1000)
+        self.elapsed_timer.timeout.connect(self._tick_elapsed)
 
     def _build(self):
         layout = QtWidgets.QVBoxLayout(self)
@@ -344,10 +387,12 @@ class AICommandDialog(QtWidgets.QDialog):
         layout.addWidget(self.view_layers)
         self._fill_chains(self.target_chain_combo, current_context(self.panel)["object"])
         self._fill_chains(self.binder_chain_combo, current_context(self.panel)["object"])
+        initial_context = current_context(self.panel)
+        self._synced_object = initial_context["object"]
+        self._synced_review_objects = dict(initial_context["review_objects"])
         self.reference_combo.currentIndexChanged.connect(self._reference_chains)
         self.preset_combo.currentIndexChanged.connect(self._preset_fields)
         self._reference_chains()
-        self._preset_fields()
         self.triggers = QtWidgets.QListWidget()
         self.triggers.setMaximumHeight(110)
         for key in command_editors(self.panel):
@@ -379,6 +424,7 @@ class AICommandDialog(QtWidgets.QDialog):
         self.request_edit = QtWidgets.QPlainTextEdit()
         self.request_edit.setPlaceholderText("Example: On open show cartoon, color chains, and zoom. After Keep, color the candidate cyan.")
         self.request_edit.setMaximumHeight(100)
+        self.request_edit.textChanged.connect(self._update_discard_state)
         generation_layout.addWidget(self.request_edit)
         buttons = QtWidgets.QHBoxLayout()
         self.generate_button = QtWidgets.QPushButton("Generate draft")
@@ -393,10 +439,18 @@ class AICommandDialog(QtWidgets.QDialog):
         generation_layout.addLayout(buttons)
         layout.addWidget(self.generation_controls)
         self.generation_controls.setVisible(not self.preset_only)
+        status_row = QtWidgets.QHBoxLayout()
+        self.progress = QtWidgets.QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedWidth(96)
+        self.progress.hide()
         self.status = QtWidgets.QLabel()
         self.status.setTextFormat(QtCore.Qt.PlainText)
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        status_row.addWidget(self.progress)
+        status_row.addWidget(self.status, 1)
+        layout.addLayout(status_row)
         self.previews = QtWidgets.QScrollArea()
         self.previews.setWidgetResizable(True)
         self.previews.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -406,6 +460,24 @@ class AICommandDialog(QtWidgets.QDialog):
         self.preview_layout.setSpacing(6)
         self.previews.setWidget(self.preview_content)
         layout.addWidget(self.previews, 1)
+        self.confirm_bar = QtWidgets.QFrame()
+        confirm_layout = QtWidgets.QHBoxLayout(self.confirm_bar)
+        confirm_layout.setContentsMargins(8, 6, 8, 6)
+        self.confirm_label = QtWidgets.QLabel()
+        self.confirm_label.setTextFormat(QtCore.Qt.PlainText)
+        self.confirm_label.setWordWrap(True)
+        self.confirm_apply_button = QtWidgets.QPushButton("Confirm")
+        self.confirm_apply_button.setProperty("role", "primary")
+        self.confirm_apply_button.setAutoDefault(False)
+        self.confirm_apply_button.clicked.connect(self._confirm_pending_commit)
+        self.confirm_cancel_button = QtWidgets.QPushButton("Cancel")
+        self.confirm_cancel_button.setAutoDefault(False)
+        self.confirm_cancel_button.clicked.connect(self._cancel_inline_confirm)
+        confirm_layout.addWidget(self.confirm_label, 1)
+        confirm_layout.addWidget(self.confirm_apply_button)
+        confirm_layout.addWidget(self.confirm_cancel_button)
+        self.confirm_bar.hide()
+        layout.addWidget(self.confirm_bar)
         footer = QtWidgets.QHBoxLayout()
         self.insert_button = QtWidgets.QPushButton("Insert draft…")
         self.insert_button.setToolTip("Replace selected command drafts only. Use Save commands in Saved review commands when ready.")
@@ -416,13 +488,19 @@ class AICommandDialog(QtWidgets.QDialog):
         self.apply_view_button.clicked.connect(lambda: self.insert(execute=True))
         self.save_preset_button = QtWidgets.QPushButton("Save preset…")
         self.save_preset_button.clicked.connect(self.save_preset)
+        self.discard_button = QtWidgets.QPushButton("Discard draft")
+        self.discard_button.setAutoDefault(False)
+        self.discard_button.setEnabled(False)
+        self.discard_button.clicked.connect(self.discard_draft)
         close = QtWidgets.QPushButton("Close")
         close.clicked.connect(self.reject)
         footer.addWidget(self.insert_button)
         footer.addWidget(self.apply_view_button)
         footer.addWidget(self.save_preset_button)
+        footer.addWidget(self.discard_button)
         footer.addWidget(close)
         layout.addLayout(footer)
+        self._preset_fields()
 
     def _toggle_generation(self, visible):
         self.generation_controls.setVisible(visible)
@@ -437,18 +515,88 @@ class AICommandDialog(QtWidgets.QDialog):
                                         else "Use the provider and model from your existing Codex configuration")
 
     def _fill_chains(self, combo, object_name):
+        previous = combo.currentData()
         combo.clear()
         combo.addItem("Choose a chain…", None)
         if object_name:
             for chain in cmd.get_chains("(%s) and polymer.protein" % object_name):
                 combo.addItem(chain or "(blank)", chain)
+        if previous is not None:
+            idx = combo.findData(previous)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
 
     def _reference_chains(self):
         objects = current_context(self.panel)["review_objects"]
         self._fill_chains(self.reference_chain_combo, objects.get(self.reference_combo.currentData(), ""))
 
+    def _sync_triggers(self):
+        editors = command_editors(self.panel)
+        desired_keys = list(editors.keys())
+        existing_keys = [self.triggers.item(i).data(QtCore.Qt.UserRole) for i in range(self.triggers.count())]
+        if desired_keys == existing_keys:
+            return
+        states = {self.triggers.item(i).data(QtCore.Qt.UserRole): self.triggers.item(i).checkState()
+                  for i in range(self.triggers.count())}
+        self.triggers.clear()
+        for key in desired_keys:
+            title = "When a structure opens" if key == "on_open" else "After saving label: " + key[12:]
+            item = QtWidgets.QListWidgetItem(title, self.triggers)
+            item.setData(QtCore.Qt.UserRole, key)
+            item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+            default_state = QtCore.Qt.Checked if key == "on_open" else QtCore.Qt.Unchecked
+            item.setCheckState(states.get(key, default_state))
+
+    def sync_context(self):
+        """Refresh chain and fixed-reference choices when the active candidate changes."""
+        context = current_context(self.panel)
+        obj = context["object"]
+        review_objects = dict(context["review_objects"])
+        if obj == self._synced_object and review_objects == self._synced_review_objects:
+            return
+        if review_objects != self._synced_review_objects:
+            from . import plugin
+            previous_ref = self.reference_combo.currentData()
+            self.reference_combo.blockSignals(True)
+            try:
+                self.reference_combo.clear()
+                self.reference_combo.addItem("Choose a fixed Review steps object…", "")
+                for item in plugin._configured_steps():
+                    if item["type"] == "object" and item.get("fixed") and item["name"] in review_objects:
+                        self.reference_combo.addItem(item["name"], item["name"])
+                if previous_ref:
+                    idx = self.reference_combo.findData(previous_ref)
+                    if idx >= 0:
+                        self.reference_combo.setCurrentIndex(idx)
+            finally:
+                self.reference_combo.blockSignals(False)
+            self._reference_chains()
+        if obj != self._synced_object:
+            self._fill_chains(self.target_chain_combo, obj)
+            self._fill_chains(self.binder_chain_combo, obj)
+        self._synced_object = obj
+        self._synced_review_objects = review_objects
+
+    def open_mode(self, preset=False):
+        """Switch between View recipes and AI command drafts without discarding state."""
+        self.refresh_connection()
+        self._sync_triggers()
+        self.sync_context()
+        self.preset_only = bool(preset)
+        if self.preset_only:
+            self.generation_toggle.setVisible(True)
+            self.generation_toggle.setChecked(False)
+            self.generation_controls.setVisible(False)
+            if self.preset_combo.currentIndex() <= 0 and self.preset_combo.count() > 1 and not self.preview_editors:
+                self.preset_combo.setCurrentIndex(1)
+            self.preset_combo.setFocus()
+        else:
+            self.generation_toggle.setVisible(False)
+            self.generation_controls.setVisible(True)
+            self.request_edit.setFocus()
+
     def _preset_fields(self):
-        name = str(self.preset_combo.currentData())
+        name = str(self.preset_combo.currentData() or "")
         self.reference_row.setVisible(name.startswith("reference_"))
         explicit = name == "reference_target_align"
         self.chain_row.setVisible(explicit or name in {"interface_detail", "mass_residue_colors"})
@@ -456,6 +604,8 @@ class AICommandDialog(QtWidgets.QDialog):
         self.chain_layout.labelForField(self.reference_chain_combo).setVisible(explicit)
         self.interface_row.setVisible(name == "interface_detail")
         self.view_layers.set_view("interface" if name == "interface_detail" else name)
+        if name and not self._preview_dirty and self.process is None and hasattr(self, "triggers"):
+            self.use_preset(auto=True)
 
     def configure_connection(self):
         self.connection_dialog = AIConnectionDialog(self)
@@ -469,37 +619,89 @@ class AICommandDialog(QtWidgets.QDialog):
                 for i in range(self.triggers.count())
                 if self.triggers.item(i).checkState() == QtCore.Qt.Checked}
 
-    def show_drafts(self, drafts, *, local_presets=False):
+    def _clear_previews(self):
         while self.preview_layout.count():
             item = self.preview_layout.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
         self.preview_editors = {}
         self.preview_sections = {}
+        self._preview_dirty = False
+
+    def _hide_inline_confirm(self):
+        self._pending_commit = None
+        self.confirm_bar.hide()
+
+    def _cancel_inline_confirm(self):
+        self._hide_inline_confirm()
+        self.feedback("Confirmation cancelled — editors unchanged")
+
+    def _on_preview_edited(self):
+        self._preview_dirty = True
+        self._hide_inline_confirm()
+        self._update_discard_state()
+
+    def _update_discard_state(self):
+        if hasattr(self, "discard_button"):
+            has_draft = bool(self.preview_editors) or bool(self.request_edit.toPlainText().strip())
+            self.discard_button.setEnabled(has_draft and self.process is None)
+
+    def discard_draft(self):
+        if self.process is not None:
+            return
+        self._hide_inline_confirm()
+        self._clear_previews()
+        self.request_edit.clear()
+        self.draft_context = None
+        self.draft_steps = {}
+        self.draft_local_presets = False
+        self.response = None
+        self.insert_button.setEnabled(False)
+        self.apply_view_button.setEnabled(False)
+        self.insert_button.setText("Insert draft…")
+        self.apply_view_button.setText("Apply and view…")
+        self._update_discard_state()
+        self.feedback("Draft discarded")
+
+    def show_drafts(self, drafts, *, local_presets=False):
+        self._hide_inline_confirm()
+        self._clear_previews()
         self.draft_context = dict(self.context)
         self.draft_steps = dict(self.request_steps)
         self.draft_local_presets = local_presets
         for index, (key, text) in enumerate(drafts.items()):
             section = _draft_disclosure(self.preview_layout, key, text)
             section["toggle"].setChecked(index == 0)
+            section["editor"].textChanged.connect(self._on_preview_edited)
             self.preview_sections[key] = section
             self.preview_editors[key] = section["editor"]
         self.preview_layout.addStretch()
+        self.insert_button.setText("Insert draft" if local_presets else "Insert draft…")
+        self.apply_view_button.setText("Apply and view" if local_presets else "Apply and view…")
         self.insert_button.setEnabled(True)
         self.apply_view_button.setEnabled(True)
+        self._update_discard_state()
 
-    def use_preset(self):
+    def use_preset(self, auto=False):
         from .ai_commands import SCHEMA
         try:
             self.context = current_context(self.panel)
             self.request_steps = self.selected_steps()
             if not self.request_steps:
+                if auto:
+                    return
                 raise ValueError("Select a trigger first")
-            name = str(self.preset_combo.currentData())
+            name = str(self.preset_combo.currentData() or "")
+            if not name:
+                if auto:
+                    return
+                raise ValueError("Choose a structure view first")
             if name.startswith("saved:"):
                 saved = self.saved_presets[name[6:]]
                 missing = set(self.request_steps) - set(saved)
                 if missing:
+                    if auto:
+                        return
                     raise ValueError("Saved preset has no commands for: " + ", ".join(sorted(missing)))
                 drafts = self._parse_texts({key: saved[key] for key in self.request_steps},
                                           self.request_steps, self.context)
@@ -524,7 +726,8 @@ class AICommandDialog(QtWidgets.QDialog):
             self.show_drafts(drafts, local_presets=True)
             self.feedback(note or "Preset ready")
         except Exception as exc:
-            self.feedback(str(exc), True)
+            if not auto:
+                self.feedback(str(exc), True)
 
     def feedback(self, text, error=False):
         from pymolplugins.ui.tokens import get_theme
@@ -574,6 +777,16 @@ class AICommandDialog(QtWidgets.QDialog):
         except Exception as exc:
             self.feedback(str(exc), True)
 
+    def _generating_status_text(self):
+        return f"Generating · {self.connection_label.text()} · {self._elapsed_seconds}s / {_GENERATION_TIMEOUT_S}s"
+
+    def _tick_elapsed(self):
+        if self.process is None:
+            self.elapsed_timer.stop()
+            return
+        self._elapsed_seconds += 1
+        self.feedback(self._generating_status_text())
+
     def generate(self):
         if self.process is not None:
             return
@@ -582,6 +795,7 @@ class AICommandDialog(QtWidgets.QDialog):
         if not steps or not request:
             self.feedback("Choose at least one trigger and describe the requested commands", True)
             return
+        self._hide_inline_confirm()
         self.response = None
         self.insert_button.setEnabled(False)
         self.apply_view_button.setEnabled(False)
@@ -606,10 +820,13 @@ class AICommandDialog(QtWidgets.QDialog):
             self.generate_button.setEnabled(False)
             self.cancel_button.setEnabled(True)
             self.triggers.setEnabled(False)
-            for widget in (self.preset_combo, self.preset_button, self.connection_button, self.request_edit):
+            for widget in (self.preset_combo, self.preset_button, self.connection_button, self.request_edit, self.discard_button):
                 widget.setEnabled(False)
-            self.feedback("Generating · " + self.connection_label.text())
-            self.deadline.start(135000)
+            self._elapsed_seconds = 0
+            self.progress.show()
+            self.feedback(self._generating_status_text())
+            self.elapsed_timer.start(1000)
+            self.deadline.start(_GENERATION_TIMEOUT_MS)
             process.start(program, arguments)
         except Exception as exc:
             self._idle()
@@ -621,6 +838,8 @@ class AICommandDialog(QtWidgets.QDialog):
 
     def _idle(self):
         self.deadline.stop()
+        self.elapsed_timer.stop()
+        self.progress.hide()
         self.generate_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.triggers.setEnabled(True)
@@ -628,6 +847,7 @@ class AICommandDialog(QtWidgets.QDialog):
             widget.setEnabled(True)
         self.insert_button.setEnabled(bool(self.preview_editors))
         self.apply_view_button.setEnabled(bool(self.preview_editors))
+        self._update_discard_state()
 
     def finished(self, process, code):
         if process is not self.process:
@@ -667,50 +887,96 @@ class AICommandDialog(QtWidgets.QDialog):
         self._idle()
         self.feedback(message)
 
-    def insert(self, execute=False):
+    def _validated_drafts(self):
         from .ai_commands import SCHEMA
-        try:
-            editors = command_editors(self.panel)
-            if current_context(self.panel) != self.draft_context or any(
-                    key not in editors or editors[key].toPlainText() != text
-                    for key, text in self.draft_steps.items()):
-                raise ValueError("Structure or editors changed while generating; generate a fresh draft")
-            document = {"schema": SCHEMA, "steps": [
-                {"step_id": key, "commands": [line for line in edit.toPlainText().splitlines()
-                                              if line.strip() and not line.lstrip().startswith("#")]}
-                for key, edit in self.preview_editors.items()]}
-            drafts = parse_draft(json.dumps(document), self.draft_steps, self.draft_context, cmd,
-                                 local_presets=self.draft_local_presets)
-        except Exception as exc:
-            self.feedback("Not inserted — " + str(exc), True)
-            return
-        if not confirm_destructive(
-                self,
-                "Apply commands and view current candidate?" if execute else "Replace selected command drafts?",
-                ("Apply these commands and reload the current candidate?"
-                 if execute else
-                 "Replace drafts for %d selected triggers?" % len(drafts)),
-                confirm_text="Apply and reload" if execute else "Replace drafts",
-                detail=("On-open Review steps will execute. After-label commands are saved for future labels."
-                        if execute else
-                        "Other editors are unchanged. Nothing will execute. Use Save commands in Saved review commands when ready."),
-        ):
-            return
+        editors = command_editors(self.panel)
+        if current_context(self.panel) != self.draft_context or any(
+                key not in editors or editors[key].toPlainText() != text
+                for key, text in self.draft_steps.items()):
+            raise ValueError("Structure or editors changed while generating; generate a fresh draft")
+        document = {"schema": SCHEMA, "steps": [
+            {"step_id": key, "commands": [line for line in edit.toPlainText().splitlines()
+                                          if line.strip() and not line.lstrip().startswith("#")]}
+            for key, edit in self.preview_editors.items()]}
+        drafts = parse_draft(json.dumps(document), self.draft_steps, self.draft_context, cmd,
+                             local_presets=self.draft_local_presets)
+        return editors, drafts
+
+    def _commit_drafts(self, editors, drafts, *, execute=False):
         for key, text in drafts.items():
             editors[key].setPlainText(text)
         if execute and not self.panel._apply_commands_and_view(confirmed=True):
             self.feedback("Commands could not be applied; check the editor error.", True)
+            return False
+        self.draft_steps = {key: editors[key].toPlainText() for key in self.draft_steps if key in editors}
+        self._hide_inline_confirm()
+        self.feedback("Commands applied and view updated" if execute else "Draft inserted into command editors")
+        return True
+
+    def _confirm_pending_commit(self):
+        if self._pending_commit is None:
             return
-        self.accept()
+        execute = self._pending_commit
+        self._hide_inline_confirm()
+        try:
+            editors, drafts = self._validated_drafts()
+        except Exception as exc:
+            self.feedback("Not inserted — " + str(exc), True)
+            return
+        self._commit_drafts(editors, drafts, execute=execute)
+
+    def insert(self, execute=False):
+        try:
+            editors, drafts = self._validated_drafts()
+        except Exception as exc:
+            self.feedback("Not inserted — " + str(exc), True)
+            return
+        if self.draft_local_presets:
+            self._commit_drafts(editors, drafts, execute=execute)
+            return
+        summary = (
+            "Apply these AI-generated commands and reload the current candidate? "
+            "On-open Review steps will execute. After-label commands are saved for future labels."
+            if execute else
+            "Replace drafts for %d selected triggers? Other editors are unchanged and nothing will execute." % len(drafts)
+        )
+        self.confirm_label.setText(summary)
+        self.confirm_apply_button.setText("Apply and reload" if execute else "Replace drafts")
+        self._pending_commit = bool(execute)
+        self.confirm_bar.show()
+        self.confirm_cancel_button.setFocus()
+
+    def closeEvent(self, event):
+        if self._disposing:
+            super().closeEvent(event)
+            return
+        event.ignore()
+        self.hide()
 
     def reject(self):
-        self.cancel()
-        super().reject()
+        self.hide()
+
+    def dispose(self):
+        self._disposing = True
+        if self.process is not None:
+            self.cancel("Closed — existing editors unchanged")
+        else:
+            self.deadline.stop()
+            self.elapsed_timer.stop()
+        self.close()
 
 
 def show_ai_commands(panel, preset=False):
-    panel.ai_dialog = AICommandDialog(panel, preset=preset)
-    if preset:
-        panel.ai_dialog.preset_combo.setCurrentIndex(1)
-        panel.ai_dialog.preset_combo.setFocus()
-    panel.ai_dialog.exec_()
+    dialog = getattr(panel, "ai_dialog", None)
+    if dialog is not None:
+        try:
+            dialog.isVisible()
+        except RuntimeError:
+            dialog = None
+    if dialog is None:
+        dialog = panel.ai_dialog = AICommandDialog(panel, preset=preset)
+    dialog.open_mode(preset=preset)
+    dialog.setModal(False)
+    dialog.show()
+    dialog.raise_()
+    dialog.activateWindow()

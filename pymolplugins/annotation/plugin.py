@@ -6099,6 +6099,13 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         close_non_modal_info(getattr(self, "score_footer", None))
         if getattr(self, "_cluster_dialog", None) is not None:
             self._cluster_dialog.dispose()
+        ai_dialog = getattr(self, "ai_dialog", None)
+        if ai_dialog is not None:
+            try:
+                ai_dialog.dispose()
+            except RuntimeError:
+                pass
+            self.ai_dialog = None
         self._view_jobs.close()
         self._restore_view_colors()
         _, reconciler = _panel_presentation_engine(self)
@@ -10806,6 +10813,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._sync_batch_selection_bar()
         self._sync_review_progress()
         self.review.refresh()
+        ai_dialog = getattr(self, "ai_dialog", None)
+        if ai_dialog is not None:
+            try:
+                ai_dialog.sync_context()
+            except RuntimeError:
+                pass
 
 
 def show_structure_annotator_panel(mode=None) -> QtWidgets.QWidget:
