@@ -264,6 +264,20 @@ QFrame#readOnlyNotice {{
     border-radius: {r_md}px;
 }}
 QFrame#readOnlyNotice QLabel {{ color: {t.status_warn_fg}; font-size: {f_cap}pt; font-weight: 600; }}
+QFrame#targetBanner {{
+    background: {t.status_warn_bg}; border: 1px solid {t.status_warn_fg};
+    border-radius: {r_md}px;
+}}
+QFrame#targetBanner QLabel {{ color: {t.status_warn_fg}; font-size: {f_cap}pt; font-weight: 600; }}
+QFrame#targetBanner QPushButton[role='compact'] {{
+    padding: 2px 8px; min-height: {HIT_TARGET['compact_min_height']}px;
+    font-size: {f_cap}pt; font-weight: 600;
+    background: {t.surface_canvas}; border: 1px solid {t.status_warn_fg};
+    color: {t.status_warn_fg};
+}}
+QFrame#targetBanner QPushButton[role='compact']:hover {{
+    background: {t.surface_control_hover};
+}}
 QLabel[role='scopeBadge'] {{
     padding: 2px 8px; border-radius: {r_sm}px; font-size: {f_cap}pt; font-weight: 600;
     background: {t.status_neutral_bg}; color: {t.status_neutral_fg};

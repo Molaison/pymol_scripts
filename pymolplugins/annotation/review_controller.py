@@ -219,6 +219,7 @@ class ReviewController:
         self.form.fieldChosen.connect(self._field_clicked)
         self.form.saveRequested.connect(self.save)
         self.form.advanceRequested.connect(self._advance_clicked)
+        self.form.useDisplayedRequested.connect(self._use_displayed_target)
         self.form.options_button.setMenu(self.panel.annotation_options_menu)
         self.install_labeled_review_action()
         self.form.changed.connect(self._draft_changed)
@@ -321,6 +322,9 @@ class ReviewController:
             self.form.hint_label.setToolTip(message)
         self.panel.selection_label.setText(f"{len(targets):,} selected")
         self.panel.selection_label.setVisible(bool(targets) and not is_current)
+        if hasattr(self.form, "update_primary_tooltips"):
+            quick_save_mode = bool(self.panel.save_on_label_click_cb.isChecked()) and is_current
+            self.form.update_primary_tooltips(quick_save=quick_save_mode)
         self.panel.comparison.update_selection(targets)
         self.labeled_action.setChecked(self.owner.STATE.cluster_scope.get("kind") == "labeled")
         self.labeled_action.setEnabled(bool(self.owner.STATE.all_entries and self.owner.STATE.row_annotation_store
@@ -344,7 +348,7 @@ class ReviewController:
         current = state.current_entry_id()
         ready = bool(state.entries and targets) and not self.panel._filter_empty and self.panel._pending_navigation is None
         self.form.setEnabled(ready and not busy)
-        self.form.target_label.setText(f"Annotate {len(targets):,} selected candidates" if len(targets) > 1 else "Annotate the displayed candidate")
+        self._refresh_target_banner(targets, current)
         signature = (state.dataset_generation, state.annotation_generation, current, self.selection.revision)
         if ready and not busy and signature != self.form_signature:
             if self.form_targets and self.form.dirty:
@@ -368,6 +372,42 @@ class ReviewController:
         self._refresh_actions(targets)
         self.scores.refresh(max(1, len(targets)))
 
+    def _target_display_name(self, entry_id):
+        state = self.owner.STATE
+        index = self.panel._entry_id_to_active_index.get(entry_id)
+        if index is not None and 0 <= index < len(state.entries):
+            return state.entries[index].display_name
+        return str(entry_id)
+
+    def _refresh_target_banner(self, targets, current):
+        state = self.owner.STATE
+        mismatch = bool(state.entries and current) and not self.panel._filter_empty and targets != (current,)
+        if len(targets) > 1:
+            text = f"Annotating {len(targets):,} selected candidates"
+        elif len(targets) == 1 and mismatch:
+            text = f"Annotating {self._target_display_name(targets[0])} (not displayed in 3D)"
+        elif not targets and mismatch:
+            text = "No candidate selected for annotation"
+        else:
+            text = "Annotate the displayed candidate"
+        if hasattr(self.form, "set_target_banner"):
+            self.form.set_target_banner(text, visible=mismatch, show_use_displayed=bool(current))
+        else:
+            self.form.target_label.setText(text)
+
+    def _use_displayed_target(self):
+        current = self.owner.STATE.current_entry_id()
+        if current:
+            self.selection.select_entry(current)
+            self.refresh()
+
+    def _should_quick_save(self):
+        return (
+            bool(self.panel.save_on_label_click_cb.isChecked())
+            and self.targets() == (self.owner.STATE.current_entry_id(),)
+            and bool(self.form.can_save())
+        )
+
     def quick_label(self, value):
         if not self.form.isEnabled():
             return
@@ -390,13 +430,11 @@ class ReviewController:
         if value and modifiers & QtCore.Qt.ControlModifier:
             self._advance_clicked()
             return
-        if (field["type"] == "single"
-                and (quick or self.panel.save_on_label_click_cb.isChecked())
-                and len(self.targets()) == 1 and self.form.can_save()):
+        if field["type"] == "single" and self._should_quick_save():
             self.save(quick=True, stay=not value or field is not self.form.fields[0])
 
     def _advance_clicked(self):
-        if len(self.targets()) == 1:
+        if self.targets() == (self.owner.STATE.current_entry_id(),):
             self.save(force_advance=True)
 
     def quick_digit(self, digit):
@@ -406,7 +444,7 @@ class ReviewController:
             value = values[digit - 1]
             if field["type"] == "single":
                 current = self.form.values[field["name"]]
-                self._field_clicked(field["name"], "" if value == current else value, quick=True)
+                self._field_clicked(field["name"], "" if value == current else value)
             else:
                 self.quick_label(value)
 

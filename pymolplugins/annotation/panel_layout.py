@@ -732,6 +732,7 @@ def _annotation_options(panel):
     panel.save_on_label_click_cb.setToolTip(
         "Saves a single-choice label for one candidate when required fields are complete. Shift-click leaves a draft."
     )
+    panel.save_on_label_click_cb.toggled.connect(lambda _checked: panel.review.refresh())
     panel.auto_advance_cb.toggled.connect(lambda _checked: panel.review.refresh())
     panel.skip_annotated_cb.toggled.connect(panel._on_skip_annotated_toggled)
     options = QtWidgets.QWidgetAction(menu)

@@ -527,23 +527,28 @@ class AnnotationShortcuts(QtCore.QObject):
                      for key, action in self.alt_actions.items()}
         callbacks[save_key] = panel.review.save
         self.shortcuts = []
+        arrow_sequences = {
+            f"Alt+{QtGui.QKeySequence(QtCore.Qt.Key_Left).toString()}",
+            f"Alt+{QtGui.QKeySequence(QtCore.Qt.Key_Right).toString()}",
+        }
         for key, callback in callbacks.items():
             shortcut = shortcut_class(QtGui.QKeySequence(key), panel)
             context = "ApplicationShortcut" if key == save_key else "WidgetWithChildrenShortcut"
             shortcut.setContext(qt_enum("ShortcutContext", context))
             shortcut.setAutoRepeat(False)
-            shortcut.activated.connect(self._guard(callback, key == save_key))
+            shortcut.activated.connect(self._guard(callback, key == save_key, key in arrow_sequences))
             self.shortcuts.append(shortcut)
 
-    def _guard(self, callback, allow_in_editor):
+    def _guard(self, callback, allow_in_editor, arrows=False):
         def run():
-            if self.app.activePopupWidget() is not None:
+            if self.app.activeModalWidget() is not None or self.app.activePopupWidget() is not None:
                 return
-            focused = self.app.focusWidget()
-            editors = (QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit,
-                       QtWidgets.QAbstractSpinBox)
-            if not allow_in_editor and isinstance(focused, editors):
-                return
+            if not allow_in_editor:
+                if not self.panel.isVisible():
+                    return
+                focused = self.app.focusWidget()
+                if not self._review_target(focused, arrows):
+                    return
             callback()
         return run
 
@@ -583,7 +588,8 @@ class AnnotationShortcuts(QtCore.QObject):
             return False
         action = self._review_action(event)
         arrows = event.key() in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right)
-        if action is None or not self._review_target(widget, arrows):
+        is_alt = event.modifiers() == QtCore.Qt.AltModifier
+        if action is None or (is_alt and not panel.isVisible()) or not self._review_target(widget, arrows):
             return False
         # Claim ShortcutOverride before Qt resolves competing host shortcuts.
         # Execute only on the matching press, including viewport-proxied keys.
@@ -667,7 +673,12 @@ class AnnotationShortcuts(QtCore.QObject):
             return False
         panel = self.panel
         window = widget.window()
-        if scene_key_target(get_qtwindow(), widget):
+        main = get_qtwindow()
+        cli_lineedit = getattr(main, "lineedit", None) if main is not None else None
+        cli_target = (main.focusWidget() or main) if main is not None and widget is main else widget
+        if cli_lineedit is not None and cli_target is cli_lineedit and cli_lineedit.text():
+            return False
+        if scene_key_target(main, widget):
             return panel.isVisible() or bool(arrows and STATE.cluster_scope)
         if not panel.isVisible():
             return False

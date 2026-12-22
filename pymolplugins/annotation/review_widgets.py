@@ -109,6 +109,8 @@ class ChoiceButtons(QtWidgets.QWidget):
 
     def __init__(self, choices, *, keys=()):
         super().__init__()
+        self._choices = list(choices)
+        self._keys = tuple(keys)
         self.buttons = []
         self.columns = 0
         row = QtWidgets.QGridLayout(self)
@@ -134,6 +136,20 @@ class ChoiceButtons(QtWidgets.QWidget):
         self.previous.setProperty("role", "muted")
         self.previous.hide()
         self._arrange()
+
+    def set_quick_save_tooltips(self, quick_save):
+        action = (
+            "Click to save; Shift+click to stage draft. Select again to clear."
+            if quick_save
+            else "Click to stage draft (click Save to apply). Select again to clear."
+        )
+        for index, (button, choice) in enumerate(zip(self.buttons, self._choices)):
+            tip = f"{choice} · {action}"
+            if index < len(self._keys):
+                key = self._keys[index]
+                binding = f"{key} or {_SHORTCUT_MODIFIER}+{key}" if key.isdigit() else key
+                tip = f"{binding} · {tip}"
+            button.setToolTip(tip)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -173,6 +189,7 @@ class AnnotationForm(QtWidgets.QWidget):
     fieldChosen = QtCore.Signal(str, str)
     saveRequested = QtCore.Signal()
     advanceRequested = QtCore.Signal()
+    useDisplayedRequested = QtCore.Signal()
 
     def __init__(self, fields, parent=None):
         super().__init__(parent)
@@ -187,9 +204,22 @@ class AnnotationForm(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
-        self.target_label = QtWidgets.QLabel("Current candidate")
-        self.target_label.setParent(self)
-        self.target_label.hide()
+        self.target_banner = QtWidgets.QFrame(self)
+        self.target_banner.setObjectName("targetBanner")
+        banner_layout = QtWidgets.QHBoxLayout(self.target_banner)
+        banner_layout.setContentsMargins(8, 4, 6, 4)
+        banner_layout.setSpacing(6)
+        self.target_label = ElidedLabel("Annotate the displayed candidate", self.target_banner)
+        self.target_label.setAccessibleName("Annotation target")
+        self.use_displayed_button = QtWidgets.QPushButton("Use displayed", self.target_banner)
+        self.use_displayed_button.setAutoDefault(False)
+        self.use_displayed_button.setProperty("role", "compact")
+        self.use_displayed_button.setToolTip("Select the candidate currently shown in 3D")
+        self.use_displayed_button.clicked.connect(self.useDisplayedRequested)
+        banner_layout.addWidget(self.target_label, 1)
+        banner_layout.addWidget(self.use_displayed_button, 0)
+        self.target_banner.hide()
+        layout.addWidget(self.target_banner)
         content = QtWidgets.QWidget()
         form = self.content_layout = QtWidgets.QVBoxLayout(content)
         form.setContentsMargins(0, 0, 0, 0)
@@ -283,6 +313,20 @@ class AnnotationForm(QtWidgets.QWidget):
     def _scroll_to_optional_fields(self):
         self.scroll.ensureWidgetVisible(self.optional_content, 0, 0)
 
+    def set_target_banner(self, text, *, visible, show_use_displayed=True):
+        self.target_label.setText(text)
+        self.target_label.setToolTip(text)
+        self.use_displayed_button.setVisible(bool(visible and show_use_displayed))
+        self.target_banner.setVisible(bool(visible))
+
+    def update_primary_tooltips(self, *, quick_save):
+        if not self.fields:
+            return
+        primary = self.fields[0]
+        editor = self.editors.get(primary["name"])
+        if primary["type"] == "single" and isinstance(editor, ChoiceButtons):
+            editor.set_quick_save_tooltips(quick_save)
+
     def _editor(self, field, primary, keys):
         name, kind = field["name"], field["type"]
         self.values[name] = [] if kind == "multiple" else ""
@@ -294,6 +338,8 @@ class AnnotationForm(QtWidgets.QWidget):
             editor = ChoiceButtons(field["values"], keys=keys)
             if primary:
                 self.primary_buttons = editor.buttons
+                if kind == "single":
+                    editor.set_quick_save_tooltips(False)
             if kind == "multiple":
                 editor.chosen.connect(lambda value, checked: self._toggle_choice(field, value, checked))
             else:
