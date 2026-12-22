@@ -7864,11 +7864,43 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._column_headers = tuple(columns)
         for name in ("path", "id", "label"):
             self._column_bindings[name].set_columns(columns)
+        selected_path = self.path_column_edit.text()
+        self.path_column_combo.blockSignals(True)
+        try:
+            self.path_column_combo.clear()
+            self.path_column_combo.addItems(list(columns))
+            if selected_path:
+                index = self.path_column_combo.findText(selected_path)
+                if index >= 0:
+                    self.path_column_combo.setCurrentIndex(index)
+                self.path_column_combo.setCurrentText(selected_path)
+            else:
+                self.path_column_combo.setCurrentIndex(-1)
+                self.path_column_edit.clear()
+        finally:
+            self.path_column_combo.blockSignals(False)
         self.source_column_picker.set_columns(columns, selected)
-        self.header_status_label.setText(f"{len(columns)} columns available. Type to search column names.")
+        self.header_status_label.setText(f"{len(columns)} columns available. Choose a column or type to search.")
         self.csv_columns_section.setVisible(bool(columns))
         if not STATE.files:
             self.column_picker.set_columns(columns, selected)
+
+    def _prompt_for_path_column(self, *, action: str = "load") -> None:
+        self.error_label.clear()
+        self.error_label.hide()
+        count = len(self._column_headers)
+        target = "Preview paths" if action == "preview" else "Open"
+        prompt = (
+            f"{count} columns found. Choose the structure path column, then click {target}."
+            if count
+            else f"Choose the structure path column, then click {target}."
+        )
+        self.header_status_label.setText(prompt)
+        if self._column_headers:
+            self.csv_columns_section.setVisible(True)
+        self.path_column_edit.setFocus()
+        if self._column_headers and (not hasattr(self, "main_tabs") or self.main_tabs.currentIndex() == 1):
+            self.path_column_combo.showPopup()
 
     def _source_columns_selected(self, columns):
         self._source_columns_explicit = True
@@ -8250,6 +8282,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.status_label.setText("")
         pending = self._pending_csv_action
         self._pending_csv_action = ""
+        if not self.path_column_edit.text().strip():
+            self._prompt_for_path_column(action=pending or "load")
+            return
         if pending:
             (self._load_csv_dataset if pending == "load" else self._preview_csv)()
 
@@ -8333,7 +8368,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.source_mode_combo.setEnabled(not busy)
         self.source_open_button.setVisible(True)
         for widget in (
-            self.path_column_edit,
+            self.path_column_combo,
             self.id_column_edit, self.label_column_edit, self.display_columns_edit, self.encoding_combo,
             self.delimiter_combo, self.mapping_profile_combo, self.source_base_edit,
             self.stage_root_edit, self.stage_alias_edit,
@@ -8723,6 +8758,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         if not self._csv_access_ready() or not self._ensure_csv_headers("preview"):
             return
+        if not self.path_column_edit.text().strip():
+            self._prompt_for_path_column(action="preview")
+            return
         arguments = self._csv_arguments()
         self._start_csv_task("preview", _prepare_csv_preview, arguments)
 
@@ -8737,6 +8775,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 self._cancel_csv_task()
             return
         if not self._csv_access_ready() or not self._ensure_csv_headers("load"):
+            return
+        if not self.path_column_edit.text().strip():
+            self._prompt_for_path_column(action="load")
             return
         self._sync_to_state(update_directory=False, persist=False)
         arguments = self._csv_arguments()
