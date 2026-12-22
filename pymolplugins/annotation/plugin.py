@@ -5943,12 +5943,12 @@ def _panel_presentation_engine(panel):
 
 
 class StructureAnnotatorPanel(QtWidgets.QWidget):
-    minimum_dock_width = 560
+    minimum_dock_width = 440
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Structure Annotator")
-        self.setMinimumSize(575, 420)
+        self.setMinimumSize(440, 420)
         self.resize(760, 780)
         self._bucket_inputs: Dict[str, QtWidgets.QPlainTextEdit] = {}
         self._value_buttons: List[QtWidgets.QPushButton] = []
@@ -6350,7 +6350,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.compare_toggle.setVisible(show_tools)
         self.reference_track_button.setVisible(index == 0 and STATE.source_mode == "csv")
         self.more_button.setVisible(show_tools)
-        self.header_tools.setVisible(show_tools)
+        self.header_tools.setVisible(not batch)
         if index != 0:
             self.review_view_dialog.close()
             from pymolplugins.ui.interactions import close_non_modal_info

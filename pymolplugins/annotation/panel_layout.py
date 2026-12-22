@@ -44,6 +44,80 @@ def _scroll(content):
     return scroll
 
 
+class _FlowLayout(QtWidgets.QLayout):
+    """Wrap toolbar buttons onto additional rows in narrow docked panels."""
+
+    def __init__(self, parent=None, spacing=4):
+        super().__init__(parent)
+        self._items = []
+        self._spacing = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._do_layout(QtCore.QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QtCore.QSize(0, 0)
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and widget.isHidden():
+                continue
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QtCore.QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+        return size
+
+    def _do_layout(self, rect, test_only=False):
+        margins = self.contentsMargins()
+        effective = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+        spacing = self._spacing
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and widget.isHidden():
+                continue
+            hint = item.sizeHint()
+            next_x = x + hint.width() + spacing
+            if next_x - spacing > effective.right() and line_height > 0:
+                x = effective.x()
+                y += line_height + spacing
+                next_x = x + hint.width() + spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QtCore.QRect(QtCore.QPoint(x, y), hint))
+            x = next_x
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y() + margins.bottom()
+
+
 def build_panel(panel):
     apply_style(panel)
     layout = QtWidgets.QVBoxLayout(panel)
@@ -86,9 +160,7 @@ def _header(panel, layout):
     header = QtWidgets.QHBoxLayout()
     header.setSpacing(4)
     tools = panel.header_tools = QtWidgets.QWidget()
-    tools_layout = QtWidgets.QHBoxLayout(tools)
-    tools_layout.setContentsMargins(0, 0, 0, 0)
-    tools_layout.setSpacing(4)
+    tools_layout = _FlowLayout(tools, spacing=4)
     panel.back_button = QtWidgets.QToolButton()
     panel.back_button.setText("Back")
     set_tool_icon(panel.back_button, "left")
@@ -154,13 +226,12 @@ def _header(panel, layout):
     panel.align_button = _button("Align…", panel._edit_alignment, "compact")
     tools_layout.addWidget(panel.align_button)
     tools_layout.addWidget(panel.compare_toggle)
-    tools_layout.addWidget(panel.more_button)
     panel.reference_track_button = _button("References…", panel._edit_reference_track, "compact")
     panel.reference_track_button.setEnabled(False)
     tools_layout.addWidget(panel.reference_track_button)
-    tools_layout.addStretch()
-    header.addWidget(panel.settings_button)
-    header.addWidget(panel.quick_start_button)
+    tools_layout.addWidget(panel.more_button)
+    tools_layout.addWidget(panel.settings_button)
+    tools_layout.addWidget(panel.quick_start_button)
     panel.window_mode_button = WindowModeButton(panel)
     header.addWidget(panel.window_mode_button)
     layout.addLayout(header)
@@ -470,8 +541,6 @@ def _review_page(panel):
     candidates_layout = QtWidgets.QVBoxLayout(candidates)
     candidates_layout.setContentsMargins(10, 4, 10, 2)
     candidates_layout.setSpacing(3)
-    table_header = QtWidgets.QHBoxLayout()
-    table_header.setSpacing(4)
     panel.view_summary_label = ElidedLabel("Candidates")
     panel.view_summary_label.setProperty("role", "muted")
     panel.filter_button = QtWidgets.QToolButton()
@@ -489,22 +558,19 @@ def _review_page(panel):
     panel.view_scope_label.setProperty("role", "muted")
     panel.view_scope_label.hide()
     table_status.layout().addWidget(panel.view_scope_label, 1)
-    table_header.addWidget(table_status, 1)
+    candidates_layout.addWidget(table_status)
+    toolbar = _FlowLayout(spacing=4)
     panel.column_picker = ColumnPicker()
     panel.column_picker.setProperty("role", "compact")
     panel.column_picker.selectionChanged.connect(panel._columns_selected)
     panel.column_picker.setEnabled(False)
-    table_header.addWidget(panel.column_picker)
+    toolbar.addWidget(panel.column_picker)
     panel.table_options_button = QtWidgets.QToolButton()
     panel.table_options_button.setText("Table options")
     panel.table_options_button.setProperty("role", "compact")
     panel.table_options_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
     panel.table_options_button.setMenu(QtWidgets.QMenu(panel.table_options_button))
-    table_header.addWidget(panel.table_options_button)
-    candidates_layout.addLayout(table_header)
-    toolbar = QtWidgets.QHBoxLayout()
-    toolbar.setSpacing(4)
-    toolbar.addStretch()
+    toolbar.addWidget(panel.table_options_button)
     panel.overview_button = _button("Statistics…", panel._show_overview, "compact")
     panel.overview_button.setToolTip("Candidate statistics and representative sampling")
     toolbar.addWidget(panel.overview_button)
@@ -584,8 +650,8 @@ def _review_page(panel):
     panel.review_splitter.setStretchFactor(0, 1)
     panel.review_splitter.setStretchFactor(1, 0)
     panel.review_splitter.setChildrenCollapsible(False)
-    # Start at the form's content minimum. The splitter still allows manual expansion.
-    panel.review_splitter.setSizes([350, 1])
+    # Open with a comfortable annotation card height while allowing manual resizing.
+    panel.review_splitter.setSizes([380, 180])
     layout.addWidget(panel.review_splitter, 1)
     install_score_footer(panel, page)
     scroll = QtWidgets.QScrollArea()

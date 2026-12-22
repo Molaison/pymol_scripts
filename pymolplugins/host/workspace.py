@@ -1,23 +1,24 @@
 """Native PyMOL hosts for persistent, dockable plugin workspaces."""
 
 import os
-import sys
+import time
 import traceback
+import warnings
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
-from pymolplugins.ui.interactions import close_non_modal_info, show_non_modal_info
+from pymolplugins.ui.interactions import close_non_modal_info
 
 from .ui_icons import set_tool_icon
 
 
 _MODES = {"docked": "Embedded in PyMOL", "floating": "Floating window"}
 _FIT_MARGIN = 24
-_DEFAULT_DOCK_WIDTH = 760
-_MINIMUM_DOCK_WIDTH = 640
+_DEFAULT_DOCK_WIDTH = 560
+_MINIMUM_DOCK_WIDTH = 440
 _MINIMUM_VIEWPORT_WIDTH = 320
 _DEFAULT_FLOATING_SIZE = (960, 720)
-_ORPHAN_NOTICES = set()
+_PERSIST_WARNING_INTERVAL = 5.0
 
 
 def window_settings():
@@ -62,8 +63,6 @@ def _reserve_viewport(main_window):
 
 
 def _default_mode(main_window, area, minimum_dock_width=_MINIMUM_DOCK_WIDTH):
-    if sys.platform != "darwin":
-        return "docked"
     # A workspace can share an existing dock's tab without using more viewport width.
     for dock in main_window.findChildren(PanelWindow):
         if (not dock._closed and not dock.isFloating()
@@ -75,6 +74,27 @@ def _default_mode(main_window, area, minimum_dock_width=_MINIMUM_DOCK_WIDTH):
         if viewport.width() < width:
             return "floating"
     return "docked"
+
+
+class _MainWindowResizeFilter(QtCore.QObject):
+    """Track main_window resize events so docked panels adapt their minimum and width."""
+
+    def __init__(self, panel_window):
+        super().__init__(panel_window)
+        self._panel_window = panel_window
+
+    def eventFilter(self, watched, event):
+        panel = self._panel_window
+        if (
+            watched is panel.main_window
+            and event.type() == QtCore.QEvent.Resize
+            and not panel._closed
+            and not panel._restoring
+            and not panel.isFloating()
+        ):
+            panel._minimum_size()
+            panel._fit_dock(force=False)
+        return False
 
 
 class WindowModeButton(QtWidgets.QToolButton):
@@ -131,25 +151,23 @@ class PanelWindow(QtWidgets.QDockWidget):
     def __init__(self, content, key, main_window, mode=None):
         self._restoring, self._closed, self._closing = True, False, False
         self._content_closed = False
+        self._persist_warning_at = -_PERSIST_WARNING_INTERVAL
+        self._resize_filter = None
         self.content, self.main_window, self.key = content, main_window, key
         self.settings = window_settings()
         self.settings.beginGroup(key)
-        area = int(self.settings.value("dock_area", int(QtCore.Qt.LeftDockWidgetArea)))
-        if area not in (int(QtCore.Qt.LeftDockWidgetArea), int(QtCore.Qt.RightDockWidgetArea)):
-            raise ValueError("Invalid workspace dock area: %r" % area)
-        self._dock_area = QtCore.Qt.DockWidgetArea(area)
+        self._dock_area = self._read_dock_area()
         self._minimum_dock_width = getattr(content, "minimum_dock_width", _MINIMUM_DOCK_WIDTH)
-        selected_mode = mode if mode is not None else self.settings.value("mode")
-        if selected_mode is None:
-            selected_mode = _default_mode(main_window, self._dock_area, self._minimum_dock_width)
-        if selected_mode not in _MODES:
-            raise ValueError("Invalid workspace mode: %r" % selected_mode)
-        self._dock_width = int(self.settings.value("dock_width", content.minimumWidth()))
-        if self._dock_width <= 0:
-            raise ValueError("Workspace dock width must be positive")
+        selected_mode = self._read_mode(mode, main_window)
+        self._dock_width = self._read_dock_width()
         self._floating_geometry = self.settings.value("floating_geometry", QtCore.QByteArray())
         self._floating_position = self.settings.value("floating_position", None)
-        _check_settings(self.settings)
+        if self.settings.status() != QtCore.QSettings.NoError:
+            warnings.warn(
+                "Cannot read window settings (%s); using defaults." % self.settings.fileName(),
+                RuntimeWarning,
+                stacklevel=2,
+            )
         super().__init__(content.windowTitle(), main_window)
         self._floating_minimum = content.minimumSize()
         self._floating_size = content.size()
@@ -162,11 +180,72 @@ class PanelWindow(QtWidgets.QDockWidget):
         self.setWidget(content)
         content.workspace_window = self
         self.main_window.addDockWidget(self._dock_area, self, QtCore.Qt.Horizontal)
+        self._resize_filter = _MainWindowResizeFilter(self)
+        self.main_window.installEventFilter(self._resize_filter)
         self.topLevelChanged.connect(self._native_mode_changed)
         self.dockLocationChanged.connect(self._dock_location_changed)
         content.window_mode_button.bind(self)
         self._apply_mode(selected_mode)
         self._restoring = False
+
+    def _read_dock_area(self):
+        default_area = int(QtCore.Qt.LeftDockWidgetArea)
+        raw = self.settings.value("dock_area", default_area)
+        try:
+            area = int(raw)
+        except (TypeError, ValueError):
+            warnings.warn(
+                "Invalid workspace dock area %r for %s; falling back to LeftDockWidgetArea."
+                % (raw, self.key),
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return QtCore.Qt.LeftDockWidgetArea
+        if area not in (int(QtCore.Qt.LeftDockWidgetArea), int(QtCore.Qt.RightDockWidgetArea)):
+            warnings.warn(
+                "Invalid workspace dock area %r for %s; falling back to LeftDockWidgetArea."
+                % (area, self.key),
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return QtCore.Qt.LeftDockWidgetArea
+        return QtCore.Qt.DockWidgetArea(area)
+
+    def _read_mode(self, explicit_mode, main_window):
+        selected_mode = explicit_mode if explicit_mode is not None else self.settings.value("mode")
+        if selected_mode is None:
+            return _default_mode(main_window, self._dock_area, self._minimum_dock_width)
+        if selected_mode not in _MODES:
+            warnings.warn(
+                "Invalid workspace mode %r for %s; falling back to default mode."
+                % (selected_mode, self.key),
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return _default_mode(main_window, self._dock_area, self._minimum_dock_width)
+        return selected_mode
+
+    def _read_dock_width(self):
+        raw = self.settings.value("dock_width", _DEFAULT_DOCK_WIDTH)
+        try:
+            width = int(raw)
+        except (TypeError, ValueError):
+            warnings.warn(
+                "Invalid workspace dock width %r for %s; falling back to %d."
+                % (raw, self.key, _DEFAULT_DOCK_WIDTH),
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return _DEFAULT_DOCK_WIDTH
+        if width <= 0:
+            warnings.warn(
+                "Non-positive workspace dock width %r for %s; falling back to %d."
+                % (width, self.key, _DEFAULT_DOCK_WIDTH),
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return _DEFAULT_DOCK_WIDTH
+        return width
 
     @property
     def mode(self):
@@ -278,8 +357,21 @@ class PanelWindow(QtWidgets.QDockWidget):
         if not self._floating_geometry:
             self.resize(self._floating_size)
             return
-        if not self.restoreGeometry(self._floating_geometry):
-            raise ValueError("Invalid floating window geometry for " + self.key)
+        restored = False
+        try:
+            restored = bool(self.restoreGeometry(self._floating_geometry))
+        except Exception:
+            traceback.print_exc()
+        if not restored:
+            warnings.warn(
+                "Invalid floating window geometry for %s; falling back to default size."
+                % self.key,
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            self._floating_geometry = QtCore.QByteArray()
+            self.resize(self._floating_size)
+            return
         if self._floating_position is None:
             return
         frame = self.frameGeometry()
@@ -288,7 +380,7 @@ class PanelWindow(QtWidgets.QDockWidget):
         if any(screen.availableGeometry().contains(bounds) for screen in QtWidgets.QApplication.screens()):
             self.move(self._floating_position)
             return
-        available = self.windowHandle().screen().availableGeometry()
+        available = self._available_geometry()
         # Qt can restore the client area while leaving the native title bar off-screen.
         x = max(available.left(), min(frame.x(), available.right() - frame.width() + 1))
         y = max(available.top(), min(frame.y(), available.bottom() - frame.height() + 1))
@@ -404,17 +496,20 @@ class PanelWindow(QtWidgets.QDockWidget):
             self.save_preferences(capture)
         except Exception as exc:
             traceback.print_exc()
-            notice_parent = self._notice_parent()
-            box = show_non_modal_info(
-                notice_parent,
-                "Window settings",
-                f"Could not save window settings: {exc}",
-            )
-            if notice_parent is None and box is not None:
-                _ORPHAN_NOTICES.add(box)
-                box.destroyed.connect(
-                    lambda _obj=None, _b=box: _ORPHAN_NOTICES.discard(_b)
-                )
+            now = time.monotonic()
+            if now - self._persist_warning_at >= _PERSIST_WARNING_INTERVAL:
+                self._persist_warning_at = now
+                status_bar = None
+                main_window = getattr(self, "main_window", None)
+                if main_window is not None:
+                    try:
+                        status_bar = main_window.statusBar()
+                    except RuntimeError:
+                        status_bar = None
+                if status_bar is not None:
+                    status_bar.showMessage(
+                        f"Could not save window settings: {exc}", 8000
+                    )
 
     def closeEvent(self, event):
         if not self._content_closed:
@@ -429,6 +524,12 @@ class PanelWindow(QtWidgets.QDockWidget):
         self._persist()
         close_non_modal_info(self)
         self._closed = True
+        if self._resize_filter is not None:
+            try:
+                self.main_window.removeEventFilter(self._resize_filter)
+            except RuntimeError:
+                pass
+            self._resize_filter = None
         self.main_window.removeDockWidget(self)
         _reserve_viewport(self.main_window)
         self.content.window_mode_button.unbind()

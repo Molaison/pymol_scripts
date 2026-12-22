@@ -856,6 +856,7 @@ def __init_plugin__(app=None):
     addmenuitemqt("PymolPlugins|Command Palette… (Ctrl+Shift+P)", lambda: pp_palette())
     entries = (
         ("Review structures…", "Review", "Open, label and export review data", show_structure_annotator_from_toolkit),
+        ("Batch processing…", "Batch", "Run batch commands across structure pairs or CSV tables", show_batch_processing_from_toolkit),
         ("Change scene view…", "Scene view", "Change a loaded object's view or the scene lighting", pp_view),
         ("Click to focus", "Click to focus", "Inspect contacts around a point in the scene", toggle_interactive_focus),
     )
