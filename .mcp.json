@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "stitch_loop": {
+      "type": "stdio",
+      "command": "git",
+      "args": ["-c", "alias.stitch-loop=!scripts/stitch.cmd mcp start", "stitch-loop"]
+    }
+  }
+}

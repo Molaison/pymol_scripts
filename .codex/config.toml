@@ -1,0 +1,5 @@
+[mcp_servers.stitch_loop]
+# Git runs shell aliases from the repository root, including for nested sessions.
+command = "git"
+args = ["-c", "alias.stitch-loop=!scripts/stitch.cmd mcp start", "stitch-loop"]
+enabled_tools = ["stitch_find", "stitch_get"]

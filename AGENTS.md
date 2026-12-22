@@ -5,6 +5,18 @@
 - Mix of standalone scripts and Qt-based plugins
 - Primary target: PyMOL 2.x with Qt interface
 
+## Stitch Loop product context
+
+For product or UX decisions, use the `stitch_loop` MCP server. Call
+`stitch_find` with `{"resource":"contexts"}`, then `stitch_get` with
+`{"resource":"context","id":"<id>"}` for **PymolPlugins · 产品目标与验收标准**.
+The Windows CLI equivalent is `scripts\stitch.cmd find contexts` followed by
+`scripts\stitch.cmd get context <id> --expand` (Node.js 20+).
+
+The project workspace in `.stitch.json` tracks `Molaison/pymol_scripts`.
+Use `CONTEXT.md` and the working tree for local changes and validation evidence.
+Keep product context queries scoped to this workspace.
+
 ## Build/Test Commands
 ```bash
 # No formal build system - scripts run directly in PyMOL
