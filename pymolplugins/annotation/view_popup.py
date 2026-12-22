@@ -48,7 +48,7 @@ def _open_review_colors(panel):
     if not objects:
         return None
     panel.review_view_dialog.hide()
-    return show_presets(tab="color", source=objects[0])
+    return show_presets(tab="color", source=objects[0], follow_review=True)
 
 
 class ReviewViewPopup(QtWidgets.QMenu):

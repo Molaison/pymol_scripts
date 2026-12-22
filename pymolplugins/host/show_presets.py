@@ -1,5 +1,7 @@
 """Modeless display presets for molecules already open in PyMOL."""
 
+import sys
+
 from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
@@ -62,6 +64,56 @@ def _model_selection(name):
 
 def _objects_selection(names):
     return " or ".join(_model_selection(name) for name in names)
+
+
+def _active_review_plugin():
+    return sys.modules.get("pymolplugins.annotation.plugin")
+
+
+def _active_review_reference_names():
+    names = set()
+    plugin = _active_review_plugin()
+    if plugin is None:
+        return names
+    panel = getattr(plugin, "_panel", None)
+    if panel is not None:
+        for track in getattr(panel, "_reference_tracks", {}).values():
+            if getattr(track, "name", None):
+                names.add(track.name)
+        fixed_fn = getattr(panel, "_fixed_reference_objects", None)
+        if callable(fixed_fn):
+            try:
+                for item in fixed_fn():
+                    if item and item[0]:
+                        names.add(item[0])
+            except Exception:
+                pass
+    return names
+
+
+def _is_reference_object(name):
+    return str(name).startswith("sa_reference_") or name in _active_review_reference_names()
+
+
+def _resolve_candidate_object(candidate_object, names):
+    if not candidate_object:
+        return None
+    if candidate_object in names:
+        return candidate_object
+    try:
+        members = cmd.get_object_list("%" + candidate_object)
+    except Exception:
+        members = []
+    return next((member for member in members if member in names), None)
+
+
+def _active_review_candidate(names):
+    plugin = _active_review_plugin()
+    if plugin is None:
+        return None
+    state = getattr(plugin, "STATE", None)
+    current = getattr(state, "current_object", None) if state is not None else None
+    return _resolve_candidate_object(current, names)
 
 
 class MultiObjectButton(QtWidgets.QToolButton):
@@ -153,6 +205,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.setModal(False)
         self.resize(560, 620)
         self.request = 0
+        self._review_candidate = None
         self._scene, self._reconciler = shared_preset_engine()
         self._build()
         self.jobs = ViewJobs(self, self._is_current, self._prepare, self._draw)
@@ -230,6 +283,12 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.scope_label.setWordWrap(True)
         scope_row.addWidget(self.scope_label, 0)
         scope_row.addStretch(1)
+        self.follow_review = QtWidgets.QCheckBox("Follow Review candidate", self)
+        self.follow_review.setObjectName("follow_review")
+        self.follow_review.setChecked(False)
+        self.follow_review.setToolTip("Automatically retarget this window when switching candidates in Review.")
+        self.follow_review.toggled.connect(self._follow_review_toggled)
+        scope_row.addWidget(self.follow_review, 0)
         layout.addLayout(scope_row)
         self.tabs = QtWidgets.QTabWidget(self)
         layout.addWidget(self.tabs)
@@ -237,7 +296,8 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.tabs.addTab(structure, "Structure")
         self.color_page = AppearancePage(
             "color", self._appearance_target, self.tabs,
-            selection=self._appearance_selection, targets=self._appearance_targets
+            selection=self._appearance_selection, targets=self._appearance_targets,
+            on_stale_target=self._retarget_appearance_objects,
         )
         self.lighting_page = AppearancePage("lighting", self.objects.currentData, self.tabs)
         self.tabs.addTab(self.color_page, "Color")
@@ -322,16 +382,66 @@ class ShowPresetsDialog(QtWidgets.QDialog):
     def _derived_names(self):
         return {obj.name for obj in self._scene.by_role(SceneRole.DERIVED)}
 
-    def refresh_objects(self):
+    def _is_following_review(self):
+        checkbox = getattr(self, "follow_review", None)
+        return bool(checkbox is not None and checkbox.isChecked())
+
+    def _follow_review_toggled(self, checked):
+        if not checked:
+            return
+        names = loaded_molecules(cmd, exclude=self._derived_names())
+        target = _resolve_candidate_object(getattr(self, "_review_candidate", None), names) or _active_review_candidate(names)
+        if target:
+            self.refresh_objects(preferred_candidate=target, select_candidate=True)
+
+    def _retarget_appearance_objects(self, _missing):
+        following = self._is_following_review()
+        self.refresh_objects(select_candidate=following)
+        return self.appearance_objects.checked_objects(), following
+
+    def sync_review_candidate(self, candidate_object, *, force=False):
+        """Retarget this dialog to the active Review candidate when following Review."""
+        self._review_candidate = candidate_object or None
+        if not force and not self._is_following_review():
+            return False
+        names = loaded_molecules(cmd, exclude=self._derived_names())
+        target = _resolve_candidate_object(candidate_object, names)
+        self.refresh_objects(preferred_candidate=target, select_candidate=bool(target))
+        return bool(target)
+
+    def refresh_objects(self, _checked=False, *, preferred_candidate=None, select_candidate=False):
         previous = self.objects.currentData()
         self._scene.prune_missing(cmd)
         names = loaded_molecules(cmd, exclude=self._derived_names())
         enabled = set(cmd.get_names("objects", enabled_only=1))
-        choice = previous if previous in names else next((name for name in names if name in enabled), None)
-        preserve_empty = self.appearance_objects.was_cleared()
-        appearance = [] if preserve_empty else (
-            self.appearance_objects.checked_objects() or ([choice] if choice else [])
+        review_target = (
+            _resolve_candidate_object(preferred_candidate, names)
+            or _active_review_candidate(names)
+            or _resolve_candidate_object(getattr(self, "_review_candidate", None), names)
         )
+        following = self._is_following_review()
+        non_reference = [name for name in names if not _is_reference_object(name)]
+        fallback_pool = non_reference or names
+        if (select_candidate or following) and review_target in names:
+            choice = review_target
+        elif previous in names:
+            choice = previous
+        elif review_target in names:
+            choice = review_target
+        else:
+            choice = next(
+                (name for name in fallback_pool if name in enabled),
+                fallback_pool[0] if fallback_pool else None,
+            )
+        retargeting = bool((select_candidate or (following and review_target and previous != review_target)) and choice)
+        preserve_empty = False if retargeting else self.appearance_objects.was_cleared()
+        if retargeting:
+            appearance = [choice]
+        elif preserve_empty:
+            appearance = []
+        else:
+            existing_appearance = [name for name in self.appearance_objects.checked_objects() if name in names]
+            appearance = existing_appearance or ([choice] if choice else [])
         self.objects.blockSignals(True)
         self.objects.clear()
         for name in names:
@@ -429,9 +539,23 @@ class ShowPresetsDialog(QtWidgets.QDialog):
 
     def apply_preset(self):
         source = self.objects.currentData()
-        if source not in cmd.get_names("objects"):
-            self.refresh_objects()
-            return
+        loaded = set(cmd.get_names("objects"))
+        if not source or source not in loaded:
+            stale = source
+            following = self._is_following_review()
+            self.refresh_objects(select_candidate=following)
+            source = self.objects.currentData()
+            if not source or source not in set(cmd.get_names("objects")):
+                self.quick_view_status.setText("No loaded object available. Load a structure, then click Refresh.")
+                return
+            if not following:
+                if stale:
+                    self.quick_view_status.setText(
+                        f"Previous object '{stale}' was removed. Retargeted to {source}; click Apply to object again."
+                    )
+                else:
+                    self.quick_view_status.setText(f"Retargeted to {source}; click Apply to object again.")
+                return
         self.request += 1
         key = self.preset.currentData()
         source_id = molecule_identity(cmd, source, create=True)
@@ -510,7 +634,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
 
         self.jobs.start_cavity(followup.title, compute, show_cavity)
 
-def show_presets(tab=None, source=None, palette=None, preset=None):
+def show_presets(tab=None, source=None, palette=None, preset=None, *, follow_review=None):
     from pymol.gui import get_qtwindow
 
     if not isinstance(QtWidgets.QApplication.instance(), QtWidgets.QApplication):
@@ -519,13 +643,21 @@ def show_presets(tab=None, source=None, palette=None, preset=None):
     if _dialog is None:
         _dialog = ShowPresetsDialog(get_qtwindow())
         _dialog.finished.connect(_release_dialog)
+    if follow_review is not None and hasattr(_dialog, "follow_review"):
+        _dialog.follow_review.blockSignals(True)
+        _dialog.follow_review.setChecked(bool(follow_review))
+        _dialog.follow_review.blockSignals(False)
+    if source is not None and follow_review:
+        _dialog._review_candidate = source
     _dialog.refresh_objects()
     if source is not None:
         index = _dialog.objects.findData(source)
         if index < 0:
             raise ValueError(f"The loaded object {source} is unavailable in Structure views.")
         _dialog.objects.setCurrentIndex(index)
-        _dialog.appearance_objects.set_objects(loaded_molecules(cmd), [source])
+        _dialog.appearance_objects.set_objects(loaded_molecules(cmd, exclude=_dialog._derived_names()), [source])
+        _dialog._refresh_scope()
+        _dialog._update_options()
     if tab is not None:
         _dialog.tabs.setCurrentIndex({"structure": 0, "color": 1, "lighting": 2}[tab])
     if preset is not None:

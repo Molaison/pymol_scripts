@@ -398,6 +398,7 @@ def _interface_cavity_controls(panel):
     from .view_controls import CavityControls
 
     controls = panel.interface_cavity_controls = CavityControls(panel, compact=True)
+    controls.setObjectName("interfaceCavityControls")
     panel.interface_cavity_checks = controls.checks
     panel.interface_cavity_volumes = controls.volumes
     return controls
@@ -442,7 +443,6 @@ def _review_page(panel):
     view_layout.addWidget(panel.view_align_button)
     panel.view_colors_button = _button("Fixed colors…", panel._edit_view_colors, "compact")
     view_layout.addWidget(panel.view_colors_button)
-    view_layout.addWidget(_interface_cavity_controls(panel))
     panel.compare_bar = ComparisonBar(page)
     panel.compare_toggle.toggled.connect(panel.compare_bar.setVisible)
     panel.compare_toggle.toggled.connect(lambda _checked: panel._sync_active_mode_chips())
@@ -455,6 +455,7 @@ def _review_page(panel):
     panel.quick_view_status.setWordWrap(True)
     panel.quick_view_status.hide()
     layout.addWidget(panel.quick_view_status)
+    layout.addWidget(_interface_cavity_controls(panel))
     panel.reference_track_status = StatusLabel()
     panel.reference_track_status.setAccessibleName("Reference alignment status")
     panel.reference_track_status.setProperty("role", "muted")

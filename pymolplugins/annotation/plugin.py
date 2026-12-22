@@ -9703,6 +9703,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 track.move_products(cmd, owner, self._reference_products(owner), scene=scene)
             if followup.interface:
                 self.interface_cavity_controls.show_result(rendered)
+                self.interface_cavity_controls.setVisible(True)
                 return "", rendered.tooltip
             return rendered.status, rendered.tooltip
 
@@ -9739,6 +9740,13 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if warning:
             warnings = (*warnings, warning)
         owner = STATE.current_object
+        _show_presets = sys.modules.get("pymolplugins.host.show_presets")
+        _presets_dialog = getattr(_show_presets, "_dialog", None) if _show_presets is not None else None
+        if _presets_dialog is not None and hasattr(_presets_dialog, "sync_review_candidate"):
+            try:
+                _presets_dialog.sync_review_candidate(owner)
+            except RuntimeError:
+                pass
         reference_recipes = self._reference_track_recipes(owner)
         self._hide_unselected_fixed_references()
         self.comparison.sync()
@@ -9757,7 +9765,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     button.setChecked(False)
                 self._sync_active_mode_chips()
         views = self._selected_views()
-        self.interface_cavity_controls.reset("interface" in views)
+        self.interface_cavity_controls.reset(bool(owner and "interface" in views))
         title = " + ".join(QUICK_VIEWS[key] for key in views)
         if views and owner:
             recipes = [(owner, ObjectPresentationState(base_view_id=views[0], overlays=views[1:]))]

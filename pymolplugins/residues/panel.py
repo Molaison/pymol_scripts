@@ -233,8 +233,9 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
         self.message.emit("")
         if self.preview_active and self.live.isChecked() and self.isVisible():
             self.timer.start(100)
-        else:
-            self._clear_report()
+        elif self.report is not None or self.table.rowCount() > 0:
+            self.timer.stop()
+            self.status.setText("Thresholds changed · Click Apply object color to update")
 
     def arguments(self):
         return dict(mode=self.mode, core=self.core.value(), boundary=self.boundary.value(),
@@ -352,7 +353,7 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
             cmd.zoom(presentation.residue_expression([self.report["residues"][index]], indices=True), buffer=5)
 
     def hideEvent(self, event):
-        self.stop_preview()
+        self.timer.stop()
         super().hideEvent(event)
 
 

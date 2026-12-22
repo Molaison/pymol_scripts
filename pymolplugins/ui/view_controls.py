@@ -151,13 +151,17 @@ class CavityControls(QtWidgets.QWidget):
         theme = get_theme()
         layout = QtWidgets.QGridLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
-        layout.setVerticalSpacing(2)
-        layout.setColumnStretch(3, 1)
+        layout.setVerticalSpacing(0 if compact else 2)
+        if compact:
+            layout.setHorizontalSpacing(6)
+            layout.setColumnStretch(6, 1)
+        else:
+            layout.setColumnStretch(3, 1)
         layers = (
             ("recesses", "Cyan · Water-accessible recess", "Cyan recess", theme.viz_cavity_recess),
             ("enclosed", "Violet · Enclosed void", "Violet enclosed", theme.viz_cavity_enclosed),
         )
-        for row, (kind, caption, short_caption, color) in enumerate(layers):
+        for index, (kind, caption, short_caption, color) in enumerate(layers):
             dot = QtWidgets.QLabel("●")
             dot.setStyleSheet(f"color: {color};")
             check = QtWidgets.QCheckBox(short_caption if compact else caption)
@@ -167,8 +171,10 @@ class CavityControls(QtWidgets.QWidget):
             check.toggled.connect(lambda enabled, layer=kind: toggle(layer, enabled))
             volume = QtWidgets.QLabel("—")
             volume.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            row = 0 if compact else index
+            col_offset = index * 3 if compact else 0
             for column, widget in enumerate((dot, check, volume)):
-                layout.addWidget(widget, row, column)
+                layout.addWidget(widget, row, col_offset + column)
             self.checks[kind], self.volumes[kind] = check, volume
         self.hide()
 
@@ -186,6 +192,7 @@ class CavityControls(QtWidgets.QWidget):
             self.volumes[kind].setText(f"{rendered.volumes[kind]:.1f} Å³")
             if self.on_toggle is None:
                 self._set_layer(kind, check.isChecked())
+        self.setVisible(True)
 
     def _set_layer(self, kind, visible):
         name = self.objects.get(kind)

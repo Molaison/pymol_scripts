@@ -11,12 +11,13 @@ from pymolplugins.styles.presets import COLOR_CHOICES, LIGHTING_CHOICES, MACARON
 
 
 class AppearancePage(QtWidgets.QWidget):
-    def __init__(self, kind, source, parent=None, selection=None, targets=None):
+    def __init__(self, kind, source, parent=None, selection=None, targets=None, on_stale_target=None):
         super().__init__(parent)
         self.kind = kind
         self.source = source
         self.selection = selection or (lambda: "%" + self.source())
         self.targets = targets or (lambda: [self.source()] if self.source() else [])
+        self._on_stale_target = on_stale_target
         self._owned_snapshots = []
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(6, 10, 6, 6)
@@ -117,6 +118,28 @@ class AppearancePage(QtWidgets.QWidget):
 
     def _apply(self):
         try:
+            if self.kind == "color":
+                names = self.targets()
+                existing = set(registry.cmd.get_names("objects"))
+                missing = [name for name in names if name not in existing]
+                if missing:
+                    callback = getattr(self, "_on_stale_target", None)
+                    if callback is None:
+                        self.status.setText(
+                            f"Previous object '{missing[0]}' was removed. Refresh objects and try again."
+                        )
+                        return
+                    updated, auto_apply = callback(missing)
+                    if not updated:
+                        self.status.setText("No loaded object available. Load a structure, then click Refresh.")
+                        return
+                    if not auto_apply:
+                        target_desc = updated[0] if len(updated) == 1 else f"{len(updated)} objects"
+                        self.status.setText(
+                            f"Previous object '{missing[0]}' was removed. "
+                            f"Retargeted to {target_desc}; click Apply object color again."
+                        )
+                        return
             if self._uses_residues():
                 if not self._residue_target_ready():
                     self.status.setText("Residue palettes apply to one selected object. Select one object first.")
