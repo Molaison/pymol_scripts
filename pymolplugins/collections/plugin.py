@@ -7,14 +7,17 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import sys
+import threading
+import time
 import traceback
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from itertools import chain
 
 from pymolplugins.ui.interactions import install_wheel_guard, set_inline_validity
-from pymolplugins.ui.panel_style import ErrorBanner, InlineFeedbackBar, apply_style
-from pymolplugins.ui.tokens import SPACING
+from pymolplugins.ui.panel_style import ElidedLabel, ErrorBanner, InlineFeedbackBar, apply_style
+from pymolplugins.ui.tokens import SPACING, get_theme
 from . import core
 
 _dialog = None
@@ -25,6 +28,8 @@ def file_field(parent, directory=False, save=False):
     layout = QtWidgets.QHBoxLayout(widget)
     layout.setContentsMargins(0, 0, 0, 0)
     edit, button = QtWidgets.QLineEdit(), QtWidgets.QPushButton("浏览…")
+    button.setAutoDefault(False)
+    button.setProperty("role", "compact")
     layout.addWidget(edit, 1)
     layout.addWidget(button)
 
@@ -162,6 +167,8 @@ class SamplingForm(QtWidgets.QGroupBox):
         output_widget, self.output = file_field(self, directory=True)
         self.path_column = QtWidgets.QComboBox()
         self.load_button = QtWidgets.QPushButton("读取打分列")
+        self.load_button.setAutoDefault(False)
+        self.load_button.setProperty("role", "compact")
         self.scores.setToolTip("CSV、TSV、JSON 行列表或 Rosetta 打分文件")
         form.addRow("打分文件", score_widget)
         form.addRow("", self.load_button)
@@ -181,6 +188,7 @@ class SamplingForm(QtWidgets.QGroupBox):
         for label, checked in (("选中可见列", True), ("取消选中可见列", False)):
             button = QtWidgets.QPushButton(label)
             button.setAutoDefault(False)
+            button.setProperty("role", "compact")
             button.clicked.connect(lambda _, value=checked: self.table.set_visible_checked(value))
             tools.addWidget(button)
         layout.addLayout(tools)
@@ -417,6 +425,7 @@ class CollectionTask(QtCore.QObject):
         self.panel = panel
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.future, self.control, self.callback = None, None, None
+        self.started = None
         self.close_pending = False
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.poll)
@@ -425,6 +434,7 @@ class CollectionTask(QtCore.QObject):
         if self.future is not None:
             raise ValueError("已有任务正在执行。")
         self.control, self.callback = core.TaskControl(), callback
+        self.started = time.monotonic()
         self.recover_on_failure = recover_on_failure
         self.panel.set_busy(True)
         self.future = self.executor.submit(operation, self.control)
@@ -438,32 +448,37 @@ class CollectionTask(QtCore.QObject):
     def poll(self):
         phase, completed, total = self.control.snapshot()
         cancelled = self.control.cancelled.is_set()
+        elapsed = ""
+        if self.started is not None:
+            elapsed = f" ({max(0.0, time.monotonic() - self.started):.1f} s)"
         feedback_bar = getattr(self.panel, "feedback_bar", None)
         if feedback_bar is not None:
             if total and total > 0:
                 feedback_bar.set_determinate_progress(
                     completed,
                     total,
-                    text=None if cancelled else f"{phase}：{completed} / {total}",
+                    text=None if cancelled else f"{phase}：{completed} / {total}{elapsed}",
                     show_cancel=True,
                 )
             else:
                 feedback_bar.set_busy(
                     True,
-                    text=None if cancelled else f"{phase}…",
+                    text=None if cancelled else f"{phase}…{elapsed}",
                     indeterminate=True,
                 )
             if cancelled:
                 feedback_bar.cancel_button.setEnabled(False)
         else:
             if not cancelled:
-                self.panel.status.setText(f"{phase}：{completed} / {total}" if total else f"{phase}…")
+                base = f"{phase}：{completed} / {total}" if total else f"{phase}…"
+                self.panel.status.setText(f"{base}{elapsed}")
             self.panel.progress.setRange(0, total)
             self.panel.progress.setValue(completed)
         if not self.future.done():
             return
         future, callback = self.future, self.callback
         self.future = None
+        self.started = None
         self.timer.stop()
         self.panel.set_busy(False)
         try:
@@ -555,8 +570,20 @@ class CollectionActions:
         if action == "replace" and len(indices) != 1:
             raise ValueError("替换时请选择一个样本。")
         path, options = panel.manifest_path, self.rendering_options()
-        panel.pending_path = path
         selected = [panel.manifest["samples"][index] for index in indices]
+        if action == "remove":
+            count = len(selected)
+            answer = QtWidgets.QMessageBox.question(
+                panel,
+                "删除样本",
+                f"确定从当前 Collection 中删除已选中的 {count} 个样本吗？此操作将更新 01_collection.json。",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No,
+            )
+            if answer != QtWidgets.QMessageBox.Yes:
+                panel.status.setText("已取消删除样本。")
+                return
+        panel.pending_path = path
         request = {"action": action, "selected_samples": [core.sample_identity(row) for row in selected]}
         if action == "pin":
             request["pinned"] = not all(row.get("pinned", False) for row in selected)
@@ -593,9 +620,19 @@ class CollectionActions:
 
 
 class CollectionPreview:
+    _THUMB_BATCH_SIZE = 4
+    _THUMB_POLL_MS = 16
+
     def __init__(self, panel):
         self.panel = panel
         self.object_name = None
+        self._thumb_executor = None
+        self._thumb_future = None
+        self._thumb_cancel = threading.Event()
+        self._thumb_generation = 0
+        self._thumb_queue = queue.Queue()
+        self._thumb_timer = None
+        self._placeholder_icon = None
 
     def show_sample(self, index):
         panel = self.panel
@@ -654,12 +691,75 @@ class CollectionPreview:
         cmd.set_view(view)
         panel.previous_scene, self.object_name = None, None
 
+    def _get_placeholder_icon(self):
+        if self._placeholder_icon is None:
+            size = self.panel.samples.iconSize()
+            width = max(size.width(), 180)
+            height = max(size.height(), 135)
+            pixmap = QtGui.QPixmap(width, height)
+            pixmap.fill(QtGui.QColor(get_theme().surface_subtle))
+            self._placeholder_icon = QtGui.QIcon(pixmap)
+        return self._placeholder_icon
+
+    def cancel_thumbnails(self, shutdown=False):
+        self._thumb_generation += 1
+        self._thumb_cancel.set()
+        if self._thumb_timer is not None:
+            self._thumb_timer.stop()
+        while True:
+            try:
+                self._thumb_queue.get_nowait()
+            except queue.Empty:
+                break
+        if shutdown and self._thumb_executor is not None:
+            self._thumb_executor.shutdown(wait=False)
+            self._thumb_executor = None
+
+    def _decode_thumbnails(self, generation, cancel_event, jobs, target_size):
+        width, height = target_size.width(), target_size.height()
+        for index, image_path in jobs:
+            if cancel_event.is_set():
+                return
+            image = QtGui.QImage(image_path)
+            if cancel_event.is_set():
+                return
+            if not image.isNull() and width > 0 and height > 0:
+                image = image.scaled(
+                    width,
+                    height,
+                    QtCore.Qt.KeepAspectRatio,
+                    QtCore.Qt.SmoothTransformation,
+                )
+            self._thumb_queue.put((generation, index, image))
+
+    def _drain_thumbnails(self):
+        panel = self.panel
+        applied = 0
+        while applied < self._THUMB_BATCH_SIZE:
+            try:
+                generation, index, image = self._thumb_queue.get_nowait()
+            except queue.Empty:
+                break
+            if generation != self._thumb_generation:
+                continue
+            if not image.isNull() and 0 <= index < panel.samples.count():
+                item = panel.samples.item(index)
+                if item is not None:
+                    item.setIcon(QtGui.QIcon(QtGui.QPixmap.fromImage(image)))
+            applied += 1
+        if self._thumb_queue.empty() and (self._thumb_future is None or self._thumb_future.done()):
+            if self._thumb_timer is not None:
+                self._thumb_timer.stop()
+
     def populate(self):
         panel = self.panel
+        self.cancel_thumbnails()
         panel.samples.clear()
         directory = panel.manifest_path.parent
         size = core.preview_size(panel.rendering.width.value(), panel.rendering.height.value())
         images = core.current_images(panel.manifest, directory / "previews", *size)
+        placeholder = self._get_placeholder_icon() if images else None
+        jobs = []
         for index, row in enumerate(panel.manifest["samples"]):
             scores = "  ·  ".join(f"{key}: {value:.4g}" for key, value in row["scores"].items())
             labels = ("已固定 · " if row.get("pinned") else "")
@@ -669,28 +769,58 @@ class CollectionPreview:
             item = QtWidgets.QListWidgetItem(f"{index + 1:02d}  {labels}{row['id']}\n{scores}\n"
                                             f"分层：{' / '.join(str(value + 1) for value in row['stratum'])}")
             if index in images:
-                item.setIcon(QtGui.QIcon(QtGui.QPixmap(str(directory / "previews" / row["image"]))))
+                item.setIcon(placeholder)
+                jobs.append((index, str(directory / "previews" / row["image"])))
             item.setToolTip(row["path"])
             panel.samples.addItem(item)
+        if jobs:
+            generation = self._thumb_generation
+            cancel_event = threading.Event()
+            self._thumb_cancel = cancel_event
+            if self._thumb_executor is None:
+                self._thumb_executor = ThreadPoolExecutor(max_workers=1)
+            if self._thumb_timer is None:
+                parent = panel if isinstance(panel, QtCore.QObject) else None
+                self._thumb_timer = QtCore.QTimer(parent)
+                self._thumb_timer.timeout.connect(self._drain_thumbnails)
+            target_size = panel.samples.iconSize()
+            self._thumb_future = self._thumb_executor.submit(
+                self._decode_thumbnails, generation, cancel_event, jobs, target_size
+            )
+            self._thumb_timer.start(self._THUMB_POLL_MS)
 
 
-class CollectionDialog(QtWidgets.QDialog):
+class CollectionDialog(QtWidgets.QWidget):
+    minimum_dock_width = 480
+    _COMPACT_BREAKPOINT = 820
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        from pymolplugins.host.workspace import WindowModeButton
+
         apply_style(self, "collectionsWorkspace")
         self.setWindowTitle("Structure Collections")
-        self.setMinimumWidth(920)
+        self.setMinimumSize(self.minimum_dock_width, 420)
         if sys.platform == "darwin":
             self.setAttribute(QtCore.Qt.WA_MacSmallSize)
         handle = parent.windowHandle() if parent is not None else None
         screen = handle.screen() if handle is not None else QtWidgets.QApplication.primaryScreen()
         available = screen.availableGeometry().size() - QtCore.QSize(32, 48)
-        self.resize(QtCore.QSize(1200, 850).boundedTo(available))
+        self.resize(QtCore.QSize(1040, 760).boundedTo(available))
         self.manifest_path, self.manifest, self.previous_scene, self.pending_path = None, None, None, None
         self.task, self.actions, self.scene = CollectionTask(self), CollectionActions(self), CollectionPreview(self)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(SPACING["md"], SPACING["md"], SPACING["md"], SPACING["md"])
         layout.setSpacing(SPACING["sm"])
+        header = QtWidgets.QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(SPACING["sm"])
+        self.title_label = ElidedLabel("Structure Collections", self)
+        self.title_label.setObjectName("datasetTitle")
+        header.addWidget(self.title_label, 1)
+        self.window_mode_button = WindowModeButton(self)
+        header.addWidget(self.window_mode_button)
+        layout.addLayout(header)
         self.error_banner = ErrorBanner(self)
         self.error_banner.label.setAccessibleName("Collections error")
         layout.addWidget(self.error_banner)
@@ -711,10 +841,17 @@ class CollectionDialog(QtWidgets.QDialog):
         self.sampling.load_button.clicked.connect(lambda: self.guarded(self.load_columns))
         self.samples.itemDoubleClicked.connect(lambda item: self.guarded(lambda: self.preview(self.samples.row(item))))
         install_wheel_guard(self)
+        self._splitter_restored = False
+        self._sync_responsive_layout(force=True)
         self._restore_splitter_state()
 
     def build_content(self, layout):
         self.body = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.body.setHandleWidth(4)
+        self.body.setStyleSheet(
+            "QSplitter::handle:horizontal { width: 4px; margin: 0px; }"
+            "QSplitter::handle:vertical { height: 4px; margin: 0px; }"
+        )
         self.settings_scroll = QtWidgets.QScrollArea()
         self.settings_scroll.setWidgetResizable(True)
         self.settings_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -726,16 +863,16 @@ class CollectionDialog(QtWidgets.QDialog):
         settings_layout.addWidget(self.sampling)
         self.add_buttons(settings_layout, (
             ("生成 Collection", self.actions.generate, "primary"),
-            ("打开 Collection", self.open_manifest, ""),
+            ("打开 Collection", self.open_manifest, "compact"),
         ))
         settings_layout.addWidget(self.rendering)
         self.add_buttons(settings_layout, (
-            ("应用朝向并刷新预览", lambda: self.actions.refresh(reapply=True), ""),
-            ("保存当前朝向", self.actions.capture, ""),
+            ("应用朝向并刷新预览", lambda: self.actions.refresh(reapply=True), "compact"),
+            ("保存当前朝向", self.actions.capture, "compact"),
         ))
         self.add_buttons(settings_layout, (
             ("批量导出 PNG", lambda: self.actions.refresh(exporting=True), "primary"),
-            ("重试失败 / 未完成项", lambda: self.actions.refresh(exporting=True, retry=True), ""),
+            ("重试失败 / 未完成项", lambda: self.actions.refresh(exporting=True, retry=True), "compact"),
         ))
         settings_layout.addStretch()
         self.settings_scroll.setWidget(settings)
@@ -753,18 +890,19 @@ class CollectionDialog(QtWidgets.QDialog):
         self.samples.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         sample_layout.addWidget(self.samples)
         self.add_buttons(sample_layout, (
-            ("固定 / 解除固定", lambda: self.actions.edit("pin"), ""),
-            ("替换", lambda: self.actions.edit("replace"), ""),
+            ("固定 / 解除固定", lambda: self.actions.edit("pin"), "compact"),
+            ("替换", lambda: self.actions.edit("replace"), "compact"),
             ("删除", lambda: self.actions.edit("remove"), "danger"),
         ))
         self.add_buttons(sample_layout, (
             ("恢复原场景", self.restore_scene, "quiet"),
-            ("打开展示页", self.open_gallery, ""),
+            ("打开展示页", self.open_gallery, "compact"),
         ))
         self.body.addWidget(self.settings_scroll)
         self.body.addWidget(sample_box)
         self.body.setChildrenCollapsible(False)
-        self.body.setSizes([650, 550])
+        self.body.setStretchFactor(0, 1)
+        self.body.setStretchFactor(1, 1)
         layout.addWidget(self.body, 1)
 
     def add_buttons(self, layout, items):
@@ -797,16 +935,63 @@ class CollectionDialog(QtWidgets.QDialog):
             "Workspaces",
         )
 
+    def _splitter_settings_key(self, orientation=None):
+        if orientation is None:
+            orientation = self.body.orientation()
+        if orientation == QtCore.Qt.Vertical:
+            return "collections/vertical_splitter_sizes"
+        return "collections/splitter_sizes"
+
+    def _sync_responsive_layout(self, force=False):
+        body = getattr(self, "body", None)
+        if body is None:
+            return
+        compact = self.width() < self._COMPACT_BREAKPOINT
+        target = QtCore.Qt.Vertical if compact else QtCore.Qt.Horizontal
+        if not force and body.orientation() == target:
+            return
+        body.setOrientation(target)
+        body.setHandleWidth(8)
+        style = body.style()
+        if style is not None:
+            style.unpolish(body)
+            style.polish(body)
+            for idx in range(body.count()):
+                handle = body.handle(idx)
+                if handle is not None:
+                    style.unpolish(handle)
+                    style.polish(handle)
+        if not self._restore_splitter_state():
+            if target == QtCore.Qt.Vertical:
+                height = max(self.height(), 420)
+                body.setSizes([int(height * 0.55), int(height * 0.45)])
+            else:
+                width = max(self.width(), self._COMPACT_BREAKPOINT)
+                body.setSizes([int(width * 0.52), int(width * 0.48)])
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._splitter_restored:
+            self._splitter_restored = True
+            self._sync_responsive_layout()
+            self._restore_splitter_state()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_responsive_layout()
+
     def _restore_splitter_state(self):
         try:
             settings = self._ui_settings()
-            raw = settings.value("collections/splitter_sizes")
+            raw = settings.value(self._splitter_settings_key())
             if isinstance(raw, (list, tuple)) and len(raw) == 2:
                 sizes = [int(v) for v in raw]
                 if all(v > 100 for v in sizes):
                     self.body.setSizes(sizes)
+                    return True
         except Exception:
             pass
+        return False
 
     def _save_splitter_state(self):
         try:
@@ -816,7 +1001,7 @@ class CollectionDialog(QtWidgets.QDialog):
             sizes = body.sizes()
             if len(sizes) == 2 and all(v > 100 for v in sizes):
                 settings = self._ui_settings()
-                settings.setValue("collections/splitter_sizes", sizes)
+                settings.setValue(self._splitter_settings_key(body.orientation()), sizes)
                 settings.sync()
         except Exception:
             pass
@@ -838,7 +1023,7 @@ class CollectionDialog(QtWidgets.QDialog):
         def read(control):
             control.report("读取打分表", 0, 0)
             score_path = Path(path).resolve()
-            rows = core.read_scores(score_path)
+            rows = core.read_scores(score_path, control=control)
             return _score_columns(rows, control), score_path
 
         def apply(result):
@@ -940,25 +1125,37 @@ class CollectionDialog(QtWidgets.QDialog):
             raise RuntimeError(f"无法打开展示页：{page}")
         self.status.setText("已打开当前展示页。")
 
-    def done(self, result):
+    def closeEvent(self, event):
+        global _dialog
         if self.task.future is not None:
             self.task.close_pending = True
             self.task.cancel()
+            event.ignore()
             return
+        self.scene.cancel_thumbnails(shutdown=True)
         self._save_splitter_state()
         self.restore_scene()
-        super().done(result)
+        if _dialog is self:
+            _dialog = None
+        super().closeEvent(event)
+        from pymolplugins.host.workspace import workspace_closed
+
+        workspace_closed(self)
 
 
-def collections_panel():
-    """Open the score-stratified Collections panel."""
+def collections_panel(mode=None):
+    """Open the score-stratified Collections panel in the dockable workspace host."""
+    from pymolplugins.host.workspace import show_workspace
+
     global _dialog
-    if _dialog is None:
-        from pymol.gui import get_qtwindow
-
-        _dialog = CollectionDialog(parent=get_qtwindow())
-    _dialog.show()
-    _dialog.raise_()
+    if _dialog is not None:
+        return show_workspace(_dialog, "collections", mode)
+    _dialog = CollectionDialog()
+    try:
+        show_workspace(_dialog, "collections", mode)
+    except Exception:
+        _dialog.close()
+        raise
     return _dialog
 
 
