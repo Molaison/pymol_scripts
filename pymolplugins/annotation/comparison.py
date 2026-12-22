@@ -112,8 +112,8 @@ def molecular_scope(name):
     return _molecular_scope(cmd, name)
 
 
-def _style_overlay(name, color):
-    style_comparison_overlay(cmd, name, color)
+def _style_overlay(name, color, is_reference=False):
+    style_comparison_overlay(cmd, name, color, is_reference=is_reference)
 
 
 def bake_comparison_pose(name):

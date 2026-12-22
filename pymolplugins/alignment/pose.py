@@ -618,14 +618,14 @@ def bake_object_pose(api, name: str, *, state: int = 1) -> None:
     api.load_coords(coords, selection, state=state)
 
 
-def style_comparison_overlay(api, name: str, color: str) -> None:
-    """Apply translucent comparison overlay styling to a disposable copy."""
+def style_comparison_overlay(api, name: str, color: str, is_reference: bool = False) -> None:
+    """Apply comparison overlay styling to a disposable copy."""
     api = _default_api(api)
     api.hide("everything", name)
     api.show("cartoon", f"%{name} and polymer")
     api.show("sticks", f"%{name} and not polymer and not solvent")
     api.color(color, name)
-    api.set("cartoon_transparency", 0.45, name)
+    api.set("cartoon_transparency", 0.0 if is_reference else 0.45, name)
 
 
 def align_comparison_copy(
