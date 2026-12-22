@@ -306,7 +306,14 @@ class ReviewController:
             targets = self.targets()
         is_current = targets == (self.owner.STATE.current_entry_id(),)
         clearing = self.form.clearing_choices()
-        if clearing:
+        selection = f"{len(targets):,} selected"
+        if len(targets) == 1 and not is_current:
+            index = self.panel._entry_id_to_active_index[targets[0]]
+            row = self.owner.STATE.entries[index].row_number
+            target = f"row {row}" if row is not None else f"candidate {index + 1}"
+            selection = f"Selected {target}"
+            text = f"Clear {target}" if clearing else f"Save {target}"
+        elif clearing:
             text = "Save removal" if len(targets) == 1 else f"Clear for {len(targets):,} candidates"
         elif len(targets) > 1:
             text = f"Save {len(targets):,} candidates"
@@ -319,7 +326,8 @@ class ReviewController:
             message = "Required: " + ", ".join(name.replace("_", " ") for name in missing) if missing else "Not saved"
             self.form.hint_label.setText(message)
             self.form.hint_label.setToolTip(message)
-        self.panel.selection_label.setText(f"{len(targets):,} selected")
+        self.form.target_label.setText("Annotate the displayed candidate" if is_current else selection)
+        self.panel.selection_label.setText(selection)
         self.panel.selection_label.setVisible(bool(targets) and not is_current)
         self.panel.comparison.update_selection(targets)
         self.labeled_action.setChecked(self.owner.STATE.cluster_scope.get("kind") == "labeled")
@@ -344,7 +352,6 @@ class ReviewController:
         current = state.current_entry_id()
         ready = bool(state.entries and targets) and not self.panel._filter_empty and self.panel._pending_navigation is None
         self.form.setEnabled(ready and not busy)
-        self.form.target_label.setText(f"Annotate {len(targets):,} selected candidates" if len(targets) > 1 else "Annotate the displayed candidate")
         signature = (state.dataset_generation, state.annotation_generation, current, self.selection.revision)
         if ready and not busy and signature != self.form_signature:
             if self.form_targets and self.form.dirty:
@@ -392,12 +399,11 @@ class ReviewController:
             return
         if (field["type"] == "single"
                 and (quick or self.panel.save_on_label_click_cb.isChecked())
-                and len(self.targets()) == 1 and self.form.can_save()):
+                and self.form.can_save()):
             self.save(quick=True, stay=not value or field is not self.form.fields[0])
 
     def _advance_clicked(self):
-        if len(self.targets()) == 1:
-            self.save(force_advance=True)
+        self.save(quick=True, force_advance=True)
 
     def quick_digit(self, digit):
         field = self.form.fields[0]
@@ -424,15 +430,17 @@ class ReviewController:
         if not self.form.isEnabled():
             self.panel.status_label.setText("Select a candidate to annotate before saving.")
             return
+        targets = self.targets()
+        if not targets or targets != self.form_targets or self.owner.STATE.row_annotation_store is None:
+            return
+        on_displayed_candidate = targets == (self.owner.STATE.current_entry_id(),)
+        if quick and not on_displayed_candidate:
+            return
         if not self.form.can_save():
             if self.form.dirty:
                 self.panel._show_error("Complete the required annotation fields before saving.")
             return
         self.panel._sync_to_state(update_directory=False, persist=False)
-        targets = self.targets()
-        if not targets or self.owner.STATE.row_annotation_store is None:
-            return
-        on_displayed_candidate = targets == (self.owner.STATE.current_entry_id(),)
         if (self.owner.STATE.source_mode == "groups" and on_displayed_candidate
                 and not self.owner._verify_current_object_enabled(check_parents=True)):
             self.panel._show_error("The current group or its parent is hidden. Reload the group before saving.")
