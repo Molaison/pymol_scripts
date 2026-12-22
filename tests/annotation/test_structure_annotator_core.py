@@ -93,7 +93,7 @@ class FakeCmd:
     def get_view(self):
         return (0.0,) * 18
 
-    def set_view(self, view):
+    def set_view(self, view, animate=0):
         self.view = view
 
     def do(self, command, echo=1):
@@ -137,6 +137,7 @@ def _qt_modules():
     return types.SimpleNamespace(
         QTimer=DummyWidget,
         QAbstractTableModel=DummyWidget,
+        Signal=lambda *args, **kwargs: None,
     ), qt_widgets
 
 
