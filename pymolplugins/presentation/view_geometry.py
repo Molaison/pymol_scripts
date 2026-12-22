@@ -2,8 +2,6 @@
 
 from collections import defaultdict
 
-import numpy as np
-
 STACKING_CUTOFF = 5.5
 
 
@@ -32,6 +30,10 @@ def aromatic_rings(model):
             if all(name in atoms for name in names):
                 rings.append([atoms[name] for name in names])
     rings.extend([model.atom[i] for i in indices] for indices in _bonded_rings(model))
+    if not rings:
+        return
+    import numpy as np
+
     for atoms in rings:
         coords = np.asarray([atom.coord for atom in atoms])
         center = coords.mean(axis=0)
@@ -74,6 +76,8 @@ def _bonded_rings(model):
 
 def stacking_pairs(first, second):
     """Yield pi-pi pairs with parallel or edge-to-face geometry."""
+    import numpy as np
+
     second = list(second)
     for a, na, ia in first:
         for b, nb, ib in second:
@@ -90,6 +94,8 @@ def stacking_pairs(first, second):
 def _lipid_slab(points):
     if len(points) < 8:
         return None
+    import numpy as np
+
     center = points.mean(axis=0)
     _, _, axes = np.linalg.svd(points - center, full_matrices=False)
     best = None

@@ -93,7 +93,7 @@ class FakeCmd:
     def get_view(self):
         return (0.0,) * 18
 
-    def set_view(self, view):
+    def set_view(self, view, animate=0):
         self.view = view
 
     def do(self, command, echo=1):
@@ -112,6 +112,17 @@ class FakeCmd:
 
     def set_key(self, key, callback):
         self.key_mappings[key] = (callback, (), {})
+
+
+class DummySignal:
+    def connect(self, *args, **kwargs):
+        pass
+
+    def disconnect(self, *args, **kwargs):
+        pass
+
+    def emit(self, *args, **kwargs):
+        pass
 
 
 def _qt_modules():
@@ -137,6 +148,7 @@ def _qt_modules():
     return types.SimpleNamespace(
         QTimer=DummyWidget,
         QAbstractTableModel=DummyWidget,
+        Signal=lambda *args, **kwargs: DummySignal(),
     ), qt_widgets
 
 
