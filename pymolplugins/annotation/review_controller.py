@@ -265,7 +265,7 @@ class ReviewController:
             "filter_button": (panel.filter_button, ""),
             "next_btn": (panel.next_btn, "Alt+Right"),
             "prev_btn": (panel.prev_btn, "Alt+Left"),
-            "next_unann_btn": (panel.next_unann_btn, ""),
+            "next_unann_btn": (panel.next_unann_btn, "Alt+U"),
             "save_button": (self.form.save_button, "Save"),
             "undo_btn": (panel.undo_btn, "Alt+Z"),
             "batch_mark_later_btn": (panel.batch_mark_later_btn, ""),

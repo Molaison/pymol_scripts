@@ -7371,6 +7371,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 "Navigation",
                 (
                     (f"← / →  or  {alt_key}+← / →", "Previous or next candidate structure"),
+                    (f"{alt_key}+U", "Jump to next unreviewed candidate"),
+                    (f"{alt_key}+Shift+L", "Jump to next candidate marked for later"),
                     ("Click N / M badge", "Jump directly to a candidate number (Enter to go, Esc to cancel)"),
                     ("↑ / ↓", "Move between rows in the candidate table"),
                 ),
@@ -7383,6 +7385,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     (save_key, "Save current annotation draft"),
                     (save_click, "Save label choice and advance to the next candidate"),
                     ("Shift+Click", "Stage a label choice as an unsaved draft"),
+                    (f"{alt_key}+L", "Toggle mark current candidate for later"),
                     (f"{alt_key}+Z", "Undo the last annotation save"),
                 ),
             ),
@@ -10297,6 +10300,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             _set_review_status((entry.id,), REVIEW_STATUS_LATER)
             self.status_label.clear()
             self._refresh_status()
+            if self.auto_advance_cb.isChecked() and STATE.index + 1 < len(STATE.entries):
+                self._next()
         except Exception as exc:
             traceback.print_exc()
             self._show_error(f"Could not mark this candidate for later: {exc}")
@@ -10680,7 +10685,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.undo_btn.setEnabled(self.undo_action.isEnabled())
         self.undo_btn.setToolTip(
             "Wait for the current save or load to finish before undoing." if busy
-            else "Undo last annotation save (Alt+Z)" if can_undo else "No annotation saves to undo."
+            else "Undo last save (Alt+Z)" if can_undo else "No annotation saves to undo (Alt+Z)."
         )
         self.mark_later_action.setEnabled(entry is not None and not later and not busy)
         self.clear_later_action.setEnabled(later and not busy)
@@ -10688,7 +10693,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.mark_later_btn.setEnabled(self.mark_later_action.isEnabled() or self.clear_later_action.isEnabled())
         self.mark_later_btn.setChecked(later)
         self.mark_later_btn.setToolTip(
-            "Clear the later mark" if later else "Mark this candidate for later and skip it with Next unreviewed."
+            "Clear the later mark (Alt+L)"
+            if later
+            else "Mark current for later (Alt+L): skip this candidate with Next unreviewed."
         )
         self.review_status_label.setVisible(later)
 

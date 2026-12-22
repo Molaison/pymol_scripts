@@ -517,14 +517,32 @@ class AnnotationShortcuts(QtCore.QObject):
         self.enabled = False
         shortcut_class = getattr(QtWidgets, "QShortcut", None) or QtGui.QShortcut
         save_key = QtGui.QKeySequence(QtGui.QKeySequence.Save).toString()
+        def _bind_control(attr, method, fallback_attr):
+            control = getattr(panel, attr, None)
+            if control is not None and hasattr(control, method):
+                return getattr(control, method)
+            return getattr(panel, fallback_attr, None)
+
         self.alt_actions = {
             QtCore.Qt.Key_Right: panel.next_btn.click, QtCore.Qt.Key_Left: panel.prev_btn.click,
             QtCore.Qt.Key_Z: panel._undo,
         }
+        toggle_later = _bind_control("mark_later_btn", "click", "_toggle_current_review_status")
+        if toggle_later is not None:
+            self.alt_actions[QtCore.Qt.Key_L] = toggle_later
+        next_unreviewed = _bind_control("next_unann_btn", "click", "_next_unannotated")
+        if next_unreviewed is not None:
+            self.alt_actions[QtCore.Qt.Key_U] = next_unreviewed
         for digit in range(1, 10):
             self.alt_actions[QtCore.Qt.Key_0 + digit] = lambda n=digit: panel._annotate_digit(n)
+        self.alt_shift_actions = {}
+        next_later = _bind_control("next_later_action", "trigger", "_next_marked_for_later")
+        if next_later is not None:
+            self.alt_shift_actions[QtCore.Qt.Key_L] = next_later
         callbacks = {f"Alt+{QtGui.QKeySequence(key).toString()}": action
                      for key, action in self.alt_actions.items()}
+        callbacks.update({f"Alt+Shift+{QtGui.QKeySequence(key).toString()}": action
+                          for key, action in self.alt_shift_actions.items()})
         callbacks[save_key] = panel.review.save
         self.shortcuts = []
         for key, callback in callbacks.items():
@@ -598,6 +616,8 @@ class AnnotationShortcuts(QtCore.QObject):
         key = event.key()
         if event.modifiers() == QtCore.Qt.AltModifier:
             return self.alt_actions.get(key)
+        if event.modifiers() == (QtCore.Qt.AltModifier | QtCore.Qt.ShiftModifier):
+            return self.alt_shift_actions.get(key)
         if event.modifiers():
             return None
         if key == QtCore.Qt.Key_Left:
