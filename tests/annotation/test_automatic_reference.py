@@ -229,6 +229,7 @@ class OrderedReviewStepsTests(unittest.TestCase):
         panel._pending_csv_action = ""
         panel._filter_empty = False
         panel._table_mode = "active"
+        panel._switch_focus = "none"
         panel._qt_shortcuts = None
         panel.error_label = mock.Mock()
         panel.status_label = mock.Mock()
