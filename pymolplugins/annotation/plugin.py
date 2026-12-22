@@ -8015,6 +8015,18 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         _evict_unneeded_objects()
         _kick_preload()
 
+    def _confirm_replace_annotations(self):
+        count = self.review.draft_count()
+        if not count:
+            return True
+        from pymolplugins.ui.interactions import confirm_destructive
+
+        drafts = "1 unsaved annotation draft" if count == 1 else f"{count:,} unsaved annotation drafts"
+        return confirm_destructive(
+            self, "Open data", f"Opening this source will discard {drafts}.",
+            confirm_text="Discard and open", cancel_text="Keep reviewing",
+        )
+
     def _load_scene_groups(self):
         from pymolplugins.core.pymol_groups import is_group
         names = [name for name in cmd.get_names("objects") if is_group(cmd, name)]
@@ -8025,6 +8037,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Scene review annotations",
             os.path.abspath("scene-review.json"), "Scene review (*.json)")
         if not path:
+            return
+        if not self._confirm_replace_annotations():
             return
         try:
             sa_load_groups("" if parent == "(top-level groups)" else parent, path)
@@ -8687,6 +8701,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         self._csv_task_kind = "commit"
         self._source_mode_changed()
+        if not self._confirm_replace_annotations():
+            self._clear_csv_task()
+            self._back_to_review()
+            self.status_label.setText("Open canceled. Unsaved drafts kept.")
+            return
         self.status_label.setText("Opening the prepared structure in PyMOL…")
         try:
             if kind == "directory":
@@ -10371,6 +10390,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _goto(self) -> None:
         self._request_navigation(int(self.goto_spin.value()) - 1)
 
+    def _export_title(self, title):
+        if self.review.draft_count():
+            return f"{title} — saved annotations only (drafts excluded)"
+        return title
+
     def _export_csv(self) -> None:
         self._sync_to_state()
         label_key = normalize_label_key(STATE.label_name)
@@ -10384,7 +10408,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 STATE.dataset_dir or ".", f"annotations_{label_key}.csv"
             )
         out_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Export Annotations", default, "CSV Files (*.csv)"
+            self, self._export_title("Export Annotations"), default, "CSV Files (*.csv)"
         )
         if not out_path:
             return
@@ -10409,7 +10433,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         stem = os.path.splitext(os.path.basename(parse_ssh_path(source).path if is_ssh_path(source) else source))[0]
         default = os.path.join(STATE.dataset_dir or ".", f"{stem or 'review'}_handoff.json")
         out_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Export review handoff", default, "JSON Files (*.json)"
+            self, self._export_title("Export review handoff"), default, "JSON Files (*.json)"
         )
         if not out_path:
             return

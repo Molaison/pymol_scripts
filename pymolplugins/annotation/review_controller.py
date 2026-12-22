@@ -254,6 +254,13 @@ class ReviewController:
     def targets(self):
         return self.selection.ids
 
+    def draft_count(self):
+        """Count drafts by selection, including edits still in the active form."""
+        count = len(self.drafts)
+        if self.form and self.form.dirty and frozenset(self.form_targets) not in self.drafts:
+            count += 1
+        return count
+
     def palette_action(self, name):
         """Describe the action and its target using the same controls as the workspace."""
         panel, state = self.panel, self.owner.STATE
@@ -321,6 +328,9 @@ class ReviewController:
             text = "Save and next" if is_current and self.panel.auto_advance_cb.isChecked() else "Save"
         self.form.save_button.setText(text)
         self.form.save_button.setEnabled(self.form.can_save())
+        count = self.draft_count()
+        self.panel.draft_label.setVisible(count > 0)
+        self.panel.draft_label.setText("1 draft" if count == 1 else f"{count:,} drafts")
         if self.form.dirty:
             missing = [] if clearing else self.form.required_missing()
             message = "Required: " + ", ".join(name.replace("_", " ") for name in missing) if missing else "Not saved"
