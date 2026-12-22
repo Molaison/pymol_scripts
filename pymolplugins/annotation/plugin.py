@@ -8341,6 +8341,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.overview_button.setEnabled(bool(STATE.all_entries) and not busy)
         self.cluster_button.setEnabled(bool(STATE.all_entries) and STATE.source_mode != "groups"
                                        and self._table_mode != "preview" and not busy)
+        cluster = getattr(self, "_cluster_dialog", None)
+        if cluster is not None:
+            cluster.setEnabled(not busy and not navigating)
         self.source_location.setEnabled(not busy)
         self.local_mapping_group.setVisible(not self.source_location.remote)
         self.source_path_edit.setEnabled(not busy)
