@@ -2,8 +2,6 @@
 
 from collections import defaultdict
 
-import numpy as np
-
 STACKING_CUTOFF = 5.5
 
 
@@ -22,6 +20,8 @@ def residue_key(atom):
 
 def aromatic_rings(model):
     """Yield fitted ring planes from protein templates or typed ligand bonds."""
+    import numpy as np
+
     residues = defaultdict(dict)
     for atom in model.atom:
         if atom.resn in _RING_NAMES:
@@ -74,6 +74,8 @@ def _bonded_rings(model):
 
 def stacking_pairs(first, second):
     """Yield pi-pi pairs with parallel or edge-to-face geometry."""
+    import numpy as np
+
     second = list(second)
     for a, na, ia in first:
         for b, nb, ib in second:
@@ -88,6 +90,8 @@ def stacking_pairs(first, second):
 
 
 def _lipid_slab(points):
+    import numpy as np
+
     if len(points) < 8:
         return None
     center = points.mean(axis=0)

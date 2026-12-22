@@ -91,6 +91,7 @@ sys.modules[updates.__name__] = updates
 bundle = importlib.import_module("pymol_plugins")
 bundle.__init_plugin__()
 assert set(menus) == {
+    "PymolPlugins|Command Palette… (Ctrl+Shift+P)",
     "PymolPlugins|Change scene view…",
     "PymolPlugins|Click to focus",
     "PymolPlugins|Getting Started",
