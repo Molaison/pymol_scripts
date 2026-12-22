@@ -5614,6 +5614,7 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         self._column_kinds = {}
         self._source_mode = "directory"
         self._annotation_values: Dict[str, str] = {}
+        self._draft_entry_ids = frozenset()
         self._annotation_key = None
         self._entry_id_to_row: Dict[str, int] = {}
         self._selectable_ids = frozenset()
@@ -5699,6 +5700,29 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
                 index = self.index(row, 2)
                 self.dataChanged.emit(index, index, [role])
 
+    def set_draft_entry_ids(self, entry_ids) -> None:
+        next_ids = frozenset(str(entry_id) for entry_id in (entry_ids or ()))
+        if next_ids == self._draft_entry_ids:
+            return
+        changed = self._draft_entry_ids ^ next_ids
+        self._draft_entry_ids = next_ids
+        if self._mode != "active":
+            return
+        roles = [
+            _qt_enum("ItemDataRole", "DisplayRole"),
+            _qt_enum("ItemDataRole", "ForegroundRole"),
+            _qt_enum("ItemDataRole", "ToolTipRole"),
+        ]
+        for entry_id in changed:
+            row = self._entry_id_to_row.get(entry_id)
+            if row is None:
+                continue
+            model_index = self.index(row, 3)
+            try:
+                self.dataChanged.emit(model_index, model_index, roles)
+            except TypeError:
+                self.dataChanged.emit(model_index, model_index)
+
     def _active_value(self, entry: AnnotationEntry, column: int) -> object:
         if column == 0:
             return entry.row_number if entry.row_number is not None else entry.ordinal + 1
@@ -5711,7 +5735,10 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         if column == 2:
             return entry.display_name
         if column == 3:
-            return self._annotation_values.get(entry.id, "")
+            saved = self._annotation_values.get(entry.id, "")
+            if entry.id in self._draft_entry_ids:
+                return f"{saved} (draft)" if saved else "Draft"
+            return saved
         offset = 4
         if STATE.reference_column:
             if column == offset:
@@ -5754,6 +5781,8 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
             entry = self._rows[index.row()]
             if index.column() == 4 and STATE.reference_column:
                 return QtGui.QColor(theme.status_caution_fg)
+            if index.column() == 3 and entry.id in self._draft_entry_ids:
+                return QtGui.QColor(theme.status_caution_fg)
             if index.column() == 3 and self._annotation_values.get(entry.id):
                 return QtGui.QColor(theme.status_info_fg)
             if index.column() == 1 and (entry.error or entry.id in STATE.materialization_errors):
@@ -5761,9 +5790,12 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         if role not in (display_role, _qt_enum("ItemDataRole", "ToolTipRole")):
             return None
         raw = self._rows[index.row()]
-        if (role == _qt_enum("ItemDataRole", "ToolTipRole") and self._mode == "active"
-                and index.column() == 4 and STATE.reference_column):
-            return str(raw.metadata.get(STATE.reference_column, "") or "No reference supplied")
+        if role == _qt_enum("ItemDataRole", "ToolTipRole") and self._mode == "active":
+            if index.column() == 3 and raw.id in self._draft_entry_ids:
+                saved = self._annotation_values.get(raw.id, "")
+                return f"{saved} — Unsaved draft edits" if saved else "Unsaved draft edits"
+            if index.column() == 4 and STATE.reference_column:
+                return str(raw.metadata.get(STATE.reference_column, "") or "No reference supplied")
         value = (
             self._preview_value(dict(raw), index.column())
             if self._mode == "preview"
@@ -5801,6 +5833,7 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         source_mode: str,
         annotation_values: Optional[Mapping[str, str]] = None,
         column_kinds: Optional[Mapping[str, str]] = None,
+        draft_entry_ids=None,
     ) -> None:
         self.beginResetModel()
         self._mode = str(mode)
@@ -5813,6 +5846,8 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
             str(key): str(value)
             for key, value in dict(annotation_values or {}).items()
         }
+        if draft_entry_ids is not None:
+            self._draft_entry_ids = frozenset(str(entry_id) for entry_id in draft_entry_ids)
         self._entry_id_to_row = {
             self._entry_id(row): row for row in range(len(self._rows))
         }
@@ -5828,6 +5863,7 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
             display_columns=display_columns,
             source_mode="preview",
             column_kinds=column_kinds,
+            draft_entry_ids=(),
         )
 
     def set_active(
@@ -5837,6 +5873,7 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         source_mode: str,
         label_key: str,
         annotation_values: Mapping[str, str],
+        draft_entry_ids=None,
     ) -> None:
         field_changed = self._annotation_key is not None and self._annotation_key != label_key
         self._annotation_key = label_key
@@ -5854,6 +5891,7 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
             source_mode=source_mode,
             annotation_values=annotation_values,
             column_kinds={spec.name: spec.kind for spec in STATE.dataset.column_specs} if STATE.dataset else None,
+            draft_entry_ids=draft_entry_ids,
         )
         if field_changed:
             self.annotationsChanged.emit()
@@ -5865,6 +5903,7 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
             headers=("Source row", "Status", "Structure"),
             display_columns=(),
             source_mode="directory",
+            draft_entry_ids=(),
         )
 
     def update_annotations(self, values: Mapping[str, str]) -> Tuple[str, ...]:
@@ -5988,6 +6027,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._header_sort_timer.setSingleShot(True)
         self._header_sort_timer.timeout.connect(self._apply_queued_header_sort)
         self._later_count_cache = None
+        self._last_position_counts = None
         self._filter_empty = False
         self._qt_shortcuts = None
         self._shortcut_dialog = None
@@ -6076,6 +6116,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._batch_close_pending = True
             event.ignore()
             return
+        if not self._confirm_unsaved_drafts("close"):
+            event.ignore()
+            return
         if self._block_dirty_close(event):
             return
         STATE.dataset_camera = _current_dataset_camera()
@@ -6138,6 +6181,55 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         super().closeEvent(event)
         from pymolplugins.host.workspace import workspace_closed
         workspace_closed(self)
+
+    def _confirm_unsaved_drafts(self, action_name: str) -> bool:
+        """Prompt before closing, reloading/switching datasets, or exporting with unsaved drafts."""
+        review = getattr(self, "review", None)
+        if review is None or not review.has_unsaved_drafts():
+            return True
+        unsaved_ids = review.unsaved_entry_ids()
+        count = len(unsaved_ids)
+        noun = "candidate" if count == 1 else "candidates"
+        verb = "has" if count == 1 else "have"
+        is_export = action_name == "export"
+        action_phrases = {
+            "close": "closing the panel",
+            "reload": "reloading the dataset",
+            "continue": "resuming the last review",
+            "restore": "restoring this configuration",
+            "load": "loading a new dataset",
+        }
+        phrase = action_phrases.get(action_name, str(action_name))
+
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("Unsaved annotation drafts")
+        box.setIcon(QtWidgets.QMessageBox.Warning)
+        box.setText(f"{count:,} {noun} {verb} unsaved annotation drafts.")
+        if is_export:
+            box.setInformativeText(
+                "Exported files include saved annotations only. Save all drafts before "
+                "exporting, or export saved annotations only?"
+            )
+            proceed_text = "Export saved only"
+            proceed_role = QtWidgets.QMessageBox.ActionRole
+        else:
+            box.setInformativeText(f"Save all drafts before {phrase}, or discard them?")
+            proceed_text = "Discard drafts"
+            proceed_role = QtWidgets.QMessageBox.DestructiveRole
+        save_btn = box.addButton("Save all drafts", QtWidgets.QMessageBox.AcceptRole)
+        proceed_btn = box.addButton(proceed_text, proceed_role)
+        cancel_btn = box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.setEscapeButton(cancel_btn)
+        box.exec_()
+        clicked = box.clickedButton()
+        if clicked is save_btn:
+            return bool(review.save_all_drafts())
+        if clicked is proceed_btn:
+            if not is_export:
+                review.discard_drafts()
+            return True
+        return False
 
     def _block_dirty_close(self, event) -> bool:
         """Ask once before throwing away unsaved annotation drafts."""
@@ -7665,6 +7757,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         source = _active_source_reference()
         if self._csv_task_id or not is_ssh_path(source):
             return
+        if not self._confirm_unsaved_drafts("reload"):
+            return
         if STATE.source_mode == "directory":
             from pymolplugins.remote.import_cache import clear_remote_imports
             try:
@@ -7709,6 +7803,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 "No saved review yet. Open a folder or CSV/TSV to start one."
             )
             return
+        if not self._confirm_unsaved_drafts("continue"):
+            return
         try:
             self._restore_history_snapshot(snapshot, load_dataset=True, resume_saved=True)
         except Exception as exc:
@@ -7720,6 +7816,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _restore_history_snapshot(self, snapshot, *, load_dataset=False, resume_saved=False) -> None:
         """Apply an explicitly chosen workflow; source identity changes only on load."""
+        if not self._confirm_unsaved_drafts("restore"):
+            return
         raw = snapshot["config"]
         config = _validate_persisted_config(raw)
         workflow = {key: value for key, value in config.items()
@@ -7987,6 +8085,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if self._csv_task_id or self._pending_navigation is not None:
             self._batch_page._error(RuntimeError(f"Annotator is busy. Open the saved review when it finishes:\n{table}"))
             return
+        if not self._confirm_unsaved_drafts("load"):
+            return
         self._show_import()
         path = self.source_location.set_source(str(table))
         self._set_source_type_for_path(path, "csv")
@@ -8016,6 +8116,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         _kick_preload()
 
     def _load_scene_groups(self):
+        if not self._confirm_unsaved_drafts("load"):
+            return
         from pymolplugins.core.pymol_groups import is_group
         names = [name for name in cmd.get_names("objects") if is_group(cmd, name)]
         parent, accepted = QtWidgets.QInputDialog.getItem(self, "Review scene groups",
@@ -8735,6 +8837,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 return
             if self._csv_task_kind == "load":
                 self._cancel_csv_task()
+            return
+        if not self._confirm_unsaved_drafts("load"):
             return
         if not self._csv_access_ready() or not self._ensure_csv_headers("load"):
             return
@@ -10208,6 +10312,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         if self._csv_task_id:
             return
+        if not self._confirm_unsaved_drafts("load"):
+            return
         if not self._source_access_ready():
             return
         arguments = self._directory_arguments()
@@ -10372,6 +10478,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._request_navigation(int(self.goto_spin.value()) - 1)
 
     def _export_csv(self) -> None:
+        if not self._confirm_unsaved_drafts("export"):
+            return
         self._sync_to_state()
         label_key = normalize_label_key(STATE.label_name)
         if STATE.source_mode == "csv" and STATE.csv_path:
@@ -10404,6 +10512,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _export_review_handoff(self) -> None:
         """Export a compact, source-aware handoff without copying structures."""
         if STATE.dataset is None:
+            return
+        if not self._confirm_unsaved_drafts("export"):
             return
         source = _active_source_reference()
         stem = os.path.splitext(os.path.basename(parse_ssh_path(source).path if is_ssh_path(source) else source))[0]
@@ -10567,9 +10677,13 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 entry.id: index for index, entry in enumerate(STATE.entries)
             }
             self._entries_by_id = {entry.id: entry for entry in entries}
+            unsaved_ids = self.review.unsaved_entry_ids() if self.review is not None else frozenset()
             selection.updating = True
             try:
-                self._dataset_model.set_active(entries, display_columns, STATE.source_mode, label_key, annotation_values)
+                self._dataset_model.set_active(
+                    entries, display_columns, STATE.source_mode, label_key, annotation_values,
+                    draft_entry_ids=unsaved_ids,
+                )
             finally:
                 selection.updating = False
             surviving = tuple(entry_id for entry_id in selected if entry_id in self._entry_id_to_active_index)
@@ -10599,6 +10713,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self.sort_column_combo.blockSignals(False)
         elif annotations_changed:
             self._dataset_model.update_annotations(annotation_values)
+        if not reset_model and self.review is not None:
+            self._dataset_model.set_draft_entry_ids(self.review.unsaved_entry_ids())
 
         self._table_annotation_revision = annotation_revision
         self.review.selection.follow_current(STATE.current_entry_id())
@@ -10729,6 +10845,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.status_label.clear_regular()
         if not STATE.files:
             self._later_count_cache = None
+            self._last_position_counts = None
             self.position_label.setText("")
             badge = getattr(self, "position_jump_badge", None)
             if badge is not None:
@@ -10779,10 +10896,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         basename = entry.display_name if entry is not None else os.path.basename(path)
         annotated = len(STATE.annotated_indices)
         later_count = self._visible_later_count(later_ids)
-        self.position_label.setText(
-            f"{annotated:,} reviewed"
-            + (f" · {later_count:,} later" if later_count else "")
-        )
+        self._last_position_counts = (annotated, later_count)
+        self._refresh_unsaved_indicator()
         badge = getattr(self, "position_jump_badge", None)
         if badge is not None:
             badge.set_position(STATE.index + 1, len(STATE.entries))
@@ -10806,6 +10921,17 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._sync_batch_selection_bar()
         self._sync_review_progress()
         self.review.refresh()
+
+    def _refresh_unsaved_indicator(self) -> None:
+        if not STATE.files or self._last_position_counts is None:
+            return
+        annotated, later_count = self._last_position_counts
+        unsaved_count = len(self.review.unsaved_entry_ids()) if self.review is not None else 0
+        self.position_label.setText(
+            f"{annotated:,} reviewed"
+            + (f" · {later_count:,} later" if later_count else "")
+            + (f" · {unsaved_count:,} unsaved" if unsaved_count else "")
+        )
 
 
 def show_structure_annotator_panel(mode=None) -> QtWidgets.QWidget:

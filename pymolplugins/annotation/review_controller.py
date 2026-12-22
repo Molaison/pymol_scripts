@@ -9,7 +9,7 @@ from typing import Callable, Optional
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
-from .review_config import decode_value, missing_required
+from .review_config import clearing_choices, decode_value, encode_value, missing_required, validate_fields
 from .review_widgets import AnnotationForm, AnnotationFieldsDialog, ScoreGuidanceDialog
 from .score_summary import prepare_score_summary
 
@@ -293,12 +293,192 @@ class ReviewController:
         message = " · ".join(filter(None, (scope, _shortcut_label(panel, binding))))
         return ReviewAction(message, title, self.save if saving else button.click, token)
 
+    def unsaved_entry_ids(self):
+        """Return all candidate entry IDs with pending stashed or active form drafts."""
+        ids = set()
+        for targets, updates in self.drafts.items():
+            if updates:
+                ids.update(targets)
+        if self.form is not None and self.form_targets and self.form.dirty:
+            ids.update(self.form_targets)
+        return frozenset(ids)
+
+    def has_unsaved_drafts(self):
+        return bool(self.unsaved_entry_ids())
+
+    def _sync_draft_indicators(self):
+        unsaved = self.unsaved_entry_ids()
+        model = getattr(self.panel, "_dataset_model", None)
+        if model is not None and hasattr(model, "set_draft_entry_ids"):
+            model.set_draft_entry_ids(unsaved)
+        refresh_indicator = getattr(self.panel, "_refresh_unsaved_indicator", None)
+        if callable(refresh_indicator):
+            refresh_indicator()
+
+    def discard_drafts(self):
+        """Explicitly discard all stashed and active annotation drafts."""
+        self.drafts.clear()
+        if self.form is not None:
+            self.form.dirty.clear()
+        self.form_targets = ()
+        self.form_signature = None
+        self.draft_store = self.owner.STATE.row_annotation_store
+        self._sync_draft_indicators()
+
+    def _collect_pending_drafts(self):
+        pending = {}
+        for targets, updates in self.drafts.items():
+            if targets and updates:
+                pending[frozenset(targets)] = dict(updates)
+        if self.form is not None and self.form_targets and self.form.dirty:
+            updates = self.form.updates()
+            if updates:
+                pending[frozenset(self.form_targets)] = dict(updates)
+        return pending
+
+    def save_all_drafts(self):
+        """Validate and commit all pending single- and multi-target drafts."""
+        if not self.has_unsaved_drafts():
+            return True
+        if self.panel._csv_task_id or self.panel._pending_navigation is not None:
+            self.panel._show_error("Wait for the current save or load to finish before saving drafts.")
+            return False
+        state = self.owner.STATE
+        store = state.row_annotation_store
+        if store is None:
+            self.panel._show_error("No active annotation store is available to save drafts.")
+            return False
+        try:
+            pending = self._collect_pending_drafts()
+        except ValueError as exc:
+            self.panel._show_error(str(exc))
+            return False
+        if not pending:
+            return True
+        fields = validate_fields(
+            copy.deepcopy(self.form.fields) if self.form is not None else self.owner._annotation_fields()
+        )
+        known = {field["name"] for field in fields}
+        by_name = {field["name"]: field for field in fields}
+        batches = []
+        simulated = {}
+        current_id = state.current_entry_id()
+        for target_set, raw_updates in pending.items():
+            targets = tuple(sorted(target_set))
+            if set(raw_updates) - known:
+                self.panel._show_error("Draft updates contain an unknown annotation field.")
+                return False
+            try:
+                encoded = {
+                    name: encode_value(by_name[name], decode_value(by_name[name], value))
+                    for name, value in raw_updates.items()
+                }
+            except ValueError as exc:
+                self.panel._show_error(str(exc))
+                return False
+            removing = clearing_choices(fields, encoded)
+            on_displayed = targets == (current_id,)
+            if (state.source_mode == "groups" and on_displayed
+                    and not self.owner._verify_current_object_enabled(check_parents=True)):
+                self.panel._show_error("The current group or its parent is hidden. Reload the group before saving.")
+                return False
+            incomplete = []
+            for entry_id in targets:
+                merged = dict(simulated.get(entry_id) if entry_id in simulated
+                              else store.annotations_for(entry_id, refresh=False))
+                for label, value in encoded.items():
+                    if value is None:
+                        merged.pop(label, None)
+                    else:
+                        merged[label] = value
+                missing = missing_required(fields, merged)
+                if missing and not removing:
+                    incomplete.append((entry_id, missing))
+                simulated[entry_id] = merged
+            if incomplete:
+                names = sorted({name for _entry, labels in incomplete for name in labels})
+                self.panel._show_error(
+                    f"Complete required fields for {len(incomplete)} candidate(s) before saving: {', '.join(names)}"
+                )
+                return False
+            batches.append((target_set, targets, encoded, removing, on_displayed))
+
+        self.panel._sync_to_state(update_directory=False, persist=False)
+        entries_by_id = {entry.id: entry for entry in (state.all_entries or state.entries)}
+        saved_entry_ids = []
+        try:
+            for target_set, targets, encoded, removing, on_displayed in batches:
+                resolve_versions = None
+                if not on_displayed and store.versioned:
+                    batch_entries = {entry_id: entries_by_id[entry_id]
+                                     for entry_id in targets if entry_id in entries_by_id}
+                    if batch_entries:
+                        resolve_versions = partial(
+                            self.owner._observe_annotation_versions,
+                            batch_entries,
+                            self.owner._materialization_context(),
+                        )
+                result = self.owner.save_annotations(
+                    store, targets, encoded, fields, resolve_versions=resolve_versions
+                )
+                if result.get("seq") is not None:
+                    state.undo_history.append({
+                        "mode": "batch",
+                        "batch_seq": result["seq"],
+                        "entry_ids": list(result["entry_ids"]),
+                        "entry_id": current_id,
+                    })
+                    state.undo_history[:] = state.undo_history[-100:]
+                    if not removing:
+                        self.owner._clear_review_status_entries(result["entry_ids"])
+                saved_entry_ids.extend(result["entry_ids"])
+                self.drafts.pop(target_set, None)
+        except Exception as exc:
+            traceback.print_exc()
+            self.panel._show_error(f"Could not save drafts: {exc}")
+            self._sync_draft_indicators()
+            return False
+
+        self.owner._annotations_changed()
+        active_fields = self.owner._annotation_fields()
+        primary = active_fields[0]["name"]
+        displayed = {}
+        unique_saved = tuple(dict.fromkeys(saved_entry_ids))
+        for entry_id in unique_saved:
+            values = store.annotations_for(entry_id, refresh=False)
+            displayed[entry_id] = values.get(primary, "")
+            index = self.panel._entry_id_to_active_index.get(entry_id)
+            if index is not None:
+                if self.owner._reviewed(active_fields, values):
+                    state.annotated_entry_ids.add(entry_id)
+                    state.annotated_indices.add(index)
+                else:
+                    state.annotated_entry_ids.discard(entry_id)
+                    state.annotated_indices.discard(index)
+        model = getattr(self.panel, "_dataset_model", None)
+        if model is not None:
+            model.update_annotation_entries(displayed)
+        self.panel._table_annotation_revision = store.revision(refresh=False)
+        if self.form is not None:
+            self.form.dirty.clear()
+        self.drafts.clear()
+        self.draft_store = store
+        self.form_signature = None
+        self.panel._schedule_state_save()
+        self.panel._refresh_status()
+        self._sync_draft_indicators()
+        count = len(unique_saved)
+        noun = "annotation" if count == 1 else "annotations"
+        self.panel.status_label.set_transient(f"Saved {count} {noun}.")
+        return True
+
     def _draft_changed(self):
         if not self.form.dirty:
             self.drafts.pop(frozenset(self.form_targets), None)
             self.form.hint_label.clear()
             self.form.hint_label.setToolTip("")
         self._refresh_actions()
+        self._sync_draft_indicators()
 
     def _refresh_actions(self, targets=None):
         self.install_labeled_review_action()
@@ -334,11 +514,12 @@ class ReviewController:
             return
         state = self.owner.STATE
         if self.draft_store is not state.row_annotation_store:
-            self.drafts.clear()
-            self.form_targets = ()
-            self.form_signature = None
-            self.form.dirty.clear()
-            self.draft_store = state.row_annotation_store
+            if self.draft_store is None or not self.has_unsaved_drafts():
+                self.drafts.clear()
+                self.form_targets = ()
+                self.form_signature = None
+                self.form.dirty.clear()
+                self.draft_store = state.row_annotation_store
         busy = self.panel._csv_task_kind in {"annotations", "annotation_undo"}
         targets = self.targets()
         current = state.current_entry_id()
@@ -366,6 +547,7 @@ class ReviewController:
             self.form.load_annotations(common, mixed, self.drafts.get(frozenset(targets)), required_filled=required_filled)
             self.form_signature = signature
         self._refresh_actions(targets)
+        self._sync_draft_indicators()
         self.scores.refresh(max(1, len(targets)))
 
     def quick_label(self, value):
@@ -517,9 +699,12 @@ class ReviewController:
         self.panel._table_annotation_revision = state.row_annotation_store.revision(refresh=False)
         self.form.dirty.clear()
         self.drafts.pop(frozenset(pending["targets"]), None)
+        if not self.has_unsaved_drafts():
+            self.draft_store = state.row_annotation_store
         self.form_signature = None
         self.panel._schedule_state_save()
         self.panel._refresh_status()
+        self._sync_draft_indicators()
         count = len(result["entry_ids"])
         action = "Undid" if pending["undo"] else ("Cleared" if pending["clearing"] else "Saved")
         noun = "annotation" if count == 1 else "annotations"
