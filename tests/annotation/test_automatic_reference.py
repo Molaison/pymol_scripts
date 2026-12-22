@@ -240,7 +240,7 @@ class OrderedReviewStepsTests(unittest.TestCase):
             clear=mock.Mock(), select_entry=mock.Mock()
         ))
         for name in ("_source_mode_changed", "_sync_to_state", "_refresh_status", "_show_error",
-                     "_schedule_state_save", "_queue_preload_maintenance"):
+                     "_schedule_state_save", "_queue_preload_maintenance", "_schedule_switch_focus"):
             setattr(panel, name, mock.Mock())
         self.module.QtCore.QCoreApplication = core.DummyApplication
         self.module._panel = panel
