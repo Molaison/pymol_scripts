@@ -216,8 +216,74 @@ def check_remote_browser(panel, location, app, qt_test, qt):
     assert browser.items.count() == 1 and browser.items.currentItem().text() == "wide scores.csv"
     qt_test.keyClick(browser.search, qt.Key_Return)
     assert browser.selected_path == location.path and browser.result() == browser.Accepted
+
+    from pymolplugins.remote.ssh import SshCancelled, SshClient
+    parent_dir = posixpath.dirname(original)
+    dir_browser = RemotePathDialog(location.at(parent_dir), directory=True, parent=panel)
+    dir_browser.show()
+    assert not dir_browser.path.isEnabled(), "A pending folder response could overwrite an edited path"
+    wait_for(app, lambda: dir_browser.future is None and dir_browser.items.isEnabled())
+    assert dir_browser.current_path == parent_dir
+    assert dir_browser.items.count() >= 1
+    assert dir_browser.items.currentItem() is None and dir_browser.items.currentRow() == -1
+    assert dir_browser.items.selectedItems() == []
+    assert dir_browser.status.property("role") == "muted"
+
+    dir_browser.path.setText(posixpath.join(parent_dir, "missing folder"))
+    qt_test.mouseClick(dir_browser.go, qt.LeftButton)
+    wait_for(app, lambda: dir_browser.future is None)
+    assert dir_browser.current_path == parent_dir and dir_browser.path.text() == parent_dir
+    assert dir_browser.status.property("role") == "error" and dir_browser.status.text()
+    assert dir_browser.items.isEnabled() and dir_browser.buttons.button(dir_browser.buttons.Open).isEnabled()
+
+    started = threading.Event()
+
+    def slow_list(client, path, *, cancel_event=None):
+        started.set()
+        if cancel_event is not None:
+            cancel_event.wait(5)
+        raise SshCancelled("Cancelled")
+
+    with patch.object(SshClient, "list_directory", slow_list):
+        dir_browser.path.setText(original)
+        qt_test.mouseClick(dir_browser.go, qt.LeftButton)
+        wait_for(app, started.is_set)
+        assert not dir_browser.path.isEnabled()
+        assert dir_browser.status.property("role") == "muted"
+        qt_test.mouseClick(dir_browser.buttons.button(dir_browser.buttons.Cancel), qt.LeftButton)
+    assert dir_browser.isVisible() and dir_browser.result() == 0
+    assert dir_browser.future is None and dir_browser.cancel.is_set()
+    assert dir_browser.current_path == parent_dir and dir_browser.path.text() == parent_dir
+    assert dir_browser.path.isEnabled() and dir_browser.up.isEnabled() and dir_browser.go.isEnabled()
+    assert dir_browser.items.isEnabled() and dir_browser.buttons.button(dir_browser.buttons.Open).isEnabled()
+    assert dir_browser.status.property("role") == "muted"
+
+    qt_test.keyClicks(dir_browser.search, "rmstr")
+    assert dir_browser.items.count() == 1 and dir_browser.items.currentItem().text() == "remote structures/"
+    qt_test.keyClick(dir_browser.search, qt.Key_Return)
+    wait_for(app, lambda: dir_browser.future is None and dir_browser.items.isEnabled())
+    assert dir_browser.current_path == original and dir_browser.search.text() == ""
+    assert dir_browser.items.currentItem() is None
+    assert dir_browser.status.property("role") == "muted"
+
+    qt_test.mouseClick(dir_browser.up, qt.LeftButton)
+    wait_for(app, lambda: dir_browser.future is None and dir_browser.items.isEnabled())
+    assert dir_browser.current_path == parent_dir and dir_browser.items.count() >= 1
+    assert dir_browser.items.currentItem() is None
+    qt_test.mouseClick(dir_browser.buttons.button(dir_browser.buttons.Open), qt.LeftButton)
+    assert dir_browser.selected_path == parent_dir and dir_browser.result() == dir_browser.Accepted
+
+    idle_cancel_browser = RemotePathDialog(location.at(parent_dir), directory=True, parent=panel)
+    idle_cancel_browser.show()
+    wait_for(app, lambda: idle_cancel_browser.future is None and idle_cancel_browser.items.isEnabled())
+    qt_test.mouseClick(idle_cancel_browser.buttons.button(idle_cancel_browser.buttons.Cancel), qt.LeftButton)
+    assert idle_cancel_browser.result() == idle_cancel_browser.Rejected
+
     return {"selection": "ranked fuzzy keyboard choice and directory navigation passed",
             "failed_navigation_preserved_path": True,
+            "directory_selection_returns_displayed_path": True,
+            "directory_mid_load_cancel_kept_dialog_open": True,
+            "directory_error_role_applied": True,
             "progress": browser._last_progress_message,
             "worker_thread": browser._progress_thread_id}
 

@@ -396,12 +396,13 @@ class RemotePathDialog(QtWidgets.QDialog):
         layout.addWidget(self.items, 1)
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
+        self.status.setProperty("role", "muted")
         layout.addWidget(self.status)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Open | QtWidgets.QDialogButtonBox.Cancel)
         self.buttons.button(QtWidgets.QDialogButtonBox.Open).setText("Choose folder" if directory else "Choose file")
         layout.addWidget(self.buttons)
         self.buttons.accepted.connect(self._choose)
-        self.buttons.rejected.connect(self.reject)
+        self.buttons.rejected.connect(self._cancel_or_reject)
         self.go.clicked.connect(self._load)
         self.path.returnPressed.connect(self._load)
         self.up.clicked.connect(self._up)
@@ -425,19 +426,30 @@ class RemotePathDialog(QtWidgets.QDialog):
         self.finished.connect(self._close)
         self._load()
 
+    def _set_status(self, message, *, role="muted"):
+        self.status.setText(message)
+        if self.status.property("role") != role:
+            self.status.setProperty("role", role)
+            style = self.status.style()
+            if style is not None:
+                style.unpolish(self.status)
+                style.polish(self.status)
+            self.status.update()
+
     def _load(self):
         if self.future is not None:
             return
-        self.cancel.clear()
+        cancel_event = threading.Event()
+        self.cancel = cancel_event
         with self._progress_lock:
             self._progress_message = ""
         self._displayed_progress = ""
-        self.status.setText("Reading remote folder…")
+        self._set_status("Reading remote folder…", role="muted")
         for control in (self.path, self.up, self.go):
             control.setEnabled(False)
         self.items.setEnabled(False)
         self.buttons.button(QtWidgets.QDialogButtonBox.Open).setEnabled(False)
-        self.future = self.pool.submit(self._read_directory, self.path.text())
+        self.future = self.pool.submit(self._read_directory, self.path.text(), cancel_event)
         self.timer.start()
 
     def _record_progress(self, message):
@@ -446,10 +458,16 @@ class RemotePathDialog(QtWidgets.QDialog):
             self._last_progress_message = message
             self._progress_thread_id = threading.get_ident()
 
-    def _read_directory(self, path):
-        with ssh_progress(self._record_progress):
+    def _read_directory(self, path, cancel_event=None):
+        active_cancel = self.cancel if cancel_event is None else cancel_event
+
+        def record(message):
+            if not active_cancel.is_set():
+                self._record_progress(message)
+
+        with ssh_progress(record):
             return SshClient(self.location).list_directory(
-                path, cancel_event=self.cancel
+                path, cancel_event=active_cancel
             )
 
     def _poll(self):
@@ -457,7 +475,7 @@ class RemotePathDialog(QtWidgets.QDialog):
             progress = self._progress_message
         if progress and progress != self._displayed_progress:
             self._displayed_progress = progress
-            self.status.setText(progress)
+            self._set_status(progress, role="muted")
             app = QtCore.QCoreApplication.instance()
             self._last_progress_on_main_thread = bool(
                 app is not None and QtCore.QThread.currentThread() == app.thread()
@@ -475,7 +493,7 @@ class RemotePathDialog(QtWidgets.QDialog):
             self.path.setText(self.current_path)
             self.items.setEnabled(self._has_listing)
             self.buttons.button(QtWidgets.QDialogButtonBox.Open).setEnabled(self._has_listing)
-            self.status.setText(str(exc))
+            self._set_status(str(exc), role="error")
             return
         changed_directory = listing["path"] != self.current_path
         self.current_path = listing["path"]
@@ -490,7 +508,22 @@ class RemotePathDialog(QtWidgets.QDialog):
         self._filter()
         self.items.setEnabled(True)
         self.buttons.button(QtWidgets.QDialogButtonBox.Open).setEnabled(True)
-        self.status.setText(f"{len(self._entries):,} files and folders")
+        self._set_status(f"{len(self._entries):,} files and folders", role="muted")
+
+    def _cancel_or_reject(self):
+        if self.future is not None:
+            self.cancel.set()
+            self.timer.stop()
+            future, self.future = self.future, None
+            future.cancel()
+            self.path.setText(self.current_path)
+            for control in (self.path, self.up, self.go):
+                control.setEnabled(True)
+            self.items.setEnabled(self._has_listing)
+            self.buttons.button(QtWidgets.QDialogButtonBox.Open).setEnabled(self._has_listing)
+            self._set_status("Cancelled.", role="muted")
+            return
+        self.reject()
 
     def _filter(self, *args):
         by_name = {
@@ -501,7 +534,10 @@ class RemotePathDialog(QtWidgets.QDialog):
         for name in fuzzy_matches(by_name, self.search.text()):
             item = QtWidgets.QListWidgetItem(name, self.items)
             item.setData(QtCore.Qt.UserRole, by_name[name])
-        if self.items.count():
+        if self.directory and not self.search.text():
+            self.items.clearSelection()
+            self.items.setCurrentRow(-1)
+        elif self.items.count():
             self.items.setCurrentRow(0)
 
     def eventFilter(self, obj, event):
@@ -534,11 +570,12 @@ class RemotePathDialog(QtWidgets.QDialog):
             self.accept()
 
     def _choose(self):
-        item = self.items.currentItem()
         if self.directory:
-            self.selected_path = item.data(QtCore.Qt.UserRole)["path"] if item else self.current_path
+            self.selected_path = self.current_path
             self.accept()
-        elif item:
+            return
+        item = self.items.currentItem()
+        if item:
             self._activate(item)
 
     def _close(self, *args):
