@@ -306,25 +306,52 @@ def _entry_source_path(entry: AnnotationEntry) -> str:
     return str(entry.resolved_path or entry.source_path)
 
 
+def _directory_display_names(relatives: Sequence[str]) -> List[str]:
+    """Expand matching filenames only as far as needed to distinguish them."""
+    from collections import defaultdict
+
+    names = [os.path.basename(path) for path in relatives]
+    pending = range(len(names))
+    depth = 1
+    while pending:
+        groups = defaultdict(list)
+        for index in pending:
+            groups[names[index].casefold()].append(index)
+        pending = []
+        depth += 1
+        for indices in groups.values():
+            if len(indices) < 2:
+                continue
+            for index in indices:
+                path = relatives[index]
+                if path != names[index]:
+                    names[index] = os.sep.join(path.split(os.sep)[-depth:])
+                    pending.append(index)
+    return names
+
+
 def _directory_entries(dataset_dir: str, files: Sequence[str]) -> List[AnnotationEntry]:
     result = []
-    for index, path in enumerate(files):
-        absolute = os.path.abspath(path)
-        relative = os.path.relpath(absolute, dataset_dir)
+    paths = [os.path.abspath(path) for path in files]
+    relatives = [os.path.relpath(path, dataset_dir) for path in paths]
+    names = _directory_display_names(relatives)
+    for index, absolute in enumerate(paths):
+        relative = relatives[index]
+        filename = os.path.basename(absolute)
         result.append(
             AnnotationEntry(
                 id=directory_entry_id(relative),
                 ordinal=index,
-                display_name=os.path.basename(path),
+                display_name=names[index],
                 source_path=absolute,
                 source_kind="directory",
                 source_base=dataset_dir,
                 metadata={
                     "structure_path": absolute,
-                    "name": os.path.basename(path),
+                    "name": filename,
                     "relative_path": relative,
                 },
-                raw_values=(absolute, os.path.basename(path), relative),
+                raw_values=(absolute, filename, relative),
                 resolved_path=absolute,
                 path_resolution="directory",
                 availability=AVAILABILITY_AVAILABLE,
