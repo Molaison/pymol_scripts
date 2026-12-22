@@ -17,6 +17,36 @@ The project workspace in `.stitch.json` tracks `Molaison/pymol_scripts`.
 Use `CONTEXT.md` and the working tree for local changes and validation evidence.
 Keep product context queries scoped to this workspace.
 
+## 术语 guided 优化
+
+For every UI/UX change or review, use [design.md](design.md) to identify
+friction in the affected PyMOL workflow. The long-term goal is to reduce
+mistakes, lost state, repeated actions and panel switches while keeping the
+3D view usable and progress, errors and unsaved changes visible.
+
+1. Start with the user's own words or an observed problem. Walk through the
+   affected task, including adjacent steps. Check for friction even when the
+   user has not reported a specific UI issue.
+2. Use the relevant terms in `design.md`, especially sections 九 and 十.
+   Name the control, the action and the consequence. Treat examples from
+   other products as prompts for inspection. Mark code-only findings as
+   pending reproduction.
+3. Propose a concrete change and a measurable acceptance condition. For
+   example, if saving a label moves focus out of the review panel, check
+   Focus Management by trying the next keyboard action without a mouse click.
+   Keep changes within the requested scope.
+4. Repeat the same task in Windows PyMOL before and after a change. Report
+   the observed difference using steps, focus or selection state, screenshots
+   or timing as appropriate. Follow the host validation notes below.
+
+In `stitch_loop`, use `stitch_get` for the **术语 guided 优化** goal
+(`{"resource":"loop","id":"72lEMoKzoHM"}`) and the **design.md** context
+(`{"resource":"context","id":"a711ab51-a027-43bd-bfc3-6a94cc13f34a"}`).
+The loop generates suggestions. Verify each finding against the local version.
+When Stitch is unavailable, follow this section using the repository files.
+Keep `design.md` as the source of truth. When it changes, update the existing
+Stitch context in place and verify the full text, or report a pending sync.
+
 ## Build/Test Commands
 ```bash
 # No formal build system - scripts run directly in PyMOL
