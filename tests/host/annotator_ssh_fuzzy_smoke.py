@@ -161,18 +161,53 @@ def check_ctrl_click(panel, annotation, app, qt_test, qt):
 
 def check_remote_history(panel, annotation, location, app, qt_test, qt):
     panel._show_import()
+    binding = next(value for value in panel._history_bindings if value.field == "csv_path")
+    popup = binding.completer.popup()
+
     panel.csv_edit.setFocus()
     panel.csv_edit.selectAll()
     qt_test.keyClicks(panel.csv_edit, "wdscr")
-    binding = next(value for value in panel._history_bindings if value.field == "csv_path")
-    wait_for(app, binding.completer.popup().isVisible)
+    wait_for(app, popup.isVisible)
+    assert not popup.currentIndex().isValid()
     assert panel.csv_edit.text() == "wdscr"
-    qt_test.keyClick(binding.completer.popup(), qt.Key_Return)
+    qt_test.keyClick(popup, qt.Key_Return)
     assert panel.csv_edit.text() == location.path
-    qt_test.mouseClick(panel.csv_load_btn, qt.LeftButton)
+    assert not popup.isVisible() and not panel._csv_task_id
+
+    pasted = posixpath.dirname(location.path)
+    panel.source_path_edit.setFocus()
+    panel.source_path_edit.setText(pasted)
+    panel.source_path_edit.textEdited.emit(pasted)
+    wait_for(app, popup.isVisible)
+    assert not popup.currentIndex().isValid()
+    submitted = []
+    original_submit = binding.submit
+    binding.submit = lambda: submitted.append(panel.source_path_edit.text())
+    try:
+        qt_test.keyClick(panel.source_path_edit, qt.Key_Return)
+    finally:
+        binding.submit = original_submit
+    assert not popup.isVisible()
+    assert panel.source_path_edit.text() == pasted
+    assert submitted == [pasted]
+
+    for key in (qt.Key_Return, qt.Key_Enter):
+        panel.source_path_edit.setFocus()
+        panel.source_path_edit.selectAll()
+        qt_test.keyClicks(panel.source_path_edit, "wdscr")
+        wait_for(app, popup.isVisible)
+        assert not popup.currentIndex().isValid()
+        qt_test.keyClick(panel.source_path_edit, qt.Key_Down)
+        assert popup.currentIndex().isValid()
+        qt_test.keyClick(panel.source_path_edit, key)
+        assert panel.source_path_edit.text() == location.path
+        assert not popup.isVisible() and not panel._csv_task_id
+        assert panel.source_path_edit.hasFocus()
+
+    qt_test.keyClick(panel.source_path_edit, qt.Key_Return)
     idle(panel, app)
     assert annotation.STATE.csv_path == location.uri, panel.error_label.text()
-    return "remote source history accepted once and retained the SSH profile"
+    return "remote source history accepted via popup/Return/keypad Enter, preserved pasted paths, and submitted on second Return"
 
 
 def check_remote_browser(panel, location, app, qt_test, qt):

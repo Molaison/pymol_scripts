@@ -5449,18 +5449,31 @@ class _HistoryCompletionFilter(QtCore.QObject if _HAS_QT_ASYNC else object):
         if event.type() != QtCore.QEvent.KeyPress:
             return super().eventFilter(obj, event)
         popup = self.binding.completer.popup()
-        if self.binding.submit is not None and event.key() in (_qt_enum("Key", "Key_Return"), _qt_enum("Key", "Key_Enter")):
-            popup.hide()
-            self.binding.submit()
-            return True
+        key = event.key()
+        enter = key in (_qt_enum("Key", "Key_Return"), _qt_enum("Key", "Key_Enter"))
+        tab = key == _qt_enum("Key", "Key_Tab")
         if popup.isVisible():
-            if event.key() in (_qt_enum("Key", "Key_Tab"), _qt_enum("Key", "Key_Return"), _qt_enum("Key", "Key_Enter")):
+            if obj is self.binding.widget and key in (_qt_enum("Key", "Key_Down"), _qt_enum("Key", "Key_Up")):
+                QtWidgets.QApplication.sendEvent(popup, event)
+                return True
+            if tab:
                 index = popup.currentIndex()
                 if not index.isValid():
                     index = self.binding.completer.completionModel().index(0, 0)
                 if index.isValid():
                     self.binding._accept(index.data())
                     return True
+            if enter:
+                index = popup.currentIndex()
+                if not index.isValid() and (obj is popup or self.binding.submit is None):
+                    index = self.binding.completer.completionModel().index(0, 0)
+                if index.isValid():
+                    self.binding._accept(index.data())
+                    return True
+        if self.binding.submit is not None and enter:
+            popup.hide()
+            self.binding.submit()
+            return True
         return super().eventFilter(obj, event)
 
 
@@ -5549,7 +5562,12 @@ class _HistoryCompletionBinding:
                 self.completer.complete(rectangle)
             else:
                 self.completer.complete()
-            self.completer.popup().setCurrentIndex(self.completer.completionModel().index(0, 0))
+            index = (
+                QtCore.QModelIndex()
+                if self.submit is not None
+                else self.completer.completionModel().index(0, 0)
+            )
+            self.completer.popup().setCurrentIndex(index)
         except Exception:
             traceback.print_exc()
             self.completer.popup().hide()
