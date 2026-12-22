@@ -13,6 +13,7 @@ import posixpath
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
 import uuid
@@ -103,6 +104,7 @@ from pymolplugins.annotation.history_store import (
     search_config_history,
 )
 from pymolplugins.dataset.state_store import (
+    STATE_DIRECTORY,
     StateStoreError,
     dataset_state_directory,
     dataset_state_path,
@@ -983,39 +985,52 @@ def _structure_dedupe_key(file_path: str) -> str:
     return name
 
 
+def _structure_candidates(
+    dataset: str, pattern: re.Pattern, *, cancel_event=None, progress=None,
+) -> Iterator[str]:
+    """Scan each folder once, matching filenames and keeping user-facing paths."""
+    pending = [dataset]
+    scanned = 0
+    while pending:
+        _check_csv_preparation_cancelled(cancel_event)
+        folder = pending.pop()
+        with os.scandir(_long_path(folder)) as scan:
+            for item in scan:
+                _check_csv_preparation_cancelled(cancel_event)
+                if progress and scanned % 256 == 0:
+                    progress(f"Scanning folder: {scanned:,} entries")
+                scanned += 1
+                if item.is_dir(follow_symlinks=False):
+                    if item.name == STATE_DIRECTORY:
+                        continue
+                    # Junctions can point back to a parent even with follow_symlinks=False.
+                    if os.name == "nt" and (
+                        item.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+                    ):
+                        continue
+                    pending.append(os.path.join(folder, item.name))
+                elif pattern.match(item.name) and item.is_file():
+                    yield os.path.join(folder, item.name)
+
+
 def _list_structure_files(
     path: str, pattern: str, prefer_gz: bool,
     skip_annotated: bool = False, label_key: str = None,
     *, cancel_event=None, progress=None,
 ) -> List[str]:
     compiled = re.compile(pattern, re.IGNORECASE)
-    selected: Dict[str, str] = {}
+    selected: Dict[Tuple[str, str], str] = {}
     dataset = os.path.abspath(os.path.expanduser(path))
-    with os.scandir(_long_path(dataset)) as scan:
-        candidates = []
-        for index, item in enumerate(scan):
-            _check_csv_preparation_cancelled(cancel_event)
-            if progress and index % 256 == 0:
-                progress(f"Scanning folder: {index:,} entries")
-            if compiled.match(item.name) and item.is_file():
-                candidates.append(item.name)
-    for entry in sorted(candidates, key=lambda value: (value.casefold(), value)):
-        if compiled.match(entry):
-            full_path = os.path.join(dataset, entry)
-            key = _structure_dedupe_key(full_path)
-            is_gz = full_path.lower().endswith(".gz")
-            existing = selected.get(key)
-            if existing is None:
-                selected[key] = full_path
-                continue
-
-            existing_is_gz = existing.lower().endswith(".gz")
-            if prefer_gz:
-                if is_gz and not existing_is_gz:
-                    selected[key] = full_path
-            else:
-                if (not is_gz) and existing_is_gz:
-                    selected[key] = full_path
+    candidates = _structure_candidates(dataset, compiled, cancel_event=cancel_event, progress=progress)
+    for full_path in sorted(candidates, key=lambda value: (value.casefold(), value)):
+        _check_csv_preparation_cancelled(cancel_event)
+        key = (os.path.dirname(full_path), _structure_dedupe_key(full_path))
+        existing = selected.get(key)
+        if existing is None or (
+            full_path.lower().endswith(".gz") == prefer_gz
+            and existing.lower().endswith(".gz") != prefer_gz
+        ):
+            selected[key] = full_path
 
     files = sorted(selected.values(), key=lambda value: (value.casefold(), value))
 
