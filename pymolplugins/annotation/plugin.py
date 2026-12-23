@@ -7888,6 +7888,14 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _set_column_catalog(self, columns, selected=()):
         self._column_headers = tuple(columns)
+        combo = getattr(self, "path_column_combo", None)
+        if combo is not None:
+            path = self.path_column_edit.text()
+            combo.clear()
+            combo.addItems(self._column_headers)
+            combo.setCurrentIndex(combo.findText(path))
+            combo.setEditText(path)
+            self.header_status_label.hide()
         for name in ("path", "id", "label"):
             self._column_bindings[name].set_columns(columns)
         self.source_column_picker.set_columns(columns, selected)
@@ -8297,6 +8305,19 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         current = self.source_location.source(self.csv_edit.text().strip())
         options = (self.encoding_combo.currentText(), self.delimiter_combo.currentText())
         if current and self._header_csv_path == current and self._header_options == options:
+            if self.path_column_edit.text() not in self._column_headers:
+                target = "Preview paths" if action == "preview" else "Open"
+                self.error_label.hide()
+                prompt = f"Choose the column containing structure paths, then click {target}."
+                if hasattr(self, "path_column_combo"):
+                    self.header_status_label.setText(prompt)
+                    self.header_status_label.show()
+                else:
+                    self.status_label.setText(prompt)
+                self.path_column_edit.setFocus()
+                self.path_column_edit.selectAll()
+                return False
+            self.header_status_label.hide()
             return True
         self._pending_csv_action = action
         if self._csv_task_kind != "headers":
@@ -8376,7 +8397,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.source_mode_combo.setEnabled(not busy)
         self.source_open_button.setVisible(True)
         for widget in (
-            self.path_column_edit,
+            getattr(self, "path_column_combo", self.path_column_edit),
             self.id_column_edit, self.label_column_edit, self.display_columns_edit, self.encoding_combo,
             self.delimiter_combo, self.mapping_profile_combo, self.source_base_edit,
             self.stage_root_edit, self.stage_alias_edit,
