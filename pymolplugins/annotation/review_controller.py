@@ -252,6 +252,10 @@ class ReviewController:
         self.labeled_action = action
 
     def targets(self):
+        # Import commits the new dataset before rebuilding the table selection.
+        signature = self.panel._dataset_table_signature
+        if not signature or signature[1] != self.owner.STATE.dataset_generation:
+            return ()
         return self.selection.ids
 
     def draft_count(self):
@@ -318,7 +322,7 @@ class ReviewController:
         selection = f"{len(targets):,} selected"
         if len(targets) == 1 and not is_current:
             index = self.panel._entry_id_to_active_index[targets[0]]
-            row = self.owner.STATE.entries[index].row_number
+            row = self.panel._entries_by_id[targets[0]].row_number
             target = f"row {row}" if row is not None else f"candidate {index + 1}"
             selection = f"Selected {target}"
             text = f"Clear {target}" if clearing else f"Save {target}"
