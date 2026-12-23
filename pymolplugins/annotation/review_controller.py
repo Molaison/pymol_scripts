@@ -308,6 +308,8 @@ class ReviewController:
         self._refresh_actions()
 
     def _refresh_actions(self, targets=None):
+        from .panel_layout import ensure_draft_label
+
         self.install_labeled_review_action()
         if targets is None:
             targets = self.targets()
@@ -329,8 +331,9 @@ class ReviewController:
         self.form.save_button.setText(text)
         self.form.save_button.setEnabled(self.form.can_save())
         count = self.draft_count()
-        self.panel.draft_label.setVisible(count > 0)
-        self.panel.draft_label.setText("1 draft" if count == 1 else f"{count:,} drafts")
+        badge = ensure_draft_label(self.panel)
+        badge.setVisible(count > 0)
+        badge.setText("1 draft" if count == 1 else f"{count:,} drafts")
         if self.form.dirty:
             missing = [] if clearing else self.form.required_missing()
             message = "Required: " + ", ".join(name.replace("_", " ") for name in missing) if missing else "Not saved"
