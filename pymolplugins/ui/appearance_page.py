@@ -11,12 +11,13 @@ from pymolplugins.styles.presets import COLOR_CHOICES, LIGHTING_CHOICES, MACARON
 
 
 class AppearancePage(QtWidgets.QWidget):
-    def __init__(self, kind, source, parent=None, selection=None, targets=None):
+    def __init__(self, kind, source, parent=None, selection=None, targets=None, refresh_objects=None):
         super().__init__(parent)
         self.kind = kind
         self.source = source
         self.selection = selection or (lambda: "%" + self.source())
         self.targets = targets or (lambda: [self.source()] if self.source() else [])
+        self.refresh_objects = refresh_objects
         self._owned_snapshots = []
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(6, 10, 6, 6)
@@ -32,7 +33,7 @@ class AppearancePage(QtWidgets.QWidget):
         form.addRow("Macaron tone", self.variant)
         self.variant_label = form.labelForField(self.variant)
         layout.addLayout(form)
-        self.residues = ResidueColorControls(source, self) if kind == "color" else None
+        self.residues = ResidueColorControls(self._residue_target, self) if kind == "color" else None
         if self.residues:
             layout.addWidget(self.residues)
         self.status = QtWidgets.QLabel()
@@ -89,6 +90,9 @@ class AppearancePage(QtWidgets.QWidget):
     def _uses_residues(self):
         return self.kind == "color" and self.preset.currentData().startswith("residue_")
 
+    def _residue_target(self):
+        return self.source() if len(self.targets()) == 1 else ""
+
     def _residue_target_ready(self):
         if not self._uses_residues():
             return True
@@ -115,8 +119,25 @@ class AppearancePage(QtWidgets.QWidget):
         QtWidgets.QApplication.clipboard().setText(command)
         self.status.setText("Command copied.")
 
+    def _color_targets_available(self):
+        objects = set(registry.cmd.get_names("objects"))
+        missing = [name for name in self.targets() if name not in objects]
+        if not missing:
+            return True
+        if getattr(self, "refresh_objects", None):
+            self.refresh_objects()
+        message = f"Object '{missing[0]}' was removed. "
+        if self.targets():
+            message += "Check the color targets and click Apply object color again."
+        else:
+            message += "Choose a color target. After loading new objects, click Refresh."
+        self.status.setText(message)
+        return False
+
     def _apply(self):
         try:
+            if self.kind == "color" and not self._color_targets_available():
+                return
             if self._uses_residues():
                 if not self._residue_target_ready():
                     self.status.setText("Residue palettes apply to one selected object. Select one object first.")
@@ -160,4 +181,6 @@ class AppearancePage(QtWidgets.QWidget):
             traceback.print_exc()
             return
         self._owned_snapshots.pop()
+        if self.residues:
+            self.residues.style_reverted(value)
         self.status.setText("Previous style restored.")

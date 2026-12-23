@@ -208,8 +208,14 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         color_form = QtWidgets.QFormLayout(color_page_header)
         color_form.setContentsMargins(0, 0, 0, 0)
         self.appearance_objects = MultiObjectButton(color_page_header)
-        color_form.addRow("Color objects", self.appearance_objects)
-        self.appearance_label = color_form.labelForField(self.appearance_objects)
+        color_refresh = QtWidgets.QPushButton("Refresh")
+        color_refresh.setAutoDefault(False)
+        color_refresh.clicked.connect(self.refresh_objects)
+        color_row = QtWidgets.QHBoxLayout()
+        color_row.addWidget(self.appearance_objects, 1)
+        color_row.addWidget(color_refresh)
+        color_form.addRow("Color objects", color_row)
+        self.appearance_label = color_form.labelForField(color_row)
 
         scene_page_header = QtWidgets.QWidget(self.scope_stack)
         scene_layout = QtWidgets.QHBoxLayout(scene_page_header)
@@ -237,7 +243,8 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.tabs.addTab(structure, "Structure")
         self.color_page = AppearancePage(
             "color", self._appearance_target, self.tabs,
-            selection=self._appearance_selection, targets=self._appearance_targets
+            selection=self._appearance_selection, targets=self._appearance_targets,
+            refresh_objects=self.refresh_objects,
         )
         self.lighting_page = AppearancePage("lighting", self.objects.currentData, self.tabs)
         self.tabs.addTab(self.color_page, "Color")
@@ -322,16 +329,23 @@ class ShowPresetsDialog(QtWidgets.QDialog):
     def _derived_names(self):
         return {obj.name for obj in self._scene.by_role(SceneRole.DERIVED)}
 
-    def refresh_objects(self):
+    def refresh_objects(self, *, source=None):
         previous = self.objects.currentData()
         self._scene.prune_missing(cmd)
         names = loaded_molecules(cmd, exclude=self._derived_names())
-        enabled = set(cmd.get_names("objects", enabled_only=1))
-        choice = previous if previous in names else next((name for name in names if name in enabled), None)
-        preserve_empty = self.appearance_objects.was_cleared()
-        appearance = [] if preserve_empty else (
-            self.appearance_objects.checked_objects() or ([choice] if choice else [])
-        )
+        if source is not None and source not in names:
+            raise ValueError(f"The loaded object {source} is unavailable in Structure views.")
+        choice = source or previous
+        if choice not in names:
+            enabled = set(cmd.get_names("objects", enabled_only=1))
+            choice = next((name for name in names if name in enabled), None)
+        appearance = self.appearance_objects.checked_objects()
+        # Never substitute a different color target when the last selected object disappears.
+        preserve_empty = self.appearance_objects.was_cleared() or bool(appearance)
+        if source is not None:
+            appearance = [source]
+        elif not preserve_empty and choice:
+            appearance = [choice]
         self.objects.blockSignals(True)
         self.objects.clear()
         for name in names:
@@ -519,13 +533,7 @@ def show_presets(tab=None, source=None, palette=None, preset=None):
     if _dialog is None:
         _dialog = ShowPresetsDialog(get_qtwindow())
         _dialog.finished.connect(_release_dialog)
-    _dialog.refresh_objects()
-    if source is not None:
-        index = _dialog.objects.findData(source)
-        if index < 0:
-            raise ValueError(f"The loaded object {source} is unavailable in Structure views.")
-        _dialog.objects.setCurrentIndex(index)
-        _dialog.appearance_objects.set_objects(loaded_molecules(cmd), [source])
+    _dialog.refresh_objects(source=source)
     if tab is not None:
         _dialog.tabs.setCurrentIndex({"structure": 0, "color": 1, "lighting": 2}[tab])
     if preset is not None:

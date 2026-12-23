@@ -569,20 +569,19 @@ class CollectionActions:
             raise ValueError("请先选中样本。")
         if action == "replace" and len(indices) != 1:
             raise ValueError("替换时请选择一个样本。")
-        path, options = panel.manifest_path, self.rendering_options()
-        selected = [panel.manifest["samples"][index] for index in indices]
         if action == "remove":
-            count = len(selected)
             answer = QtWidgets.QMessageBox.question(
-                panel,
-                "删除样本",
-                f"确定从当前 Collection 中删除已选中的 {count} 个样本吗？此操作将更新 01_collection.json。",
+                panel, "删除样本",
+                f"从当前 Collection 中删除选中的 {len(indices)} 个样本？\n"
+                "这会更新集合清单，原结构文件会保留。",
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
                 QtWidgets.QMessageBox.No,
             )
             if answer != QtWidgets.QMessageBox.Yes:
                 panel.status.setText("已取消删除样本。")
                 return
+        path, options = panel.manifest_path, self.rendering_options()
+        selected = [panel.manifest["samples"][index] for index in indices]
         panel.pending_path = path
         request = {"action": action, "selected_samples": [core.sample_identity(row) for row in selected]}
         if action == "pin":

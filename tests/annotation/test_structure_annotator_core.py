@@ -20,17 +20,6 @@ class DummyWidget:
         pass
 
 
-class DummySignal:
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def connect(self, *args, **kwargs):
-        pass
-
-    def emit(self, *args, **kwargs):
-        pass
-
-
 class DummyApplication:
     @staticmethod
     def instance():
@@ -148,7 +137,7 @@ def _qt_modules():
     return types.SimpleNamespace(
         QTimer=DummyWidget,
         QAbstractTableModel=DummyWidget,
-        Signal=DummySignal,
+        Signal=lambda *args: mock.Mock(),
     ), qt_widgets
 
 

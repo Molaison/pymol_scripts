@@ -204,7 +204,7 @@ def read_scores(path, control=None):
 
     Args:
         path: Score table filename.
-        control: Optional TaskControl checked periodically for cancellation.
+        control: Optional TaskControl for cancellation while parsing rows.
     Returns:
         List of row dictionaries.
     """
@@ -223,8 +223,8 @@ def read_scores(path, control=None):
     if suffix in (".sc", ".score"):
         text = path.read_text(encoding="utf-8-sig")
         header, rows = None, []
-        for line_index, line in enumerate(text.splitlines()):
-            if control is not None and line_index % 256 == 0:
+        for index, line in enumerate(text.splitlines()):
+            if control is not None and index % 256 == 0:
                 control.check()
             parts = line.split()
             if not parts or parts[0] != "SCORE:":
@@ -242,7 +242,7 @@ def read_scores(path, control=None):
         return rows
     delimiter = "\t" if suffix == ".tsv" else ","
     with path.open("r", encoding="utf-8-sig", newline="") as stream:
-        return _read_delimited_scores(stream, delimiter, control=control)
+        return _read_delimited_scores(stream, delimiter, control)
 
 
 def _read_delimited_scores(stream, delimiter, control=None):
@@ -262,8 +262,8 @@ def _read_delimited_scores(stream, delimiter, control=None):
             if first != column:
                 repeated_fields.append((first, column))
     rows = []
-    for row_index, values in enumerate(reader):
-        if control is not None and row_index % 256 == 0:
+    for index, values in enumerate(reader):
+        if control is not None and index % 256 == 0:
             control.check()
         if not values:
             continue
