@@ -330,12 +330,14 @@ class UnsavedDraftsTests(unittest.TestCase):
             _pending_navigation=None,
             _filter_empty=False,
             _dataset_model=model,
+            _dataset_table_signature=("csv", tuple(e.id for e in entries)),
             _entry_id_to_active_index={e.id: idx for idx, e in enumerate(entries)},
             _entries_by_id={e.id: e for e in entries},
             _table_annotation_revision=None,
             _last_position_counts=(0, 0),
             status_label=status_label,
             position_label=position_label,
+            draft_label=_FakeLabel(),
             selection_label=_FakeLabel(),
             auto_advance_cb=types.SimpleNamespace(isChecked=lambda: False),
             annotation_options_menu=types.SimpleNamespace(
@@ -377,12 +379,14 @@ class UnsavedDraftsTests(unittest.TestCase):
             can_save=lambda: bool(form.dirty),
             clearing_choices=lambda: False,
             required_missing=lambda: [],
+            update_choice_hints=lambda _is_current: None,
             updates=lambda: {k: dirty_dict[k] for k in form.dirty if k in dirty_dict},
             load_annotations=lambda common, mixed=(), drafts=None, required_filled=None: None,
         )
         controller.form = form
         panel.review = controller
         panel._refresh_unsaved_indicator = lambda: self.plugin.StructureAnnotatorPanel._refresh_unsaved_indicator(panel)
+        panel._export_title = lambda title: self.plugin.StructureAnnotatorPanel._export_title(panel, title)
         return controller, panel, errors, model
 
     def _entry(self, entry_id: str, name: str, ordinal: int = 0):

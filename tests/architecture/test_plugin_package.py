@@ -92,6 +92,7 @@ bundle = importlib.import_module("pymol_plugins")
 bundle.__init_plugin__()
 assert set(menus) == {
     "PymolPlugins|Command Palette… (Ctrl+Shift+P)",
+    "PymolPlugins|Batch processing…",
     "PymolPlugins|Change scene view…",
     "PymolPlugins|Click to focus",
     "PymolPlugins|Getting Started",
