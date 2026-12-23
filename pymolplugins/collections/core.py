@@ -199,11 +199,12 @@ def _reject_duplicate_json_keys(pairs):
     return row
 
 
-def read_scores(path):
+def read_scores(path, control=None):
     """Read CSV/TSV, a JSON row list, or a Rosetta SCORE table.
 
     Args:
         path: Score table filename.
+        control: Optional TaskControl for cancellation while parsing rows.
     Returns:
         List of row dictionaries.
     """
@@ -218,7 +219,9 @@ def read_scores(path):
     if suffix in (".sc", ".score"):
         text = path.read_text(encoding="utf-8-sig")
         header, rows = None, []
-        for line in text.splitlines():
+        for index, line in enumerate(text.splitlines()):
+            if control is not None and index % 256 == 0:
+                control.check()
             parts = line.split()
             if not parts or parts[0] != "SCORE:":
                 continue
@@ -235,10 +238,10 @@ def read_scores(path):
         return rows
     delimiter = "\t" if suffix == ".tsv" else ","
     with path.open("r", encoding="utf-8-sig", newline="") as stream:
-        return _read_delimited_scores(stream, delimiter)
+        return _read_delimited_scores(stream, delimiter, control)
 
 
-def _read_delimited_scores(stream, delimiter):
+def _read_delimited_scores(stream, delimiter, control=None):
     reader = csv.reader(stream, delimiter=delimiter)
     fieldnames = next(reader, [])
     width = len(fieldnames)
@@ -255,7 +258,9 @@ def _read_delimited_scores(stream, delimiter):
             if first != column:
                 repeated_fields.append((first, column))
     rows = []
-    for values in reader:
+    for index, values in enumerate(reader):
+        if control is not None and index % 256 == 0:
+            control.check()
         if not values:
             continue
         if repeated_fields and (len(values) != width or any(
