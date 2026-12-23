@@ -157,7 +157,7 @@ def _header(panel, layout):
     tools_layout.addWidget(panel.more_button)
     panel.reference_track_button = _button("References…", panel._edit_reference_track, "compact")
     panel.reference_track_button.setEnabled(False)
-    tools_layout.addWidget(panel.reference_track_button)
+    header.addWidget(panel.reference_track_button)
     tools_layout.addStretch()
     header.addWidget(panel.settings_button)
     header.addWidget(panel.quick_start_button)
