@@ -342,6 +342,7 @@ class AICommandDialog(QtWidgets.QDialog):
         presets.addWidget(self.preset_combo, 1)
         presets.addWidget(self.preset_button)
         layout.addLayout(presets)
+        initial_context = current_context(self.panel)
         self.reference_row = QtWidgets.QWidget()
         reference_layout = QtWidgets.QHBoxLayout(self.reference_row)
         reference_layout.setContentsMargins(0, 0, 0, 0)
@@ -349,7 +350,7 @@ class AICommandDialog(QtWidgets.QDialog):
         self.reference_combo = QtWidgets.QComboBox()
         self.reference_combo.addItem("Choose a fixed Review steps object…", "")
         from . import plugin
-        loaded = current_context(self.panel)["review_objects"]
+        loaded = initial_context["review_objects"]
         for item in plugin._configured_steps():
             if item["type"] == "object" and item.get("fixed") and item["name"] in loaded:
                 self.reference_combo.addItem(item["name"], item["name"])
@@ -385,9 +386,8 @@ class AICommandDialog(QtWidgets.QDialog):
         layout.addWidget(self.interface_row)
         self.view_layers = ViewLayers(self)
         layout.addWidget(self.view_layers)
-        self._fill_chains(self.target_chain_combo, current_context(self.panel)["object"])
-        self._fill_chains(self.binder_chain_combo, current_context(self.panel)["object"])
-        initial_context = current_context(self.panel)
+        self._fill_chains(self.target_chain_combo, initial_context["object"])
+        self._fill_chains(self.binder_chain_combo, initial_context["object"])
         self._synced_object = initial_context["object"]
         self._synced_review_objects = dict(initial_context["review_objects"])
         self.reference_combo.currentIndexChanged.connect(self._reference_chains)
@@ -443,6 +443,7 @@ class AICommandDialog(QtWidgets.QDialog):
         self.progress = QtWidgets.QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
+        self.progress.setAccessibleName("Generating command draft")
         self.progress.setFixedWidth(96)
         self.progress.hide()
         self.status = QtWidgets.QLabel()

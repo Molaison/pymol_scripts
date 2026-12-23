@@ -98,6 +98,7 @@ assert set(menus) == {
     "PymolPlugins|Maintenance|Reload toolkit", "PymolPlugins|Maintenance|Doctor",
     "PymolPlugins|Maintenance|Capabilities", "PymolPlugins|Command Help…",
     "PymolPlugins|Review structures…",
+    "PymolPlugins|Batch processing…",
     "PymolPlugins|Structure Collections…",
     "PymolPlugins|Maintenance|Updates",
 }, menus
