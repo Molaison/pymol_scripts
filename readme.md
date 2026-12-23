@@ -64,6 +64,8 @@ color pp_macaron_one, surface_hkr
 
 执行 `pp_reload` 或选择 **Plugin → PymolPlugins → Maintenance → Reload toolkit**，可以刷新有改动且已经载入的工具包 Python 模块。当前场景和已开的窗口继续使用。窗口构造相关的布局改动会在下次创建窗口时应用。
 
+本机保留了可切换的上一版时，点击 PyMOL 顶部工具栏的 **Roll back** 即可回退并热重载。按钮随即变为 **Restore latest**，再点一次恢复新版。隐藏工具栏时也可用 **Plugin → PymolPlugins → Maintenance → Switch plugin version**。
+
 ## 选择指南
 
 | 任务 | 指南 |
