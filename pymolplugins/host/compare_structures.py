@@ -77,7 +77,7 @@ class AlignmentRange(QtWidgets.QWidget):
 class CompareStructuresDialog(QtWidgets.QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("PymolPlugins · Default mode")
+        self.setWindowTitle("Compare structures · Default mode")
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         self.resize(540, 390)
         self.overlays = {}
@@ -164,6 +164,10 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         actions = QtWidgets.QHBoxLayout()
         self.clear_button = QtWidgets.QPushButton("Return to Default mode")
         self.clear_button.setProperty("role", "quiet")
+        self.cancel_button = QtWidgets.QPushButton("Cancel")
+        self.cancel_button.setToolTip("Stop preparing this comparison and keep the previous scene.")
+        self.cancel_button.hide()
+        self.cancel_button.clicked.connect(self._abort_pending_comparison)
         self.overlay_button = QtWidgets.QPushButton("Overlay")
         self.align_button = QtWidgets.QPushButton("Align")
         self.align_button.setProperty("role", "primary")
@@ -172,6 +176,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self.align_button.clicked.connect(lambda: self.apply(True))
         actions.addWidget(self.clear_button)
         actions.addStretch(1)
+        actions.addWidget(self.cancel_button)
         actions.addWidget(self.overlay_button)
         actions.addWidget(self.align_button)
         layout.addLayout(actions)
@@ -186,11 +191,11 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         install_wheel_guard(self)
 
     def selected(self):
-        return [self.objects.item(i).text() for i in range(self.objects.count())
+        return [self.objects.item(i).data(QtCore.Qt.UserRole) for i in range(self.objects.count())
                 if self.objects.item(i).checkState() == QtCore.Qt.Checked]
 
     def refresh_objects(self, *, new_overlays=()):
-        known = {self.objects.item(i).text() for i in range(self.objects.count())}
+        known = {self.objects.item(i).data(QtCore.Qt.UserRole) for i in range(self.objects.count())}
         previous = set(self.selected()) | (set(new_overlays) - known)
         self.objects.blockSignals(True)
         self.objects.clear()
@@ -198,9 +203,11 @@ class CompareStructuresDialog(QtWidgets.QDialog):
             if name.startswith("sa_compare_"):
                 continue
             item = QtWidgets.QListWidgetItem(name, self.objects)
+            item.setData(QtCore.Qt.UserRole, name)
             item.setCheckState(QtCore.Qt.Checked if name in previous else QtCore.Qt.Unchecked)
         self.objects.blockSignals(False)
         self._selection_changed()
+        self._decorate()
         if not self.objects.count():
             self.status.setText("Load molecular objects in PyMOL, then click Refresh.")
 
@@ -230,7 +237,8 @@ class CompareStructuresDialog(QtWidgets.QDialog):
     def _update_pending_settings(self):
         changed = False
         if self.overlays and self._pending_comparison is None:
-            changed = set(self.selected()) != set(self.overlays) or self.reference.currentText() != self.reference_source
+            compared = set(self.overlays) | set(self.failures)
+            changed = set(self.selected()) != compared or self.reference.currentText() != self.reference_source
             if not changed and self.alignment:
                 try:
                     changed = (self.method.currentData() != self.alignment.method
@@ -244,13 +252,23 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self.objects.blockSignals(True)
         for i in range(self.objects.count()):
             row = self.objects.item(i)
-            overlay = self.overlays.get(row.text())
+            name = row.data(QtCore.Qt.UserRole)
+            overlay = self.overlays.get(name)
             icon = QtGui.QIcon()
             if overlay is not None:
                 swatch = QtGui.QPixmap(12, 12)
                 swatch.fill(QtGui.QColor.fromRgbF(*cmd.get_color_tuple(overlay.color)))
                 icon = QtGui.QIcon(swatch)
             row.setIcon(icon)
+            text = name
+            if name == self.reference_source:
+                text += " · Reference"
+            elif name in self.failures:
+                text += f" · Skipped: {self.failures[name]}"
+            elif name in self.rmsds:
+                text += f" · RMSD {self.rmsds[name]:.3f} Å"
+            row.setText(text)
+            row.setToolTip(text)
         self.objects.blockSignals(False)
 
     def apply(self, align):
@@ -290,6 +308,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self._comparison_timer.start(_COMPARISON_YIELD_MS)
 
     def _comparison_controls(self, enabled):
+        self.cancel_button.setVisible(not enabled and not self._comparison_refreshes_reference)
         for control in (self.objects, self.reference, self.method, self.mobile_range,
                         self.reference_range, self.refresh_button):
             control.setEnabled(enabled)
@@ -297,6 +316,13 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self.overlay_button.setEnabled(ready)
         self.align_button.setEnabled(ready)
         self.clear_button.setEnabled(self.scene.active)
+
+    def _abort_pending_comparison(self):
+        if self._pending_comparison is None:
+            return
+        self._cancel_comparison()
+        self.status.setText("Comparison cancelled · Previous comparison kept" if self.overlays
+                            else "Comparison cancelled.")
 
     def _cancel_comparison(self):
         if self._pending_comparison is None:
@@ -369,7 +395,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
             return
         self.scene.timer.start()
         self._comparison_controls(True)
-        self.setWindowTitle("PymolPlugins · Compare mode")
+        self.setWindowTitle("Compare structures · Compare mode")
         self._update_status()
 
     def _show_comparison_progress(self):
@@ -475,7 +501,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         with display_updates(cmd):
             self._clear_overlays()
         self.alignment, self.reference_source = None, ""
-        self.setWindowTitle("PymolPlugins · Default mode")
+        self.setWindowTitle("Compare structures · Default mode")
         self.status.setText("Check at least two objects.")
         self.status.setToolTip("")
         self._decorate()
@@ -544,7 +570,8 @@ def show_compare():
     if _dialog is None:
         _dialog = CompareStructuresDialog(get_qtwindow())
         _dialog.finished.connect(_release)
-    _dialog.refresh_objects()
+    if _dialog._pending_comparison is None:
+        _dialog.refresh_objects()
     _dialog.show()
     _dialog.raise_()
     _dialog.activateWindow()
