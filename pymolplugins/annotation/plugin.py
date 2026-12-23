@@ -5476,18 +5476,17 @@ class _HistoryCompletionFilter(QtCore.QObject if _HAS_QT_ASYNC else object):
         if event.type() != QtCore.QEvent.KeyPress:
             return super().eventFilter(obj, event)
         popup = self.binding.completer.popup()
-        if self.binding.submit is not None and event.key() in (_qt_enum("Key", "Key_Return"), _qt_enum("Key", "Key_Enter")):
-            popup.hide()
+        enter = event.key() in (_qt_enum("Key", "Key_Return"), _qt_enum("Key", "Key_Enter"))
+        if popup.isVisible() and (enter or event.key() == _qt_enum("Key", "Key_Tab")):
+            index = popup.currentIndex()
+            if not index.isValid():
+                index = self.binding.completer.completionModel().index(0, 0)
+            if index.isValid():
+                self.binding._accept(index.data())
+                return True
+        if enter and self.binding.submit is not None:
             self.binding.submit()
             return True
-        if popup.isVisible():
-            if event.key() in (_qt_enum("Key", "Key_Tab"), _qt_enum("Key", "Key_Return"), _qt_enum("Key", "Key_Enter")):
-                index = popup.currentIndex()
-                if not index.isValid():
-                    index = self.binding.completer.completionModel().index(0, 0)
-                if index.isValid():
-                    self.binding._accept(index.data())
-                    return True
         return super().eventFilter(obj, event)
 
 
