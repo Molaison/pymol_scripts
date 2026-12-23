@@ -341,7 +341,7 @@ class BatchPage(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         self._annotator_inputs = None
-        self._pristine = True
+        self._pending_review = None
         self.source_scope = QtWidgets.QWidget()
         source_row = QtWidgets.QHBoxLayout(self.source_scope)
         source_row.setContentsMargins(0, 0, 0, 0)
@@ -355,6 +355,11 @@ class BatchPage(QtWidgets.QWidget):
         self.scope_choice.currentIndexChanged.connect(self._scope_changed)
         self.scope_choice.hide()
         source_row.addWidget(self.source_scope_label, 1)
+        self.switch_review_scope = QtWidgets.QPushButton("Switch to review scope")
+        self.switch_review_scope.setAutoDefault(False)
+        self.switch_review_scope.clicked.connect(self._switch_review_scope)
+        self.switch_review_scope.hide()
+        source_row.addWidget(self.switch_review_scope)
         self.use_annotator_source = QtWidgets.QPushButton("Use review source")
         self.use_annotator_source.clicked.connect(self._apply_annotator_inputs)
         source_row.addWidget(self.use_annotator_source)
@@ -419,7 +424,7 @@ class BatchPage(QtWidgets.QWidget):
         self._mode_changed()
         self._commands_changed()
         install_wheel_guard(self)
-        self._pristine = True
+        self._pristine = initial is None
 
     def _reveal_recipe(self, expanded):
         if expanded:
@@ -439,6 +444,13 @@ class BatchPage(QtWidgets.QWidget):
 
     def _refresh_annotator_source(self):
         source = self._annotator_inputs
+        if self._pending_review is not None:
+            incoming, scopes, preferred = self._pending_review
+            self.source_scope_label.setText(
+                f"Draft kept · {Path(incoming.a).name} · {preferred} ({len(scopes[preferred]):,}) available"
+            )
+            self.use_annotator_source.hide()
+            return
         if source is None:
             self.use_annotator_source.hide()
             return
@@ -481,13 +493,36 @@ class BatchPage(QtWidgets.QWidget):
         self.on_error.setCurrentIndex(self.on_error.findData(config.on_error))
         if config.source == "csv" and config.mode == "paired":
             self.b_column.setCurrentText(config.b)
-        self._pristine = True
+        self._pristine = False
 
     def offer_review(self, source, scopes, preferred, *, activate=False):
-        if self.future is not None or (self.runner is not None and self.runner.running):
+        if self.busy:
             self.summary.setText("Finish or stop the current batch, then reopen from the review.")
             return
-        pristine = self._pristine
+        if not self._pristine or self.plan is not None or self.runner is not None:
+            # Keep the old row identities paired with the visible scope until the user switches.
+            current = (self.review_source, self.review_scopes, self.scope_choice.currentData())
+            incoming = (source, scopes, preferred)
+            self._pending_review = incoming if incoming != current else None
+            self.switch_review_scope.setVisible(self._pending_review is not None)
+            self.source_scope.show()
+            if self._pending_review is None:
+                self.source_scope_label.setText(f"Input scope · {self.scope_choice.currentText()}")
+            self._refresh_annotator_source()
+            return
+        self._apply_review_scope(source, scopes, preferred)
+        if activate:
+            self.workflow.setCurrentIndex(self.workflow.findData("review"))
+        self._pristine = True
+
+    def _switch_review_scope(self):
+        if self.busy or self._pending_review is None:
+            return
+        self._apply_review_scope(*self._pending_review)
+
+    def _apply_review_scope(self, source, scopes, preferred):
+        self._pending_review = None
+        self.switch_review_scope.hide()
         self.review_source = source
         self.review_scopes = scopes
         self.scope_choice.blockSignals(True)
@@ -501,9 +536,6 @@ class BatchPage(QtWidgets.QWidget):
         self.source_scope.show()
         self.source_scope_label.show()
         self._scope_changed()
-        if activate and pristine:
-            self.workflow.setCurrentIndex(self.workflow.findData("review"))
-            self._mode_changed()
 
     def _scope_changed(self, *args):
         scope = self.scope_choice.currentData()
@@ -711,6 +743,7 @@ class BatchPage(QtWidgets.QWidget):
             self._focus_before_busy = focused
         self.setup_area.setEnabled(not busy)
         self.scope_choice.setEnabled(not busy)
+        self.switch_review_scope.setEnabled(not busy)
         self.preview_button.setEnabled(not busy)
         self.run_button.setEnabled(not busy and self.plan is not None and self.runner is None)
         feedback_bar = getattr(self, "feedback_bar", None)
