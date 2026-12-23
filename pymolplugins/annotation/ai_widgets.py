@@ -269,6 +269,9 @@ def _draft_disclosure(layout, key, text):
     return {"frame": section, "toggle": toggle, "editor": edit}
 
 
+_GENERATION_TIMEOUT_S = 135
+
+
 class AICommandDialog(QtWidgets.QDialog):
     def __init__(self, panel, preset=False):
         super().__init__(panel)
@@ -289,6 +292,10 @@ class AICommandDialog(QtWidgets.QDialog):
         self.deadline = QtCore.QTimer(self)
         self.deadline.setSingleShot(True)
         self.deadline.timeout.connect(lambda: self.cancel("Timed out — editors unchanged"))
+        self.elapsed = QtCore.QElapsedTimer()
+        self.status_timer = QtCore.QTimer(self)
+        self.status_timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self.status_timer.timeout.connect(self._generation_status)
 
     def _build(self):
         layout = QtWidgets.QVBoxLayout(self)
@@ -400,6 +407,12 @@ class AICommandDialog(QtWidgets.QDialog):
         self.cancel_button.clicked.connect(lambda: self.cancel())
         buttons.addWidget(self.generate_button)
         buttons.addWidget(self.cancel_button)
+        self.progress = QtWidgets.QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setAccessibleName("Generating command draft")
+        self.progress.hide()
+        buttons.addWidget(self.progress, 1)
         buttons.addStretch()
         generation_layout.addLayout(buttons)
         layout.addWidget(self.generation_controls)
@@ -585,6 +598,10 @@ class AICommandDialog(QtWidgets.QDialog):
         except Exception as exc:
             self.feedback(str(exc), True)
 
+    def _generation_status(self):
+        seconds = self.elapsed.elapsed() // 1000
+        self.feedback(f"Generating · {self.connection_label.text()} · {seconds}s / {_GENERATION_TIMEOUT_S}s")
+
     def generate(self):
         if self.process is not None:
             return
@@ -619,8 +636,11 @@ class AICommandDialog(QtWidgets.QDialog):
             self.triggers.setEnabled(False)
             for widget in (self.preset_combo, self.preset_button, self.connection_button, self.request_edit):
                 widget.setEnabled(False)
-            self.feedback("Generating · " + self.connection_label.text())
-            self.deadline.start(135000)
+            self.progress.show()
+            self.elapsed.start()
+            self._generation_status()
+            self.status_timer.start(1000)
+            self.deadline.start(_GENERATION_TIMEOUT_S * 1000)
             process.start(program, arguments)
         except Exception as exc:
             self._idle()
@@ -632,6 +652,8 @@ class AICommandDialog(QtWidgets.QDialog):
 
     def _idle(self):
         self.deadline.stop()
+        self.status_timer.stop()
+        self.progress.hide()
         self.generate_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.triggers.setEnabled(True)
