@@ -184,6 +184,11 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
         self.timer.stop()
         self.preview_active = False
 
+    def style_reverted(self, snapshot_id):
+        if snapshot_id == self.snapshot_id:
+            self.snapshot_id = None
+            self._clear_report()
+
     def _clear_report(self):
         self.report = None
         self.table.setRowCount(0)

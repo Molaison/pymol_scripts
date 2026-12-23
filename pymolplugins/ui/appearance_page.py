@@ -181,4 +181,6 @@ class AppearancePage(QtWidgets.QWidget):
             traceback.print_exc()
             return
         self._owned_snapshots.pop()
+        if self.residues:
+            self.residues.style_reverted(value)
         self.status.setText("Previous style restored.")
