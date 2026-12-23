@@ -283,6 +283,7 @@ class AICommandDialog(QtWidgets.QDialog):
         self.preview_sections = {}
         self.draft_context = None
         self.draft_steps = {}
+        self.open_context = current_context(panel)
         self.setWindowTitle("Command drafts")
         self.preset_only = preset
         self.setStyleSheet(workspace_style())
@@ -316,6 +317,11 @@ class AICommandDialog(QtWidgets.QDialog):
         self.preset_button.clicked.connect(self.use_preset)
         presets.addWidget(self.preset_combo, 1)
         presets.addWidget(self.preset_button)
+        self.discard_button = QtWidgets.QPushButton("Discard draft…")
+        self.discard_button.setAutoDefault(False)
+        self.discard_button.setEnabled(False)
+        self.discard_button.clicked.connect(self.discard_draft)
+        presets.addWidget(self.discard_button)
         layout.addLayout(presets)
         self.reference_row = QtWidgets.QWidget()
         reference_layout = QtWidgets.QHBoxLayout(self.reference_row)
@@ -324,7 +330,7 @@ class AICommandDialog(QtWidgets.QDialog):
         self.reference_combo = QtWidgets.QComboBox()
         self.reference_combo.addItem("Choose a fixed Review steps object…", "")
         from . import plugin
-        loaded = current_context(self.panel)["review_objects"]
+        loaded = self.open_context["review_objects"]
         for item in plugin._configured_steps():
             if item["type"] == "object" and item.get("fixed") and item["name"] in loaded:
                 self.reference_combo.addItem(item["name"], item["name"])
@@ -360,8 +366,8 @@ class AICommandDialog(QtWidgets.QDialog):
         layout.addWidget(self.interface_row)
         self.view_layers = ViewLayers(self)
         layout.addWidget(self.view_layers)
-        self._fill_chains(self.target_chain_combo, current_context(self.panel)["object"])
-        self._fill_chains(self.binder_chain_combo, current_context(self.panel)["object"])
+        self._fill_chains(self.target_chain_combo, self.open_context["object"])
+        self._fill_chains(self.binder_chain_combo, self.open_context["object"])
         self.reference_combo.currentIndexChanged.connect(self._reference_chains)
         self.preset_combo.currentIndexChanged.connect(self._preset_fields)
         self._reference_chains()
@@ -397,6 +403,7 @@ class AICommandDialog(QtWidgets.QDialog):
         self.request_edit = QtWidgets.QPlainTextEdit()
         self.request_edit.setPlaceholderText("Example: On open show cartoon, color chains, and zoom. After Keep, color the candidate cyan.")
         self.request_edit.setMaximumHeight(100)
+        self.request_edit.textChanged.connect(self._update_discard_button)
         generation_layout.addWidget(self.request_edit)
         buttons = QtWidgets.QHBoxLayout()
         self.generate_button = QtWidgets.QPushButton("Generate draft")
@@ -493,13 +500,39 @@ class AICommandDialog(QtWidgets.QDialog):
                 for i in range(self.triggers.count())
                 if self.triggers.item(i).checkState() == QtCore.Qt.Checked}
 
-    def show_drafts(self, drafts, *, local_presets=False):
+    def _has_draft(self):
+        return bool(self.preview_editors) or bool(self.request_edit.toPlainText().strip())
+
+    def _update_discard_button(self):
+        self.discard_button.setEnabled(self._has_draft() and self.process is None)
+
+    def discard_draft(self):
+        if not confirm_destructive(
+                self, "Discard draft?", "Clear the request and all command previews?",
+                confirm_text="Discard draft"):
+            return
+        self._clear_previews()
+        self.request_edit.clear()
+        self.request_payload = {}
+        self.request_steps = {}
+        self.draft_context = None
+        self.draft_steps = {}
+        self.response = None
+        self.insert_button.setEnabled(False)
+        self.apply_view_button.setEnabled(False)
+        self._update_discard_button()
+        self.feedback("Draft discarded")
+
+    def _clear_previews(self):
         while self.preview_layout.count():
             item = self.preview_layout.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
         self.preview_editors = {}
         self.preview_sections = {}
+
+    def show_drafts(self, drafts, *, local_presets=False):
+        self._clear_previews()
         self.draft_context = dict(self.context)
         self.draft_steps = dict(self.request_steps)
         self.draft_local_presets = local_presets
@@ -511,6 +544,7 @@ class AICommandDialog(QtWidgets.QDialog):
         self.preview_layout.addStretch()
         self.insert_button.setEnabled(True)
         self.apply_view_button.setEnabled(True)
+        self._update_discard_button()
 
     def use_preset(self):
         from .ai_commands import SCHEMA
@@ -632,6 +666,7 @@ class AICommandDialog(QtWidgets.QDialog):
             process.finished.connect(lambda code, status: self.finished(process, code))
             process.errorOccurred.connect(lambda error: self.process_error(process, error))
             self.generate_button.setEnabled(False)
+            self.discard_button.setEnabled(False)
             self.cancel_button.setEnabled(True)
             self.triggers.setEnabled(False)
             for widget in (self.preset_combo, self.preset_button, self.connection_button, self.request_edit):
@@ -661,6 +696,7 @@ class AICommandDialog(QtWidgets.QDialog):
             widget.setEnabled(True)
         self.insert_button.setEnabled(bool(self.preview_editors))
         self.apply_view_button.setEnabled(bool(self.preview_editors))
+        self._update_discard_button()
 
     def finished(self, process, code):
         if process is not self.process:
@@ -737,13 +773,37 @@ class AICommandDialog(QtWidgets.QDialog):
         self.accept()
 
     def reject(self):
-        self.cancel()
+        if self.process is not None:
+            self.cancel()
         super().reject()
+
+    def can_resume(self):
+        if self.result() == self.Accepted or not self._has_draft():
+            return False
+        if self.open_context != current_context(self.panel):
+            return False
+        trigger_keys = [self.triggers.item(i).data(QtCore.Qt.UserRole)
+                        for i in range(self.triggers.count())]
+        return trigger_keys == list(command_editors(self.panel))
+
+    def open_mode(self, preset):
+        self.preset_only = preset
+        self.generation_toggle.setVisible(preset)
+        self.generation_toggle.setChecked(False)
+        self.generation_controls.setVisible(not preset)
+        if preset:
+            if self.preset_combo.currentIndex() == 0 and not self.preview_editors:
+                self.preset_combo.setCurrentIndex(1)
+            self.preset_combo.setFocus()
+        else:
+            self.request_edit.setFocus()
+        self.exec_()
 
 
 def show_ai_commands(panel, preset=False):
-    panel.ai_dialog = AICommandDialog(panel, preset=preset)
-    if preset:
-        panel.ai_dialog.preset_combo.setCurrentIndex(1)
-        panel.ai_dialog.preset_combo.setFocus()
-    panel.ai_dialog.exec_()
+    dialog = getattr(panel, "ai_dialog", None)
+    if dialog is None or not dialog.can_resume():
+        if dialog is not None:
+            dialog.deleteLater()
+        dialog = panel.ai_dialog = AICommandDialog(panel, preset=preset)
+    dialog.open_mode(preset)
