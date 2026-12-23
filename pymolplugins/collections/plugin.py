@@ -849,7 +849,7 @@ class CollectionDialog(QtWidgets.QDialog):
         def read(control):
             control.report("读取打分表", 0, 0)
             score_path = Path(path).resolve()
-            rows = core.read_scores(score_path)
+            rows = core.read_scores(score_path, control=control)
             return _score_columns(rows, control), score_path
 
         def apply(result):
