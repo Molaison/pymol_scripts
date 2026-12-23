@@ -341,7 +341,6 @@ class BatchPage(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         self._annotator_inputs = None
-        self._pending_review = None
         self.source_scope = QtWidgets.QWidget()
         source_row = QtWidgets.QHBoxLayout(self.source_scope)
         source_row.setContentsMargins(0, 0, 0, 0)
@@ -355,11 +354,7 @@ class BatchPage(QtWidgets.QWidget):
         self.scope_choice.currentIndexChanged.connect(self._scope_changed)
         self.scope_choice.hide()
         source_row.addWidget(self.source_scope_label, 1)
-        self.switch_review_scope = QtWidgets.QPushButton("Switch to review scope")
-        self.switch_review_scope.setAutoDefault(False)
-        self.switch_review_scope.clicked.connect(self._switch_review_scope)
-        self.switch_review_scope.hide()
-        source_row.addWidget(self.switch_review_scope)
+        self._ensure_scope_switch()
         self.use_annotator_source = QtWidgets.QPushButton("Use review source")
         self.use_annotator_source.clicked.connect(self._apply_annotator_inputs)
         source_row.addWidget(self.use_annotator_source)
@@ -442,7 +437,19 @@ class BatchPage(QtWidgets.QWidget):
         self.source_scope.setVisible(bool(config.a))
         self._refresh_annotator_source()
 
+    def _ensure_scope_switch(self):
+        """Also upgrade Batch pages that predate the scope switch."""
+        if hasattr(self, "switch_review_scope"):
+            return
+        self._pending_review = None
+        self.switch_review_scope = QtWidgets.QPushButton("Switch to review scope")
+        self.switch_review_scope.setAutoDefault(False)
+        self.switch_review_scope.clicked.connect(self._switch_review_scope)
+        self.switch_review_scope.hide()
+        self.source_scope.layout().insertWidget(1, self.switch_review_scope)
+
     def _refresh_annotator_source(self):
+        self._ensure_scope_switch()
         source = self._annotator_inputs
         if self._pending_review is not None:
             incoming, scopes, preferred = self._pending_review
@@ -496,6 +503,7 @@ class BatchPage(QtWidgets.QWidget):
         self._pristine = False
 
     def offer_review(self, source, scopes, preferred, *, activate=False):
+        self._ensure_scope_switch()
         if self.busy:
             self.summary.setText("Finish or stop the current batch, then reopen from the review.")
             return
@@ -738,6 +746,7 @@ class BatchPage(QtWidgets.QWidget):
         return self.future is not None or (self.runner is not None and self.runner.running)
 
     def _busy(self, busy):
+        self._ensure_scope_switch()
         focused = QtWidgets.QApplication.focusWidget()
         if busy:
             self._focus_before_busy = focused

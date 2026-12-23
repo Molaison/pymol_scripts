@@ -124,7 +124,7 @@ class AppearancePage(QtWidgets.QWidget):
         missing = [name for name in self.targets() if name not in objects]
         if not missing:
             return True
-        if self.refresh_objects:
+        if getattr(self, "refresh_objects", None):
             self.refresh_objects()
         message = f"Object '{missing[0]}' was removed. "
         if self.targets():

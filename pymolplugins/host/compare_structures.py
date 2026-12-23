@@ -190,12 +190,16 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         apply_style(self, "compareStructures")
         install_wheel_guard(self)
 
+    def _object_name(self, item):
+        # Items created before hot reload store just the object name in the text.
+        return item.data(QtCore.Qt.UserRole) or item.text()
+
     def selected(self):
-        return [self.objects.item(i).data(QtCore.Qt.UserRole) for i in range(self.objects.count())
+        return [self._object_name(self.objects.item(i)) for i in range(self.objects.count())
                 if self.objects.item(i).checkState() == QtCore.Qt.Checked]
 
     def refresh_objects(self, *, new_overlays=()):
-        known = {self.objects.item(i).data(QtCore.Qt.UserRole) for i in range(self.objects.count())}
+        known = {self._object_name(self.objects.item(i)) for i in range(self.objects.count())}
         previous = set(self.selected()) | (set(new_overlays) - known)
         self.objects.blockSignals(True)
         self.objects.clear()
@@ -252,7 +256,8 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self.objects.blockSignals(True)
         for i in range(self.objects.count()):
             row = self.objects.item(i)
-            name = row.data(QtCore.Qt.UserRole)
+            name = self._object_name(row)
+            row.setData(QtCore.Qt.UserRole, name)
             overlay = self.overlays.get(name)
             icon = QtGui.QIcon()
             if overlay is not None:
@@ -308,7 +313,8 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self._comparison_timer.start(_COMPARISON_YIELD_MS)
 
     def _comparison_controls(self, enabled):
-        self.cancel_button.setVisible(not enabled and not self._comparison_refreshes_reference)
+        if hasattr(self, "cancel_button"):
+            self.cancel_button.setVisible(not enabled and not self._comparison_refreshes_reference)
         for control in (self.objects, self.reference, self.method, self.mobile_range,
                         self.reference_range, self.refresh_button):
             control.setEnabled(enabled)

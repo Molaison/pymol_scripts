@@ -802,7 +802,7 @@ class AICommandDialog(QtWidgets.QDialog):
 
 def show_ai_commands(panel, preset=False):
     dialog = getattr(panel, "ai_dialog", None)
-    if dialog is None or not dialog.can_resume():
+    if dialog is None or not hasattr(dialog, "discard_button") or not dialog.can_resume():
         if dialog is not None:
             dialog.deleteLater()
         dialog = panel.ai_dialog = AICommandDialog(panel, preset=preset)
