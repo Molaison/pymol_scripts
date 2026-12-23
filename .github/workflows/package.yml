@@ -46,6 +46,9 @@ jobs:
             exit 1
           fi
 
+      - name: Install packaging check dependencies
+        run: python3 -m pip install "numpy==1.26.4"
+
       - name: Run packaging and layout tests
         run: |
           python3 -m unittest tests.architecture.test_plugin_package \

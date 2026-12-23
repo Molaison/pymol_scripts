@@ -858,6 +858,7 @@ def __init_plugin__(app=None):
         ("Review structures…", "Review", "Open, label and export review data", show_structure_annotator_from_toolkit),
         ("Change scene view…", "Scene view", "Change a loaded object's view or the scene lighting", pp_view),
         ("Click to focus", "Click to focus", "Inspect contacts around a point in the scene", toggle_interactive_focus),
+        ("Batch processing…", "Batch", "Compare or process structure pairs", show_batch_processing_from_toolkit),
     )
     for label, _, _, callback in entries:
         addmenuitemqt("PymolPlugins|" + label, callback)

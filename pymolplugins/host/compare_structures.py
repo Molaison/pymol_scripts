@@ -174,6 +174,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self.clear_button.setProperty("role", "quiet")
         self.cancel_button = QtWidgets.QPushButton("Cancel alignment")
         self.cancel_button.setProperty("role", "quiet")
+        self.cancel_button.setToolTip("Stop preparing this comparison and keep the previous scene.")
         self.cancel_button.setEnabled(False)
         self.cancel_button.hide()
         self.overlay_button = QtWidgets.QPushButton("Overlay")
@@ -200,6 +201,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         install_wheel_guard(self)
 
     def _item_name(self, item):
+        # Items created before hot reload store just the object name in the text.
         name = item.data(QtCore.Qt.UserRole)
         return name if isinstance(name, str) and name else item.text()
 
@@ -238,8 +240,10 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self.overlay_button.setEnabled(ready)
         self.align_button.setEnabled(ready)
         self.clear_button.setEnabled(self.scene.active and not pending)
-        self.cancel_button.setEnabled(pending)
-        self.cancel_button.setVisible(pending)
+        if hasattr(self, "cancel_button"):
+            can_cancel = pending and not self._comparison_refreshes_reference
+            self.cancel_button.setEnabled(can_cancel)
+            self.cancel_button.setVisible(can_cancel)
 
     def _update_ranges(self):
         reference = self.reference.currentText()
@@ -269,6 +273,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         for i in range(self.objects.count()):
             row = self.objects.item(i)
             name = self._item_name(row)
+            row.setData(QtCore.Qt.UserRole, name)
             overlay = self.overlays.get(name)
             icon = QtGui.QIcon()
             if overlay is not None:
@@ -333,8 +338,10 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         self.overlay_button.setEnabled(ready)
         self.align_button.setEnabled(ready)
         self.clear_button.setEnabled(enabled and self.scene.active and not pending)
-        self.cancel_button.setEnabled(not enabled and pending)
-        self.cancel_button.setVisible(not enabled and pending)
+        if hasattr(self, "cancel_button"):
+            can_cancel = not enabled and pending and not self._comparison_refreshes_reference
+            self.cancel_button.setEnabled(can_cancel)
+            self.cancel_button.setVisible(can_cancel)
 
     def _abort_pending_comparison(self):
         if self._pending_comparison is None:
