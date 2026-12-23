@@ -261,8 +261,14 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         color_form = QtWidgets.QFormLayout(color_page_header)
         color_form.setContentsMargins(0, 0, 0, 0)
         self.appearance_objects = MultiObjectButton(color_page_header)
-        color_form.addRow("Color objects", self.appearance_objects)
-        self.appearance_label = color_form.labelForField(self.appearance_objects)
+        color_refresh = QtWidgets.QPushButton("Refresh")
+        color_refresh.setAutoDefault(False)
+        color_refresh.clicked.connect(self.refresh_objects)
+        color_row = QtWidgets.QHBoxLayout()
+        color_row.addWidget(self.appearance_objects, 1)
+        color_row.addWidget(color_refresh)
+        color_form.addRow("Color objects", color_row)
+        self.appearance_label = color_form.labelForField(color_row)
 
         scene_page_header = QtWidgets.QWidget(self.scope_stack)
         scene_layout = QtWidgets.QHBoxLayout(scene_page_header)
@@ -297,6 +303,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.color_page = AppearancePage(
             "color", self._appearance_target, self.tabs,
             selection=self._appearance_selection, targets=self._appearance_targets,
+            refresh_objects=self.refresh_objects,
             on_stale_target=self._retarget_appearance_objects,
         )
         self.lighting_page = AppearancePage("lighting", self.objects.currentData, self.tabs)
@@ -409,10 +416,12 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.refresh_objects(preferred_candidate=target, select_candidate=bool(target))
         return bool(target)
 
-    def refresh_objects(self, _checked=False, *, preferred_candidate=None, select_candidate=False):
+    def refresh_objects(self, _checked=False, *, source=None, preferred_candidate=None, select_candidate=False):
         previous = self.objects.currentData()
         self._scene.prune_missing(cmd)
         names = loaded_molecules(cmd, exclude=self._derived_names())
+        if source is not None and source not in names:
+            raise ValueError(f"The loaded object {source} is unavailable in Structure views.")
         enabled = set(cmd.get_names("objects", enabled_only=1))
         review_target = (
             _resolve_candidate_object(preferred_candidate, names)
@@ -422,7 +431,9 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         following = self._is_following_review()
         non_reference = [name for name in names if not _is_reference_object(name)]
         fallback_pool = non_reference or names
-        if (select_candidate or following) and review_target in names:
+        if source is not None:
+            choice = source
+        elif (select_candidate or following) and review_target in names:
             choice = review_target
         elif previous in names:
             choice = previous
@@ -433,7 +444,14 @@ class ShowPresetsDialog(QtWidgets.QDialog):
                 (name for name in fallback_pool if name in enabled),
                 fallback_pool[0] if fallback_pool else None,
             )
-        retargeting = bool((select_candidate or (following and review_target and previous != review_target)) and choice)
+        retargeting = bool(
+            (
+                source is not None
+                or select_candidate
+                or (following and review_target and previous != review_target)
+            )
+            and choice
+        )
         preserve_empty = False if retargeting else self.appearance_objects.was_cleared()
         if retargeting:
             appearance = [choice]
@@ -649,15 +667,7 @@ def show_presets(tab=None, source=None, palette=None, preset=None, *, follow_rev
         _dialog.follow_review.blockSignals(False)
     if source is not None and follow_review:
         _dialog._review_candidate = source
-    _dialog.refresh_objects()
-    if source is not None:
-        index = _dialog.objects.findData(source)
-        if index < 0:
-            raise ValueError(f"The loaded object {source} is unavailable in Structure views.")
-        _dialog.objects.setCurrentIndex(index)
-        _dialog.appearance_objects.set_objects(loaded_molecules(cmd, exclude=_dialog._derived_names()), [source])
-        _dialog._refresh_scope()
-        _dialog._update_options()
+    _dialog.refresh_objects(source=source)
     if tab is not None:
         _dialog.tabs.setCurrentIndex({"structure": 0, "color": 1, "lighting": 2}[tab])
     if preset is not None:
