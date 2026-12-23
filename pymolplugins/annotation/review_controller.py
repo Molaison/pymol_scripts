@@ -344,6 +344,10 @@ class ReviewController:
             self.form.hint_label.setText(message)
             self.form.hint_label.setToolTip(message)
         self.form.target_label.setText("Annotate the displayed candidate" if is_current else selection)
+        self.form.update_choice_hints(is_current)
+        self.panel.selection_label.setToolTip(
+            "" if is_current else f"{selection}. Quick save is off. Use the Save button to apply changes."
+        )
         self.panel.selection_label.setText(selection)
         self.panel.selection_label.setVisible(bool(targets) and not is_current)
         self.panel.comparison.update_selection(targets)
