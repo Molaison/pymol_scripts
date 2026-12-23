@@ -597,7 +597,13 @@ class AnnotationShortcuts(QtCore.QObject):
     def _review_action(self, event):
         key = event.key()
         if event.modifiers() == QtCore.Qt.AltModifier:
+            if key == QtCore.Qt.Key_L:
+                return self.panel.mark_later_btn.click
+            if key == QtCore.Qt.Key_U:
+                return self.panel.next_unann_btn.click
             return self.alt_actions.get(key)
+        if key == QtCore.Qt.Key_L and event.modifiers() == (QtCore.Qt.AltModifier | QtCore.Qt.ShiftModifier):
+            return self.panel.next_later_action.trigger
         if event.modifiers():
             return None
         if key == QtCore.Qt.Key_Left:

@@ -329,7 +329,10 @@ def _csv_fields(panel, form):
     extra_form = QtWidgets.QFormLayout(panel.csv_options_group)
     extra_form.setContentsMargins(0, 0, 0, 0)
     panel.source_options_section.content.layout().addRow(panel.csv_options_group)
-    panel.path_column_edit = QtWidgets.QLineEdit()
+    panel.path_column_combo = _combo([])
+    panel.path_column_combo.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
+    panel.path_column_combo.setAccessibleName("Structure column")
+    panel.path_column_edit = panel.path_column_combo.lineEdit()
     panel.path_column_edit.setPlaceholderText("Choose a column")
     panel.path_column_edit.setAccessibleName("Structure column")
     panel.path_column_edit.setToolTip("Choose the column containing structure file paths, such as model.pdb or model.cif, not a score column.")
@@ -349,7 +352,9 @@ def _csv_fields(panel, form):
     panel.csv_columns_section = QtWidgets.QWidget()
     columns_form = QtWidgets.QFormLayout(panel.csv_columns_section)
     columns_form.setContentsMargins(0, 0, 0, 0)
-    columns_form.addRow("Structure column", panel.path_column_edit)
+    columns_form.addRow("Structure column", panel.path_column_combo)
+    columns_form.addRow(panel.header_status_label)
+    panel.path_column_edit.textChanged.connect(panel.header_status_label.hide)
     panel.csv_columns_section.hide()
     form.addRow(panel.csv_columns_section)
     panel.mapping_section = CollapsibleSection("File locations")
@@ -722,6 +727,23 @@ def _filter_dialog(panel):
     form.addRow(_row(panel.clear_view_btn, panel.apply_view_btn))
 
 
+def ensure_draft_label(panel, title_row=None):
+    """Add the draft badge to new cards and cards opened before a hot reload."""
+    if hasattr(panel, "draft_label"):
+        return panel.draft_label
+    if title_row is None:
+        card_layout = panel.position_label.parentWidget().layout()
+        title_row = card_layout.itemAt(0).layout()
+    label = QtWidgets.QLabel()
+    label.setProperty("role", "reviewBadge")
+    label.setProperty("tone", "middle")
+    label.setToolTip("Unsaved annotations. Reselect the same rows to resume a draft.")
+    label.hide()
+    title_row.insertWidget(title_row.indexOf(panel.position_label) + 1, label)
+    panel.draft_label = label
+    return label
+
+
 def _candidate_card(panel):
     current = card("reviewCard")
     current_layout = QtWidgets.QVBoxLayout(current)
@@ -736,6 +758,7 @@ def _candidate_card(panel):
     panel.position_label.setCursor(QtCore.Qt.PointingHandCursor)
     panel.position_label.setToolTip("Go to candidate…")
     title_row.addWidget(panel.position_label)
+    ensure_draft_label(panel, title_row)
     panel.review_status_label = QtWidgets.QLabel()
     panel.review_status_label.setAccessibleName("Review state")
     panel.review_status_label.setProperty("role", "reviewBadge")
@@ -1011,7 +1034,7 @@ def _navigation(panel, layout):
     menu.addSeparator()
     panel.undo_action = menu.addAction("Undo last save", panel._undo)
     panel.next_unann_action = menu.addAction("Next unreviewed", panel._next_unannotated)
-    panel.next_later_action = menu.addAction("Next marked for later", panel._next_marked_for_later)
+    panel.next_later_action = menu.addAction("Next marked for later (Alt+Shift+L)", panel._next_marked_for_later)
     panel.mark_later_action = menu.addAction("Mark current for later", panel._mark_current_for_later)
     panel.clear_later_action = menu.addAction("Clear later mark", panel._clear_current_review_status)
     menu.addAction("Go to candidate…", panel._choose_position)
@@ -1034,7 +1057,7 @@ def _navigation(panel, layout):
         setattr(panel, name + "_action", action)
     panel.undo_btn = _button("Undo", panel.undo_action.trigger, "compact")
     panel.next_unann_btn = _button("Next unreviewed", panel.next_unann_action.trigger, "compact")
-    panel.next_unann_btn.setToolTip("Go to the next unreviewed candidate, skipping those marked for later.")
+    panel.next_unann_btn.setToolTip("Next unreviewed (Alt+U). Skip candidates marked for later.")
     panel.mark_later_btn = _button("Mark for later", panel._toggle_current_review_status, "compact")
     panel.mark_later_btn.setCheckable(True)
     panel.mark_later_btn.setProperty("role", "laterToggle")
