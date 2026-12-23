@@ -77,7 +77,12 @@ class AIConnectionDialog(QtWidgets.QDialog):
         self.key = QtWidgets.QLineEdit(self.connection["api_key"])
         self.key.setEchoMode(QtWidgets.QLineEdit.Password)
         self.key.setAccessibleName("API key")
-        self.base_url.textEdited.connect(lambda: self.key.clear())
+        self.key_notice = QtWidgets.QLabel("API URL changed. Key cleared. Re-enter the key for this URL.")
+        self.key_notice.setWordWrap(True)
+        self.key_notice.setProperty("role", "muted")
+        self.key_notice.hide()
+        self.base_url.textEdited.connect(self._clear_key_for_url)
+        self.key.textEdited.connect(self.key_notice.hide)
         self.remember = QtWidgets.QCheckBox("Remember key on this computer")
         self.remember.setVisible(os.name == "nt")
         settings = window_settings()
@@ -96,6 +101,7 @@ class AIConnectionDialog(QtWidgets.QDialog):
         form.addRow("API URL", self.base_url)
         form.addRow("API format", self.api)
         form.addRow("API key", self.key)
+        form.addRow(self.key_notice)
         form.addRow(self.remember)
         form.addRow("Model", model_row)
         layout.addWidget(self.custom)
@@ -110,6 +116,11 @@ class AIConnectionDialog(QtWidgets.QDialog):
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _clear_key_for_url(self):
+        if self.key.text():
+            self.key.clear()
+            self.key_notice.show()
 
     def values(self):
         return {"mode": self.mode.currentData(), "base_url": self.base_url.text().strip(),
