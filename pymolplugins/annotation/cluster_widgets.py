@@ -159,7 +159,7 @@ class ClusterDialog(QtWidgets.QDialog):
         self.ensemble.setToolTip("Add every structure in the selected sequence cluster to Compare mode")
         self.compare = _button("Compare PPI…", self._compare_members)
         self.compare.setToolTip("Compare interface contacts within this cluster using its representative as reference")
-        self.table.selectionModel().currentChanged.connect(lambda *_: self._compare_enabled())
+        self.table.selectionModel().currentChanged.connect(self._update_member_actions)
         self.cancel = _button("Cancel", self._cancel)
         self.check = _button("Check tools", lambda: self._setup(False))
         self.install = _button("Install tools…", lambda: self._setup(True))
@@ -169,6 +169,8 @@ class ClusterDialog(QtWidgets.QDialog):
         self.run = _button("Run clustering", self._start)
         self.run.setProperty("role", "primary")
         self.score.lineEdit().returnPressed.connect(self._show_representatives)
+        self.display_mode.currentIndexChanged.connect(self._show_representatives)
+        self.source_column.currentIndexChanged.connect(self._source_changed)
         execution.addWidget(self.run)
         execution.addWidget(self.check)
         execution.addWidget(self.install)
@@ -197,13 +199,12 @@ class ClusterDialog(QtWidgets.QDialog):
 
     def _set_running(self, running):
         self.inputs.setEnabled(not running)
+        self.display_mode.setEnabled(not running)
         self.run.setEnabled(not running)
         self.representatives.setEnabled(not running and self.result is not None)
-        self.members.setEnabled(not running and self.result is not None)
-        self.ensemble.setEnabled(not running and self.result is not None)
         self.cancel.setVisible(running)
         self._environment_actions()
-        self._compare_enabled()
+        self._update_member_actions()
 
     def _environment_actions(self):
         self.check.setEnabled(self.future is None)
@@ -301,9 +302,15 @@ class ClusterDialog(QtWidgets.QDialog):
                 self.status.setToolTip(detail)
         self._set_running(False)
 
+    def _source_changed(self):
+        if self.display_mode.currentData() == "source":
+            self._show_representatives()
+
     def _show_representatives(self):
         if self.result is None or self.future is not None:
             return
+        selected = self.table.currentIndex().row()
+        previous = self.model.rows[selected].members[0] if 0 <= selected < len(self.model.rows) else None
         try:
             score = compile_cluster_score(self.score.currentText(), self.columns)
             source_column = self.source_column.currentData() if self.display_mode.currentData() == "source" else ""
@@ -311,15 +318,18 @@ class ClusterDialog(QtWidgets.QDialog):
                 raise ValueError("Choose a Structure source column before using One per source.")
             rows = rank_clusters(self.rows, self.result["groups"], score, self.direction.currentData(), source_column)
         except ValueError as error:
+            self.model.update([], {})
+            self._update_member_actions()
             self.status.setText(str(error))
             return
         if not rows:
             return
         groups = dict.fromkeys(row.group_key for row in rows)
-        numbers = {row.key: index for index, group in enumerate(groups, 1)
-                   for row in rows if row.group_key == group}
+        group_numbers = {group: index for index, group in enumerate(groups, 1)}
+        numbers = {row.key: group_numbers[row.group_key] for row in rows}
         self.model.update(rows, numbers)
-        self.table.selectRow(0)
+        selected = next((i for i, row in enumerate(rows) if previous in row.members), 0)
+        self.table.selectRow(selected)
         skipped = self.result["skipped"]
         missing = sum(row.score is None for row in rows) if score else 0
         positions = self.result.get("pocket_positions")
@@ -360,10 +370,12 @@ class ClusterDialog(QtWidgets.QDialog):
                 ensemble=True,
             )
 
-    def _compare_enabled(self):
+    def _update_member_actions(self):
         row = self.table.currentIndex().row()
-        self.compare.setEnabled(self.future is None and 0 <= row < len(self.model.rows)
-                                and len(self.model.rows[row].members) > 1)
+        ready = self.future is None and 0 <= row < len(self.model.rows)
+        self.members.setEnabled(ready)
+        self.ensemble.setEnabled(ready)
+        self.compare.setEnabled(ready and len(self.model.rows[row].members) > 1)
 
     def _compare_members(self):
         row = self.table.currentIndex().row()

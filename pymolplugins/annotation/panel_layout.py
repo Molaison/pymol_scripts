@@ -656,6 +656,23 @@ def _filter_dialog(panel):
     form.addRow(_row(panel.clear_view_btn, panel.apply_view_btn))
 
 
+def ensure_draft_label(panel, title_row=None):
+    """Add the draft badge to new cards and cards opened before a hot reload."""
+    if hasattr(panel, "draft_label"):
+        return panel.draft_label
+    if title_row is None:
+        card_layout = panel.position_label.parentWidget().layout()
+        title_row = card_layout.itemAt(0).layout()
+    label = QtWidgets.QLabel()
+    label.setProperty("role", "reviewBadge")
+    label.setProperty("tone", "middle")
+    label.setToolTip("Unsaved annotations. Reselect the same rows to resume a draft.")
+    label.hide()
+    title_row.insertWidget(title_row.indexOf(panel.position_label) + 1, label)
+    panel.draft_label = label
+    return label
+
+
 def _candidate_card(panel):
     current = card("reviewCard")
     current_layout = QtWidgets.QVBoxLayout(current)
@@ -670,6 +687,7 @@ def _candidate_card(panel):
     panel.position_label.setCursor(QtCore.Qt.PointingHandCursor)
     panel.position_label.setToolTip("Go to candidate…")
     title_row.addWidget(panel.position_label)
+    ensure_draft_label(panel, title_row)
     panel.review_status_label = QtWidgets.QLabel()
     panel.review_status_label.setAccessibleName("Review state")
     panel.review_status_label.setProperty("role", "reviewBadge")

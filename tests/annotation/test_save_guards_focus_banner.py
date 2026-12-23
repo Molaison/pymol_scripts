@@ -63,9 +63,9 @@ class TargetBannerAndTooltipTests(unittest.TestCase):
         ]
         form = AnnotationForm(fields)
         entries = [
-            SimpleNamespace(id="e1", display_name="Candidate 1"),
-            SimpleNamespace(id="e2", display_name="Candidate 2"),
-            SimpleNamespace(id="e3", display_name="Candidate 3"),
+            SimpleNamespace(id="e1", display_name="Candidate 1", row_number=1),
+            SimpleNamespace(id="e2", display_name="Candidate 2", row_number=2),
+            SimpleNamespace(id="e3", display_name="Candidate 3", row_number=3),
         ]
         state = SimpleNamespace(
             entries=entries,
@@ -84,6 +84,7 @@ class TargetBannerAndTooltipTests(unittest.TestCase):
             _entry_id_to_active_index={"e1": 0, "e2": 1, "e3": 2},
             save_on_label_click_cb=SimpleNamespace(isChecked=lambda: save_on_click),
             auto_advance_cb=SimpleNamespace(isChecked=lambda: True),
+            draft_label=QtWidgets.QLabel(),
             selection_label=QtWidgets.QLabel(),
             comparison=SimpleNamespace(update_selection=mock.Mock()),
         )
@@ -106,6 +107,7 @@ class TargetBannerAndTooltipTests(unittest.TestCase):
             install_labeled_review_action=mock.Mock(),
         )
         controller.targets = lambda: selection.ids
+        controller.draft_count = lambda: ReviewController.draft_count(controller)
         controller._target_display_name = lambda eid: ReviewController._target_display_name(controller, eid)
         controller._refresh_target_banner = lambda t, c: ReviewController._refresh_target_banner(controller, t, c)
         controller._refresh_actions = lambda t=None: ReviewController._refresh_actions(controller, t)

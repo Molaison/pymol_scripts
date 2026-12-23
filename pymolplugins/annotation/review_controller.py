@@ -255,6 +255,13 @@ class ReviewController:
     def targets(self):
         return self.selection.ids
 
+    def draft_count(self):
+        """Count drafts by selection, including edits still in the active form."""
+        count = len(self.drafts)
+        if self.form and self.form.dirty and frozenset(self.form_targets) not in self.drafts:
+            count += 1
+        return count
+
     def palette_action(self, name):
         """Describe the action and its target using the same controls as the workspace."""
         panel, state = self.panel, self.owner.STATE
@@ -302,12 +309,21 @@ class ReviewController:
         self._refresh_actions()
 
     def _refresh_actions(self, targets=None):
+        from .panel_layout import ensure_draft_label
+
         self.install_labeled_review_action()
         if targets is None:
             targets = self.targets()
         is_current = targets == (self.owner.STATE.current_entry_id(),)
         clearing = self.form.clearing_choices()
-        if clearing:
+        selection = f"{len(targets):,} selected"
+        if len(targets) == 1 and not is_current:
+            index = self.panel._entry_id_to_active_index[targets[0]]
+            row = self.owner.STATE.entries[index].row_number
+            target = f"row {row}" if row is not None else f"candidate {index + 1}"
+            selection = f"Selected {target}"
+            text = f"Clear {target}" if clearing else f"Save {target}"
+        elif clearing:
             text = "Save removal" if len(targets) == 1 else f"Clear for {len(targets):,} candidates"
         elif len(targets) > 1:
             text = f"Save {len(targets):,} candidates"
@@ -315,12 +331,16 @@ class ReviewController:
             text = "Save and next" if is_current and self.panel.auto_advance_cb.isChecked() else "Save"
         self.form.save_button.setText(text)
         self.form.save_button.setEnabled(self.form.can_save())
+        count = self.draft_count()
+        badge = ensure_draft_label(self.panel)
+        badge.setVisible(count > 0)
+        badge.setText("1 draft" if count == 1 else f"{count:,} drafts")
         if self.form.dirty:
             missing = [] if clearing else self.form.required_missing()
             message = "Required: " + ", ".join(name.replace("_", " ") for name in missing) if missing else "Not saved"
             self.form.hint_label.setText(message)
             self.form.hint_label.setToolTip(message)
-        self.panel.selection_label.setText(f"{len(targets):,} selected")
+        self.panel.selection_label.setText(selection)
         self.panel.selection_label.setVisible(bool(targets) and not is_current)
         if hasattr(self.form, "update_primary_tooltips"):
             quick_save_mode = bool(self.panel.save_on_label_click_cb.isChecked()) and is_current
@@ -462,15 +482,17 @@ class ReviewController:
         if not self.form.isEnabled():
             self.panel.status_label.setText("Select a candidate to annotate before saving.")
             return
+        targets = self.targets()
+        if not targets or targets != self.form_targets or self.owner.STATE.row_annotation_store is None:
+            return
+        on_displayed_candidate = targets == (self.owner.STATE.current_entry_id(),)
+        if quick and not on_displayed_candidate:
+            return
         if not self.form.can_save():
             if self.form.dirty:
                 self.panel._show_error("Complete the required annotation fields before saving.")
             return
         self.panel._sync_to_state(update_directory=False, persist=False)
-        targets = self.targets()
-        if not targets or self.owner.STATE.row_annotation_store is None:
-            return
-        on_displayed_candidate = targets == (self.owner.STATE.current_entry_id(),)
         if (self.owner.STATE.source_mode == "groups" and on_displayed_candidate
                 and not self.owner._verify_current_object_enabled(check_parents=True)):
             self.panel._show_error("The current group or its parent is hidden. Reload the group before saving.")
