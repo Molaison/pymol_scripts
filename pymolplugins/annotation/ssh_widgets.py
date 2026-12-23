@@ -400,6 +400,8 @@ class RemotePathDialog(QtWidgets.QDialog):
         layout.addWidget(self.status)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Open | QtWidgets.QDialogButtonBox.Cancel)
         self.buttons.button(QtWidgets.QDialogButtonBox.Open).setText("Choose folder" if directory else "Choose file")
+        self.cancel_button = self.buttons.button(QtWidgets.QDialogButtonBox.Cancel)
+        self._cancel_text = self.cancel_button.text()
         layout.addWidget(self.buttons)
         self.buttons.accepted.connect(self._choose)
         self.buttons.rejected.connect(self._cancel_or_reject)
@@ -449,8 +451,16 @@ class RemotePathDialog(QtWidgets.QDialog):
             control.setEnabled(False)
         self.items.setEnabled(False)
         self.buttons.button(QtWidgets.QDialogButtonBox.Open).setEnabled(False)
+        if self.directory:
+            self.cancel_button.setText("Cancel loading")
         self.future = self.pool.submit(self._read_directory, self.path.text(), cancel_event)
         self.timer.start()
+
+    def _show_listing(self, message, *, role="muted"):
+        self.path.setText(self.current_path)
+        self.items.setEnabled(self._has_listing)
+        self.buttons.button(QtWidgets.QDialogButtonBox.Open).setEnabled(self._has_listing)
+        self._set_status(message, role=role)
 
     def _record_progress(self, message):
         with self._progress_lock:
@@ -473,7 +483,7 @@ class RemotePathDialog(QtWidgets.QDialog):
     def _poll(self):
         with self._progress_lock:
             progress = self._progress_message
-        if progress and progress != self._displayed_progress:
+        if progress and progress != self._displayed_progress and not self.cancel.is_set():
             self._displayed_progress = progress
             self._set_status(progress, role="muted")
             app = QtCore.QCoreApplication.instance()
@@ -486,18 +496,21 @@ class RemotePathDialog(QtWidgets.QDialog):
         self.timer.stop()
         for control in (self.path, self.up, self.go):
             control.setEnabled(True)
+        if self.directory:
+            self.cancel_button.setText(self._cancel_text)
+            self.cancel_button.setEnabled(True)
+        # A response can arrive between the click and this timer tick.
+        if self.cancel.is_set():
+            self._show_listing("Folder loading cancelled.")
+            return
         try:
             listing = future.result()
         except Exception as exc:
             traceback.print_exc()
-            self.path.setText(self.current_path)
-            self.items.setEnabled(self._has_listing)
-            self.buttons.button(QtWidgets.QDialogButtonBox.Open).setEnabled(self._has_listing)
-            self._set_status(str(exc), role="error")
+            self._show_listing(str(exc), role="error")
             return
         changed_directory = listing["path"] != self.current_path
         self.current_path = listing["path"]
-        self.path.setText(self.current_path)
         self._entries = [
             value for value in listing["entries"]
             if value.get("directory") or (not self.directory and value.get("file"))
@@ -506,9 +519,7 @@ class RemotePathDialog(QtWidgets.QDialog):
         if changed_directory:
             self.search.clear()
         self._filter()
-        self.items.setEnabled(True)
-        self.buttons.button(QtWidgets.QDialogButtonBox.Open).setEnabled(True)
-        self._set_status(f"{len(self._entries):,} files and folders", role="muted")
+        self._show_listing(f"{len(self._entries):,} files and folders", role="muted")
 
     def _cancel_or_reject(self):
         if self.future is not None:
@@ -516,12 +527,12 @@ class RemotePathDialog(QtWidgets.QDialog):
             self.timer.stop()
             future, self.future = self.future, None
             future.cancel()
-            self.path.setText(self.current_path)
             for control in (self.path, self.up, self.go):
                 control.setEnabled(True)
-            self.items.setEnabled(self._has_listing)
-            self.buttons.button(QtWidgets.QDialogButtonBox.Open).setEnabled(self._has_listing)
-            self._set_status("Cancelled.", role="muted")
+            if self.directory:
+                self.cancel_button.setText(self._cancel_text)
+                self.cancel_button.setEnabled(True)
+            self._show_listing("Cancelled.", role="muted")
             return
         self.reject()
 
@@ -534,7 +545,7 @@ class RemotePathDialog(QtWidgets.QDialog):
         for name in fuzzy_matches(by_name, self.search.text()):
             item = QtWidgets.QListWidgetItem(name, self.items)
             item.setData(QtCore.Qt.UserRole, by_name[name])
-        if self.directory and not self.search.text():
+        if self.directory and not self.search.text().strip():
             self.items.clearSelection()
             self.items.setCurrentRow(-1)
         elif self.items.count():
@@ -543,6 +554,8 @@ class RemotePathDialog(QtWidgets.QDialog):
     def eventFilter(self, obj, event):
         if obj is self.search and event.type() == QtCore.QEvent.KeyPress:
             key = event.key()
+            if self.directory and self.future is not None:
+                return key in (QtCore.Qt.Key_Down, QtCore.Qt.Key_Up, QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter)
             if key in (QtCore.Qt.Key_Down, QtCore.Qt.Key_Up):
                 offset = 1 if key == QtCore.Qt.Key_Down else -1
                 row = max(0, min(self.items.count() - 1, self.items.currentRow() + offset))

@@ -306,25 +306,52 @@ def _entry_source_path(entry: AnnotationEntry) -> str:
     return str(entry.resolved_path or entry.source_path)
 
 
+def _directory_display_names(relatives: Sequence[str]) -> List[str]:
+    """Expand matching filenames only as far as needed to distinguish them."""
+    from collections import defaultdict
+
+    names = [os.path.basename(path) for path in relatives]
+    pending = range(len(names))
+    depth = 1
+    while pending:
+        groups = defaultdict(list)
+        for index in pending:
+            groups[names[index].casefold()].append(index)
+        pending = []
+        depth += 1
+        for indices in groups.values():
+            if len(indices) < 2:
+                continue
+            for index in indices:
+                path = relatives[index]
+                if path != names[index]:
+                    names[index] = os.sep.join(path.split(os.sep)[-depth:])
+                    pending.append(index)
+    return names
+
+
 def _directory_entries(dataset_dir: str, files: Sequence[str]) -> List[AnnotationEntry]:
     result = []
-    for index, path in enumerate(files):
-        absolute = os.path.abspath(path)
-        relative = os.path.relpath(absolute, dataset_dir)
+    paths = [os.path.abspath(path) for path in files]
+    relatives = [os.path.relpath(path, dataset_dir) for path in paths]
+    names = _directory_display_names(relatives)
+    for index, absolute in enumerate(paths):
+        relative = relatives[index]
+        filename = os.path.basename(absolute)
         result.append(
             AnnotationEntry(
                 id=directory_entry_id(relative),
                 ordinal=index,
-                display_name=os.path.basename(path),
+                display_name=names[index],
                 source_path=absolute,
                 source_kind="directory",
                 source_base=dataset_dir,
                 metadata={
                     "structure_path": absolute,
-                    "name": os.path.basename(path),
+                    "name": filename,
                     "relative_path": relative,
                 },
-                raw_values=(absolute, os.path.basename(path), relative),
+                raw_values=(absolute, filename, relative),
                 resolved_path=absolute,
                 path_resolution="directory",
                 availability=AVAILABILITY_AVAILABLE,
@@ -8015,6 +8042,18 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         _evict_unneeded_objects()
         _kick_preload()
 
+    def _confirm_replace_annotations(self):
+        count = self.review.draft_count()
+        if not count:
+            return True
+        from pymolplugins.ui.interactions import confirm_destructive
+
+        drafts = "1 unsaved annotation draft" if count == 1 else f"{count:,} unsaved annotation drafts"
+        return confirm_destructive(
+            self, "Open data", f"Opening this source will discard {drafts}.",
+            confirm_text="Discard and open", cancel_text="Keep reviewing",
+        )
+
     def _load_scene_groups(self):
         from pymolplugins.core.pymol_groups import is_group
         names = [name for name in cmd.get_names("objects") if is_group(cmd, name)]
@@ -8025,6 +8064,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Scene review annotations",
             os.path.abspath("scene-review.json"), "Scene review (*.json)")
         if not path:
+            return
+        if not self._confirm_replace_annotations():
             return
         try:
             sa_load_groups("" if parent == "(top-level groups)" else parent, path)
@@ -8300,6 +8341,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.overview_button.setEnabled(bool(STATE.all_entries) and not busy)
         self.cluster_button.setEnabled(bool(STATE.all_entries) and STATE.source_mode != "groups"
                                        and self._table_mode != "preview" and not busy)
+        cluster = getattr(self, "_cluster_dialog", None)
+        if cluster is not None:
+            cluster.setEnabled(not busy and not navigating)
         self.source_location.setEnabled(not busy)
         self.local_mapping_group.setVisible(not self.source_location.remote)
         self.source_path_edit.setEnabled(not busy)
@@ -8687,6 +8731,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             return
         self._csv_task_kind = "commit"
         self._source_mode_changed()
+        if not self._confirm_replace_annotations():
+            self._clear_csv_task()
+            self._back_to_review()
+            self.status_label.setText("Open canceled. Unsaved drafts kept.")
+            return
         self.status_label.setText("Opening the prepared structure in PyMOL…")
         try:
             if kind == "directory":
@@ -10371,6 +10420,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _goto(self) -> None:
         self._request_navigation(int(self.goto_spin.value()) - 1)
 
+    def _export_title(self, title):
+        if self.review.draft_count():
+            return f"{title} — saved annotations only (drafts excluded)"
+        return title
+
     def _export_csv(self) -> None:
         self._sync_to_state()
         label_key = normalize_label_key(STATE.label_name)
@@ -10384,7 +10438,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 STATE.dataset_dir or ".", f"annotations_{label_key}.csv"
             )
         out_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Export Annotations", default, "CSV Files (*.csv)"
+            self, self._export_title("Export Annotations"), default, "CSV Files (*.csv)"
         )
         if not out_path:
             return
@@ -10409,7 +10463,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         stem = os.path.splitext(os.path.basename(parse_ssh_path(source).path if is_ssh_path(source) else source))[0]
         default = os.path.join(STATE.dataset_dir or ".", f"{stem or 'review'}_handoff.json")
         out_path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Export review handoff", default, "JSON Files (*.json)"
+            self, self._export_title("Export review handoff"), default, "JSON Files (*.json)"
         )
         if not out_path:
             return
