@@ -390,7 +390,6 @@ class BatchPage(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         self._annotator_inputs = None
-        self._pristine = True
         self.source_scope = QtWidgets.QWidget()
         source_row = QtWidgets.QHBoxLayout(self.source_scope)
         source_row.setContentsMargins(0, 0, 0, 0)
@@ -404,11 +403,7 @@ class BatchPage(QtWidgets.QWidget):
         self.scope_choice.currentIndexChanged.connect(self._scope_changed)
         self.scope_choice.hide()
         source_row.addWidget(self.source_scope_label, 1)
-        self.switch_review_scope_button = QtWidgets.QPushButton("Switch to review scope")
-        self.switch_review_scope_button.setAutoDefault(False)
-        self.switch_review_scope_button.clicked.connect(self._apply_pending_review_scope)
-        self.switch_review_scope_button.hide()
-        source_row.addWidget(self.switch_review_scope_button)
+        self._ensure_scope_switch()
         self.use_annotator_source = QtWidgets.QPushButton("Use review source")
         self.use_annotator_source.clicked.connect(self._apply_annotator_inputs)
         source_row.addWidget(self.use_annotator_source)
@@ -473,8 +468,8 @@ class BatchPage(QtWidgets.QWidget):
         self._mode_changed()
         self._commands_changed()
         install_wheel_guard(self)
-        self._pristine = True
-        self._draft_modified = False
+        self._pristine = initial is None
+        self._draft_modified = initial is not None
 
     def _reveal_recipe(self, expanded):
         if expanded:
@@ -492,11 +487,35 @@ class BatchPage(QtWidgets.QWidget):
         self.source_scope.setVisible(bool(config.a))
         self._refresh_annotator_source()
 
+    def _ensure_scope_switch(self):
+        """Also upgrade Batch pages that predate the scope switch."""
+        if not hasattr(self, "_pending_review"):
+            self._pending_review = None
+        if hasattr(self, "switch_review_scope"):
+            if not hasattr(self, "switch_review_scope_button"):
+                self.switch_review_scope_button = self.switch_review_scope
+            return
+        if hasattr(self, "switch_review_scope_button"):
+            self.switch_review_scope = self.switch_review_scope_button
+            return
+        self.switch_review_scope = QtWidgets.QPushButton("Switch to review scope")
+        self.switch_review_scope.setAutoDefault(False)
+        self.switch_review_scope.clicked.connect(self._switch_review_scope)
+        self.switch_review_scope.hide()
+        self.switch_review_scope_button = self.switch_review_scope
+        self.source_scope.layout().insertWidget(1, self.switch_review_scope)
+
     def _refresh_annotator_source(self):
+        self._ensure_scope_switch()
+        source = self._annotator_inputs
         if self._pending_review is not None:
+            incoming, scopes, preferred = self._pending_review
+            count = len(scopes.get(preferred, ()))
+            self.source_scope_label.setText(
+                f"Draft preserved · {Path(incoming.a).name} · Review scope available: {preferred} ({count:,})"
+            )
             self.use_annotator_source.hide()
             return
-        source = self._annotator_inputs
         if source is None:
             self.use_annotator_source.hide()
             return
@@ -506,9 +525,10 @@ class BatchPage(QtWidgets.QWidget):
         self.use_annotator_source.setEnabled(self.future is None and not (self.runner and self.runner.running))
 
     def _apply_annotator_inputs(self):
+        self._ensure_scope_switch()
         self._pristine = False
         self._pending_review = None
-        self.switch_review_scope_button.hide()
+        self.switch_review_scope.hide()
         current = self.config()
         self.scope_choice.setCurrentIndex(self.scope_choice.findData(""))
         self._set_initial(replace(self._annotator_inputs, output=current.output, commands=current.commands,
@@ -541,7 +561,7 @@ class BatchPage(QtWidgets.QWidget):
         self.on_error.setCurrentIndex(self.on_error.findData(config.on_error))
         if config.source == "csv" and config.mode == "paired":
             self.b_column.setCurrentText(config.b)
-        self._pristine = True
+        self._pristine = False
 
     def _has_active_draft(self):
         if self.plan is not None or self.runner is not None:
@@ -553,8 +573,11 @@ class BatchPage(QtWidgets.QWidget):
         return bool(self._draft_modified)
 
     def _apply_review_scope(self, source, scopes, preferred, *, activate=False):
+        self._ensure_scope_switch()
         self._suppress_draft_flag = True
         try:
+            self._pending_review = None
+            self.switch_review_scope.hide()
             self.review_source = source
             self.review_scopes = scopes
             self.scope_choice.blockSignals(True)
@@ -574,37 +597,34 @@ class BatchPage(QtWidgets.QWidget):
         finally:
             self._suppress_draft_flag = False
 
-    def _apply_pending_review_scope(self):
+    def _switch_review_scope(self):
         if self.busy or self._pending_review is None:
             return
-        source, scopes, preferred, _activate = self._pending_review
-        self._pending_review = None
-        self.switch_review_scope_button.hide()
-        self._apply_review_scope(source, scopes, preferred, activate=False)
+        self._apply_review_scope(*self._pending_review, activate=False)
         self._draft_modified = False
 
+    _apply_pending_review_scope = _switch_review_scope
+
     def offer_review(self, source, scopes, preferred, *, activate=False):
-        if self.future is not None or (self.runner is not None and self.runner.running):
+        self._ensure_scope_switch()
+        if self.busy:
             self.summary.setText("Finish or stop the current batch, then reopen from the review.")
             return
-        if self._has_active_draft():
-            self.review_source = source
-            self.review_scopes = scopes
-            self._pending_review = (source, scopes, preferred, activate)
-            count = len(scopes.get(preferred, ()))
-            self.source_scope_label.setText(
-                f"Draft preserved · Review scope available: {preferred} ({count:,})"
-            )
-            self.use_annotator_source.hide()
-            self.switch_review_scope_button.setEnabled(True)
-            self.switch_review_scope_button.show()
+        if not self._pristine or self._has_active_draft():
+            # Keep the old row identities paired with the visible scope until the user switches.
+            current = (self.review_source, self.review_scopes, self.scope_choice.currentData())
+            incoming = (source, scopes, preferred)
+            self._pending_review = incoming if incoming != current else None
+            self.switch_review_scope.setVisible(self._pending_review is not None)
+            self.switch_review_scope.setEnabled(True)
             self.source_scope.show()
             self.source_scope_label.show()
+            if self._pending_review is None:
+                self.source_scope_label.setText(f"Input scope · {self.scope_choice.currentText()}")
+            self._refresh_annotator_source()
             return
-        pristine = self._pristine
-        self._pending_review = None
-        self.switch_review_scope_button.hide()
-        self._apply_review_scope(source, scopes, preferred, activate=activate and pristine)
+        self._apply_review_scope(source, scopes, preferred, activate=activate)
+        self._pristine = True
         self._draft_modified = False
 
     def _scope_changed(self, *args):
@@ -815,11 +835,13 @@ class BatchPage(QtWidgets.QWidget):
         return self.future is not None or (self.runner is not None and self.runner.running)
 
     def _busy(self, busy):
+        self._ensure_scope_switch()
         focused = QtWidgets.QApplication.focusWidget()
         if busy:
             self._focus_before_busy = focused
         self.setup_area.setEnabled(not busy)
         self.scope_choice.setEnabled(not busy)
+        self.switch_review_scope.setEnabled(not busy)
         self.preview_button.setEnabled(not busy)
         self.run_button.setEnabled(not busy and self.plan is not None and self.runner is None)
         feedback_bar = getattr(self, "feedback_bar", None)
@@ -833,7 +855,6 @@ class BatchPage(QtWidgets.QWidget):
                 self.progress.setRange(0, 1)
                 self.progress.setValue(0)
         self.use_annotator_source.setEnabled(not busy)
-        self.switch_review_scope_button.setEnabled(not busy)
         self.new_output_button.setEnabled(not busy)
         if busy:
             footer = (self.preview_button, self.new_output_button, self.run_button, self.export_button)
@@ -1142,12 +1163,17 @@ class BatchPage(QtWidgets.QWidget):
             self._item_original_index(self.plan.items[idx], idx)
             for idx in failed_indices
         ]
+        self._show_report_errors(report)
+        if self._last_failed_items and not report["error"]:
+            self._restore_retry_action()
+
+    def _show_report_errors(self, report):
         error_text = _format_batch_errors(report)
         if error_text:
             self.error_box.setPlainText(error_text)
             self.error_box.show()
-        if self._last_failed_items and not report["error"]:
-            self._restore_retry_action()
+        else:
+            self.error_box.hide()
 
     def _retry_failed_items(self):
         failed_items = list(getattr(self, "_last_failed_items", ()))
@@ -1266,30 +1292,31 @@ class BatchPage(QtWidgets.QWidget):
         if self.runner is None:
             return
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export results", "", "JSON (*.json)")
-        if path:
-            target_path = native_path(path)
-            target_dir = os.path.dirname(target_path) or "."
-            tmp_path = None
-            try:
-                fd, tmp_path = tempfile.mkstemp(
-                    prefix=".batch-export-",
-                    suffix=".tmp",
-                    dir=target_dir,
-                )
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(self.runner.report(), handle, indent=2, ensure_ascii=False)
-                    handle.write("\n")
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(tmp_path, target_path)
-                tmp_path = None
-            except Exception as exc:
-                if tmp_path and os.path.lexists(tmp_path):
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
-                self._error(exc)
+        if not path:
+            return
+        temporary = None
+        try:
+            report = self.runner.report()
+            target = Path(native_path(path))
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=target.parent,
+                prefix=".batch-export-", suffix=".tmp", delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                json.dump(report, handle, indent=2, ensure_ascii=False)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        except Exception as exc:
+            self._error(exc)
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    traceback.print_exc()
+            return
+        self._show_report_errors(report)
 
     def shutdown(self):
         """Stop active scene work before Annotator releases its scene."""

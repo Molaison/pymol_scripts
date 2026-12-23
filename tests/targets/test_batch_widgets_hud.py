@@ -159,6 +159,10 @@ def _install_fake_qt():
             self._policy = _SizePolicy()
             self._tooltip = ""
             self._accessible = ""
+            self._layout = None
+
+        def layout(self):
+            return self._layout
 
         def show(self):
             self._visible = True
@@ -276,6 +280,8 @@ def _install_fake_qt():
         def __init__(self, parent=None):
             super().__init__(parent)
             self._parent_widget = parent
+            if parent is not None:
+                parent._layout = self
 
         def setContentsMargins(self, *args):
             pass
@@ -953,8 +959,9 @@ class BatchWidgetsHudTests(unittest.TestCase):
         self.assertEqual(page.commands.toPlainText(), "super {A}, {B}")
         self.assertEqual(page.model.rowCount(), 1)
         self.assertTrue(page.run_button.isEnabled())
-        self.assertIs(page.review_source, source2)
-        self.assertIs(page.review_scopes, scopes2)
+        self.assertIs(page.review_source, source1)
+        self.assertIs(page.review_scopes, scopes1)
+        self.assertEqual(page._pending_review, (source2, scopes2, "Selected rows"))
         self.assertFalse(page.switch_review_scope_button.isHidden())
         self.assertTrue(page.use_annotator_source.isHidden())
         self.assertIn("Draft preserved", page.source_scope_label.text())
@@ -962,6 +969,8 @@ class BatchWidgetsHudTests(unittest.TestCase):
         # Clicking "Switch to review scope" explicitly adopts the new review scope.
         page.switch_review_scope_button.click()
         self.assertTrue(page.switch_review_scope_button.isHidden())
+        self.assertIs(page.review_source, source2)
+        self.assertIs(page.review_scopes, scopes2)
         self.assertEqual(page.a_edit.text(), "other.csv")
         self.assertEqual(page.scope_choice.currentData(), "Selected rows")
         self.assertEqual(page.ids.text(), "")
