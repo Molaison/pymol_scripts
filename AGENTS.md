@@ -109,8 +109,13 @@ except Exception as e:
    the complete working installation as a fallback. Stage the candidate in
    the sibling directory `.pymol_plugins-previous`, archiving any existing
    fallback under a unique name first. Preserve local settings and other plugins.
-3. In an idle PyMOL session, run `run <repo>/scripts/windows/switch_plugin.py`.
-   It swaps the two installations and calls `pp_reload`. Repeat to switch back.
+   Keep the one-click toolbar control available in both builds, even after
+   restart. The fallback carries the `.pymolplugins-rollback` marker. When
+   staging a new build, mark the outgoing build and clear the marker from the
+   candidate before switching.
+3. In an idle PyMOL session, use the toolbar's **Roll back** or **Restore latest**
+   action to swap installations and call `pp_reload` in one click. Verify the
+   button changes direction. Keep `scripts/windows/switch_plugin.py` for recovery.
    For other open sessions using the same installation, call `pp_reload` only.
    Preserve the scene, selection, drafts and active jobs. Wait for busy operations
    to finish. Obtain consent before GUI automation on the active desktop.
