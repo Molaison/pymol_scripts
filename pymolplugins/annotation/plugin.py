@@ -7426,6 +7426,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     (save_click, "Save label choice and advance to the next candidate"),
                     ("Shift+Click", "Stage a label choice as an unsaved draft"),
                     (f"{alt_key}+Z", "Undo the last annotation save"),
+                    (f"{alt_key}+L", "Mark the current candidate for later or clear the mark"),
+                    (f"{alt_key}+U", "Next unreviewed candidate"),
+                    (f"{alt_key}+Shift+L", "Next candidate marked for later"),
                 ),
             ),
             (
@@ -10778,7 +10781,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.mark_later_btn.setEnabled(self.mark_later_action.isEnabled() or self.clear_later_action.isEnabled())
         self.mark_later_btn.setChecked(later)
         self.mark_later_btn.setToolTip(
-            "Clear the later mark" if later else "Mark this candidate for later and skip it with Next unreviewed."
+            "Clear the later mark (Alt+L)" if later else "Mark for later (Alt+L). Next unreviewed skips this candidate."
         )
         self.review_status_label.setVisible(later)
 
