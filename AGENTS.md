@@ -17,6 +17,16 @@ The project workspace in `.stitch.json` tracks `Molaison/pymol_scripts`.
 Use `CONTEXT.md` and the working tree for local changes and validation evidence.
 Keep product context queries scoped to this workspace.
 
+### Stitch Loop and Codex responsibilities
+
+Keep every project Loop at `CREATE_SUGGESTIONS`. Stitch Loop may analyze
+the repository, suggest improvements, prioritize and sequence tasks, describe
+dependencies and acceptance criteria, and track feedback. Hand implementation
+to Codex within the scope authorized by the user. Never ask Stitch to implement
+fixes, trigger another repair service, create branches or PRs, commit, push,
+deploy or reload the plugin. Codex owns reproduction, code changes, acceptance,
+rollback and delivery.
+
 ## 术语 guided 优化
 
 For every UI/UX change or review, use [design.md](design.md) to identify
@@ -91,9 +101,33 @@ except Exception as e:
 - Keep related visualization scripts in `visualization/`
 - Command-line tools as standalone scripts in root
 
-## Feature commits
+## Fix delivery, hot reload and rollback
 
-Create a Git commit for each completed feature promptly after verifying it. Include only changes related to that feature.
+1. Verify each fix in Windows PyMOL on a hidden desktop. Commit the verified
+   change promptly, one feature per commit. Include only related files.
+2. Immediately make the fix available in the daily PyMOL installation. Keep
+   the complete working installation as a fallback. Stage the candidate in
+   the sibling directory `.pymol_plugins-previous`, archiving any existing
+   fallback under a unique name first. Preserve local settings and other plugins.
+   Keep the one-click toolbar control available in both builds, even after
+   restart. The fallback carries the `.pymolplugins-rollback` marker. When
+   staging a new build, mark the outgoing build and clear the marker from the
+   candidate before switching.
+3. In an idle PyMOL session, use the toolbar's **Roll back** or **Restore latest**
+   action to swap installations and call `pp_reload` in one click. Verify the
+   button changes direction. Keep `scripts/windows/switch_plugin.py` for recovery.
+   For other open sessions using the same installation, call `pp_reload` only.
+   Preserve the scene, selection, drafts and active jobs. Wait for busy operations
+   to finish. Obtain consent before GUI automation on the active desktop.
+   If PyMOL is closed, use its bundled `python.exe -I scripts/windows/switch_plugin.py`
+   from the repository, then verify the installed build on a hidden desktop.
+4. Check the affected action in an already-open panel after reload and in a
+   newly opened panel. Exercise switching back and forward. If the fix breaks
+   the workflow, restore the working version immediately and report the failure.
+   Record the installed path, fallback and observed behavior.
+5. Integrate verified commits into local `main`, promptly push them to GitHub
+   and verify the remote branch tip. Respect explicit local-only requests.
+   Keep unrelated unpublished commits out of the push. Never force-push.
 
 ## Windows Host Validation Notes
 - Maximized-window checks must compare primary actions with the actual Windows

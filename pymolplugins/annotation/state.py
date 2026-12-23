@@ -398,6 +398,7 @@ class _PreparedDirectoryLoad:
     alignment: Optional[ReviewAlignment] = None
     dataset_camera: Optional[DatasetCamera] = None
     restore_saved: bool = True
+    scan_warnings: tuple = ()
 
 
 def _validate_persisted_config(raw: object) -> Dict[str, object]:
