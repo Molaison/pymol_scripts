@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import traceback
 import uuid
@@ -982,16 +983,21 @@ class BatchPage(QtWidgets.QWidget):
             self._item_original_index(self.plan.items[idx], idx)
             for idx in failed_indices
         ]
-        errors = [row for row in report["results"] if row["status"] == "failed"]
-        if report["error"]:
+        self._show_report_errors(report)
+        if self._last_failed_items and not report["error"]:
+            self._restore_retry_action()
+
+    def _show_report_errors(self, report):
+        errors = [row for row in report.get("results", ()) if row["status"] == "failed"]
+        if report.get("error"):
             self.error_box.setPlainText(report["error"])
             self.error_box.show()
         elif errors:
             self.error_box.setPlainText("ID %s: %s\n%s" %
                                        (errors[0]["id"], errors[0]["failed_step"], errors[0]["error"]))
             self.error_box.show()
-        if self._last_failed_items and not report["error"]:
-            self._restore_retry_action()
+        else:
+            self.error_box.hide()
 
     def _retry_failed_items(self):
         failed_items = list(getattr(self, "_last_failed_items", ()))
@@ -1110,13 +1116,31 @@ class BatchPage(QtWidgets.QWidget):
         if self.runner is None:
             return
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export results", "", "JSON (*.json)")
-        if path:
-            try:
-                with open(native_path(path), "w", encoding="utf-8") as handle:
-                    json.dump(self.runner.report(), handle, indent=2, ensure_ascii=False)
-                    handle.write("\n")
-            except Exception as exc:
-                self._error(exc)
+        if not path:
+            return
+        temporary = None
+        try:
+            report = self.runner.report()
+            target = Path(native_path(path))
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=target.parent,
+                prefix=".batch-export-", suffix=".tmp", delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                json.dump(report, handle, indent=2, ensure_ascii=False)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        except Exception as exc:
+            self._error(exc)
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    traceback.print_exc()
+            return
+        self._show_report_errors(report)
 
     def shutdown(self):
         """Stop active scene work before Annotator releases its scene."""
