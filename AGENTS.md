@@ -103,7 +103,10 @@ except Exception as e:
 
 ## Fix delivery, hot reload and rollback
 
-1. Verify each fix in Windows PyMOL on a hidden desktop. Commit the verified
+1. For every plugin change, bump `__version__` in `pymolplugins/__init__.py`
+   to a higher, unpublished version before validation. Include the version
+   bump in the same commit as the plugin change.
+   Verify each fix in Windows PyMOL on a hidden desktop. Commit the verified
    change promptly, one feature per commit. Include only related files.
 2. Immediately make the fix available in the daily PyMOL installation. Keep
    the complete working installation as a fallback. Stage the candidate in
@@ -128,6 +131,16 @@ except Exception as e:
 5. Integrate verified commits into local `main`, promptly push them to GitHub
    and verify the remote branch tip. Respect explicit local-only requests.
    Keep unrelated unpublished commits out of the push. Never force-push.
+6. After each push to `main`, follow **Build and publish plugin**
+   (`.github/workflows/package.yml`) for the pushed commit until it finishes.
+   Confirm the ZIP build and artifact upload succeeded.
+7. For every plugin update, verify that GitHub's latest published release is
+   `v<version>`, its tag resolves to the pushed commit, and its installable
+   `PymolPlugins-<version>.zip` downloads successfully. The workflow can
+   succeed while skipping publication when the release already exists.
+   Fix failures and verify again before declaring delivery complete. Preserve
+   published assets and use a new version for any replacement. Report the
+   version, workflow run and direct ZIP link, or the exact blocker.
 
 ## Windows Host Validation Notes
 - Maximized-window checks must compare primary actions with the actual Windows
