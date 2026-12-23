@@ -234,7 +234,12 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
         if self.preview_active and self.live.isChecked() and self.isVisible():
             self.timer.start(100)
         else:
-            self._clear_report()
+            self._pause_update()
+
+    def _pause_update(self):
+        self.timer.stop()
+        if self.report is not None:
+            self.status.setText("Showing previous values · Click Apply object color to update.")
 
     def arguments(self):
         return dict(mode=self.mode, core=self.core.value(), boundary=self.boundary.value(),
@@ -277,6 +282,7 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
 
     def _preview(self):
         if not self.preview_active or not self.isVisible() or not self.live.isChecked():
+            self._pause_update()
             return
         if not presentation.can_preview(self.snapshot_id):
             self.stop_preview()
@@ -352,7 +358,8 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
             cmd.zoom(presentation.residue_expression([self.report["residues"][index]], indices=True), buffer=5)
 
     def hideEvent(self, event):
-        self.stop_preview()
+        if self.timer.isActive():
+            self._pause_update()
         super().hideEvent(event)
 
 
