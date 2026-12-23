@@ -385,6 +385,24 @@ class _PreparedCsvLoad:
 
 
 @dataclass(frozen=True)
+class _DirectoryScanWarning:
+    relative_path: str
+    error: str
+
+
+@dataclass(frozen=True)
+class _DirectoryScanDiagnostics:
+    scope: str = "recursive"
+    deduplicated_count: int = 0
+    skipped_annotated_count: int = 0
+    warnings: Tuple[_DirectoryScanWarning, ...] = ()
+
+    @property
+    def unreadable_count(self) -> int:
+        return len(self.warnings)
+
+
+@dataclass(frozen=True)
 class _PreparedDirectoryLoad:
     dataset: AnnotationDataset
     entries: tuple
@@ -398,6 +416,7 @@ class _PreparedDirectoryLoad:
     alignment: Optional[ReviewAlignment] = None
     dataset_camera: Optional[DatasetCamera] = None
     restore_saved: bool = True
+    scan_diagnostics: Optional[_DirectoryScanDiagnostics] = None
 
 
 def _validate_persisted_config(raw: object) -> Dict[str, object]:
@@ -529,6 +548,8 @@ __all__ = [
     "_CsvPreparationCancelled",
     "_CsvRuntimeContext",
     "_DEFAULT_STATE",
+    "_DirectoryScanDiagnostics",
+    "_DirectoryScanWarning",
     "_MaterializationContext",
     "_PERSISTED_BOOL_FIELDS",
     "_PERSISTED_INT_BOUNDS",

@@ -29,6 +29,8 @@ _KEEP = {
         "_CsvFileFingerprint",
         "_CsvPreparationCancelled",
         "_CsvRuntimeContext",
+        "_DirectoryScanDiagnostics",
+        "_DirectoryScanWarning",
         "_MaterializationContext",
         "_ParkedManagedObject",
         "_PreparedCsvLoad",

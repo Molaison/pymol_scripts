@@ -181,6 +181,8 @@ from pymolplugins.annotation.state import (
     _CsvPreparationCancelled,
     _CsvRuntimeContext,
     _DEFAULT_STATE,
+    _DirectoryScanDiagnostics,
+    _DirectoryScanWarning,
     _MaterializationContext,
     _PERSISTED_BOOL_FIELDS,
     _PERSISTED_INT_BOUNDS,
@@ -306,25 +308,35 @@ def _entry_source_path(entry: AnnotationEntry) -> str:
     return str(entry.resolved_path or entry.source_path)
 
 
+def _normalize_relative_display_path(relative: str) -> str:
+    return relative.replace(os.sep, "/").replace("\\", "/")
+
+
 def _directory_entries(dataset_dir: str, files: Sequence[str]) -> List[AnnotationEntry]:
-    result = []
-    for index, path in enumerate(files):
+    resolved = []
+    for path in files:
         absolute = os.path.abspath(path)
         relative = os.path.relpath(absolute, dataset_dir)
+        normalized = _normalize_relative_display_path(relative)
+        resolved.append((path, absolute, relative, normalized))
+    has_nested = any("/" in normalized for _, _, _, normalized in resolved)
+    result = []
+    for index, (path, absolute, relative, normalized) in enumerate(resolved):
+        basename = os.path.basename(path)
         result.append(
             AnnotationEntry(
                 id=directory_entry_id(relative),
                 ordinal=index,
-                display_name=os.path.basename(path),
+                display_name=normalized if has_nested else basename,
                 source_path=absolute,
                 source_kind="directory",
                 source_base=dataset_dir,
                 metadata={
                     "structure_path": absolute,
-                    "name": os.path.basename(path),
+                    "name": basename,
                     "relative_path": relative,
                 },
-                raw_values=(absolute, os.path.basename(path), relative),
+                raw_values=(absolute, basename, relative),
                 resolved_path=absolute,
                 path_resolution="directory",
                 availability=AVAILABILITY_AVAILABLE,
@@ -985,8 +997,21 @@ def _structure_dedupe_key(file_path: str) -> str:
     return name
 
 
+def _record_scan_warning(
+    warnings: Optional[List[_DirectoryScanWarning]],
+    dataset: str,
+    target_path: str,
+    exc: OSError,
+) -> None:
+    if warnings is None:
+        return
+    relative = _normalize_relative_display_path(os.path.relpath(target_path, dataset))
+    warnings.append(_DirectoryScanWarning(relative_path=relative, error=str(exc)))
+
+
 def _structure_candidates(
     dataset: str, pattern: re.Pattern, *, cancel_event=None, progress=None,
+    warnings: Optional[List[_DirectoryScanWarning]] = None,
 ) -> Iterator[str]:
     """Scan each folder once, matching filenames and keeping user-facing paths."""
     pending = [dataset]
@@ -994,50 +1019,88 @@ def _structure_candidates(
     while pending:
         _check_csv_preparation_cancelled(cancel_event)
         folder = pending.pop()
-        with os.scandir(_long_path(folder)) as scan:
-            for item in scan:
-                _check_csv_preparation_cancelled(cancel_event)
-                if progress and scanned % 256 == 0:
-                    progress(f"Scanning folder: {scanned:,} entries")
-                scanned += 1
-                if item.is_dir(follow_symlinks=False):
-                    if item.name == STATE_DIRECTORY:
+        is_root = folder == dataset
+        try:
+            scan = os.scandir(_long_path(folder))
+        except OSError as exc:
+            if is_root:
+                raise
+            _record_scan_warning(warnings, dataset, folder, exc)
+            continue
+        try:
+            with scan:
+                for item in scan:
+                    _check_csv_preparation_cancelled(cancel_event)
+                    if progress and scanned % 256 == 0:
+                        progress(f"Scanning folder: {scanned:,} entries")
+                    scanned += 1
+                    child_path = os.path.join(folder, item.name)
+                    try:
+                        is_dir = item.is_dir(follow_symlinks=False)
+                    except OSError as exc:
+                        _record_scan_warning(warnings, dataset, child_path, exc)
                         continue
-                    # Junctions can point back to a parent even with follow_symlinks=False.
-                    if os.name == "nt" and (
-                        item.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
-                    ):
-                        continue
-                    pending.append(os.path.join(folder, item.name))
-                elif pattern.match(item.name) and item.is_file():
-                    yield os.path.join(folder, item.name)
+                    if is_dir:
+                        if item.name == STATE_DIRECTORY:
+                            continue
+                        # Junctions can point back to a parent even with follow_symlinks=False.
+                        if os.name == "nt":
+                            try:
+                                st = item.stat(follow_symlinks=False)
+                            except OSError as exc:
+                                _record_scan_warning(warnings, dataset, child_path, exc)
+                                continue
+                            if st.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+                                continue
+                        pending.append(child_path)
+                    elif pattern.match(item.name):
+                        try:
+                            is_file = item.is_file()
+                        except OSError as exc:
+                            _record_scan_warning(warnings, dataset, child_path, exc)
+                            continue
+                        if is_file:
+                            yield child_path
+        except OSError as exc:
+            if is_root:
+                raise
+            _record_scan_warning(warnings, dataset, folder, exc)
 
 
 def _list_structure_files(
     path: str, pattern: str, prefer_gz: bool,
     skip_annotated: bool = False, label_key: str = None,
     *, cancel_event=None, progress=None,
-) -> List[str]:
+    return_diagnostics: bool = False,
+):
     compiled = re.compile(pattern, re.IGNORECASE)
     selected: Dict[Tuple[str, str], str] = {}
+    warnings: List[_DirectoryScanWarning] = []
+    deduplicated = 0
     dataset = os.path.abspath(os.path.expanduser(path))
-    candidates = _structure_candidates(dataset, compiled, cancel_event=cancel_event, progress=progress)
+    candidates = _structure_candidates(
+        dataset, compiled, cancel_event=cancel_event, progress=progress, warnings=warnings,
+    )
     for full_path in sorted(candidates, key=lambda value: (value.casefold(), value)):
         _check_csv_preparation_cancelled(cancel_event)
         key = (os.path.dirname(full_path), _structure_dedupe_key(full_path))
         existing = selected.get(key)
-        if existing is None or (
-            full_path.lower().endswith(".gz") == prefer_gz
-            and existing.lower().endswith(".gz") != prefer_gz
-        ):
+        if existing is None:
             selected[key] = full_path
+        else:
+            deduplicated += 1
+            if (
+                full_path.lower().endswith(".gz") == prefer_gz
+                and existing.lower().endswith(".gz") != prefer_gz
+            ):
+                selected[key] = full_path
 
     files = sorted(selected.values(), key=lambda value: (value.casefold(), value))
 
     # Filter out files that already have the specified label
+    skipped = 0
     if skip_annotated and label_key:
         filtered = []
-        skipped = 0
         for f in files:
             if has_annotation_fast(f, label_key):
                 skipped += 1
@@ -1047,7 +1110,61 @@ def _list_structure_files(
             print(f"Structure Annotator: skipped {skipped} already-annotated files")
         files = filtered
 
+    if return_diagnostics:
+        sorted_warnings = tuple(
+            sorted(warnings, key=lambda item: (item.relative_path.casefold(), item.relative_path))
+        )
+        diagnostics = _DirectoryScanDiagnostics(
+            scope="recursive",
+            deduplicated_count=deduplicated,
+            skipped_annotated_count=skipped,
+            warnings=sorted_warnings,
+        )
+        return files, diagnostics
+
     return files
+
+
+def _format_directory_load_status(
+    loaded_count: int,
+    diagnostics: Optional[_DirectoryScanDiagnostics],
+) -> str:
+    noun = "structure" if loaded_count == 1 else "structures"
+    if diagnostics is None:
+        return f"Loaded {loaded_count:,} {noun}"
+    scope_note = (
+        "top-level only · SSH"
+        if diagnostics.scope == "top-level"
+        else "recursive"
+    )
+    parts = [f"Loaded {loaded_count:,} {noun} ({scope_note})"]
+    if diagnostics.deduplicated_count:
+        pair_noun = "duplicate pair" if diagnostics.deduplicated_count == 1 else "duplicate pairs"
+        parts.append(f"{diagnostics.deduplicated_count:,} {pair_noun} deduplicated")
+    if diagnostics.skipped_annotated_count:
+        parts.append(f"{diagnostics.skipped_annotated_count:,} annotated skipped")
+    if diagnostics.unreadable_count:
+        folder_noun = "unreadable subfolder" if diagnostics.unreadable_count == 1 else "unreadable subfolders"
+        parts.append(f"{diagnostics.unreadable_count:,} {folder_noun}")
+    return " · ".join(parts)
+
+
+def _format_directory_scan_warning(
+    dataset_dir: str,
+    diagnostics: _DirectoryScanDiagnostics,
+) -> Tuple[str, str]:
+    warnings = diagnostics.warnings
+    count = len(warnings)
+    noun = "subfolder" if count == 1 else "subfolders"
+    preview_names = [item.relative_path for item in warnings[:3]]
+    preview = ", ".join(preview_names)
+    if count > 3:
+        preview += f", +{count - 3:,} more"
+    summary = f"Skipped {count:,} unreadable {noun} ({preview})."
+    lines = [f"Skipped {count:,} unreadable {noun} while scanning {dataset_dir}:"]
+    for item in warnings:
+        lines.append(f"- {item.relative_path}: {item.error}")
+    return summary, "\n".join(lines)
 
 
 def _resolve_annotation_path(path: str) -> str:
@@ -4020,12 +4137,26 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
         remote_dataset = load_ssh_directory(directory, config["pattern"], prefer_gz=config["prefer_gz"], cancel_event=cancel_event)
         all_entries = list(remote_dataset.entries)
         baseline = {}
+        raw_diagnostics = _DirectoryScanDiagnostics(scope="top-level")
     else:
-        files = [selected_file] if selected_file else _list_structure_files(
-            directory, config["pattern"], config["prefer_gz"], cancel_event=cancel_event, progress=progress)
+        if selected_file:
+            files = [selected_file]
+            raw_diagnostics = _DirectoryScanDiagnostics(scope="recursive")
+        else:
+            files, raw_diagnostics = _list_structure_files(
+                directory, config["pattern"], config["prefer_gz"],
+                cancel_event=cancel_event, progress=progress, return_diagnostics=True,
+            )
         all_entries = _directory_entries(directory, files)
         baseline = _directory_annotation_baseline(all_entries, cancel_event=cancel_event, progress=progress)
     if not all_entries:
+        if raw_diagnostics.warnings:
+            count = raw_diagnostics.unreadable_count
+            noun = "subfolder" if count == 1 else "subfolders"
+            raise ValueError(
+                f"No structure files matched the filename pattern in {directory} "
+                f"({count:,} unreadable {noun} skipped)"
+            )
         raise ValueError(f"No structure files matched the filename pattern in {directory}")
     store = RowAnnotationStore(directory_annotation_sidecar_path(directory), baseline=baseline,
                                versioned=True, unversioned_labels=(REVIEW_STATUS_LABEL,))
@@ -4035,6 +4166,13 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
     entries = tuple(entry for entry in all_entries if selected_file or not config["skip_annotated"] or entry.id not in annotated)
     if not entries:
         raise ValueError("All matching structures are already annotated. Disable 'Skip annotated structures' to reopen them.")
+    skipped_annotated = len(all_entries) - len(entries)
+    scan_diagnostics = _DirectoryScanDiagnostics(
+        scope=raw_diagnostics.scope,
+        deduplicated_count=raw_diagnostics.deduplicated_count,
+        skipped_annotated_count=raw_diagnostics.skipped_annotated_count + skipped_annotated,
+        warnings=raw_diagnostics.warnings,
+    )
     restored = saved if restore_saved else None
     position = (restored or {}).get("position")
     if not restore_saved and runtime.source_mode == "directory" and _path_identity(directory) == _path_identity(runtime.dataset_dir):
@@ -4053,7 +4191,8 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
                                   _new_navigation_session(entries, index), dataset_state_path(directory),
                                   alignment=saved_alignment(restored),
                                   dataset_camera=DatasetCamera.from_state(restored),
-                                  restore_saved=restore_saved)
+                                  restore_saved=restore_saved,
+                                  scan_diagnostics=scan_diagnostics)
 
 
 def _commit_prepared_directory_load(plan):
@@ -7818,6 +7957,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _show_error(self, message):
         text = str(message)
         self._error_details = text
+        self._error_dialog_title = "Import or review error"
+        self._error_dialog_summary = "The operation did not complete."
+        self._error_dialog_icon = QtWidgets.QMessageBox.Critical
         summary = text
         actions = ""
         if "Permission denied" in text and "SSH" in text:
@@ -7840,11 +7982,21 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self.source_options_section.toggle.setChecked(True)
             self.mapping_section.toggle.setChecked(True)
 
+    def _show_directory_scan_warning(self, dataset_dir: str, diagnostics: _DirectoryScanDiagnostics) -> None:
+        summary, details = _format_directory_scan_warning(dataset_dir, diagnostics)
+        self._error_details = details
+        self._error_dialog_title = "Folder scan warning"
+        self._error_dialog_summary = "Readable structures were loaded, but some subfolders could not be read."
+        self._error_dialog_icon = QtWidgets.QMessageBox.Warning
+        self.error_label.setText(html.escape(summary) + ' <a href="details">Details…</a>')
+        self.error_label.setToolTip(details)
+        self.error_label.show()
+
     def _show_error_details(self, *args):
         dialog = QtWidgets.QMessageBox(self)
-        dialog.setWindowTitle("Import or review error")
-        dialog.setIcon(QtWidgets.QMessageBox.Critical)
-        dialog.setText("The operation did not complete.")
+        dialog.setWindowTitle(getattr(self, "_error_dialog_title", "Import or review error"))
+        dialog.setIcon(getattr(self, "_error_dialog_icon", QtWidgets.QMessageBox.Critical))
+        dialog.setText(getattr(self, "_error_dialog_summary", "The operation did not complete."))
         dialog.setDetailedText(self._error_details)
         dialog.exec_()
 
@@ -8710,6 +8862,16 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._rebuild_value_controls(sync_to_state=False)
         self._refresh_status()
         self.main_tabs.setCurrentWidget(self.review_tab)
+        if kind == "directory":
+            diagnostics = getattr(result, "scan_diagnostics", None)
+            if diagnostics is not None:
+                self.status_label.setText(
+                    _format_directory_load_status(len(STATE.entries), diagnostics)
+                )
+                if diagnostics.warnings:
+                    self._show_directory_scan_warning(result.dataset.source_path, diagnostics)
+                else:
+                    self.error_label.hide()
 
     def _check_review_bundle(self) -> None:
         if not self._csv_task_id and self._csv_access_ready():
