@@ -5709,6 +5709,16 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
     def row_for_entry(self, entry_id: str) -> int:
         return self._entry_id_to_row.get(str(entry_id), -1)
 
+    def set_draft_entries(self, entries):
+        previous = getattr(self, "_draft_entries", frozenset())
+        self._draft_entries = entries
+        if self._mode != "active":
+            return
+        rows = [self.row_for_entry(key) for key in previous ^ entries]
+        visible = [row for row in rows if row >= 0]
+        if visible:
+            self.dataChanged.emit(self.index(min(visible), 3), self.index(max(visible), 3))
+
     def flags(self, index):
         flags = super().flags(index)
         if self._mode == "active" and self.entry_id_at(index.row()) not in self._selectable_ids:
@@ -5787,6 +5797,12 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         if role not in (display_role, _qt_enum("ItemDataRole", "ToolTipRole")):
             return None
         raw = self._rows[index.row()]
+        if (self._mode == "active" and index.column() == 3
+                and raw.id in getattr(self, "_draft_entries", ())):
+            saved = self._annotation_values.get(raw.id, "")
+            if role == display_role:
+                return f"Draft · {saved}" if saved else "Draft"
+            return f"Unsaved edits. Saved value: {saved}" if saved else "Unsaved edits"
         if (role == _qt_enum("ItemDataRole", "ToolTipRole") and self._mode == "active"
                 and index.column() == 4 and STATE.reference_column):
             return str(raw.metadata.get(STATE.reference_column, "") or "No reference supplied")

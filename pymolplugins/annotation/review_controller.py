@@ -331,6 +331,10 @@ class ReviewController:
         self.form.save_button.setText(text)
         self.form.save_button.setEnabled(self.form.can_save())
         count = self.draft_count()
+        draft_ids = set().union(*self.drafts)
+        if self.form.dirty:
+            draft_ids.update(self.form_targets)
+        self.panel._dataset_model.set_draft_entries(draft_ids)
         badge = ensure_draft_label(self.panel)
         badge.setVisible(count > 0)
         badge.setText("1 draft" if count == 1 else f"{count:,} drafts")
