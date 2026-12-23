@@ -82,6 +82,8 @@ class TargetBannerAndTooltipTests(unittest.TestCase):
             _filter_empty=False,
             _pending_navigation=None,
             _entry_id_to_active_index={"e1": 0, "e2": 1, "e3": 2},
+            _entries_by_id={entry.id: entry for entry in entries},
+            _dataset_model=SimpleNamespace(set_draft_entries=mock.Mock()),
             save_on_label_click_cb=SimpleNamespace(isChecked=lambda: save_on_click),
             auto_advance_cb=SimpleNamespace(isChecked=lambda: True),
             draft_label=QtWidgets.QLabel(),

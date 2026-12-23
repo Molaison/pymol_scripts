@@ -1013,42 +1013,54 @@ def _structure_dedupe_key(file_path: str) -> str:
 
 
 def _structure_candidates(
-    dataset: str, pattern: re.Pattern, *, cancel_event=None, progress=None,
+    dataset: str, pattern: re.Pattern, *, cancel_event=None, progress=None, warnings=None,
 ) -> Iterator[str]:
-    """Scan each folder once, matching filenames and keeping user-facing paths."""
+    """Keep readable siblings when an interactive import reports partial results."""
     pending = [dataset]
     scanned = 0
     while pending:
         _check_csv_preparation_cancelled(cancel_event)
         folder = pending.pop()
-        with os.scandir(_long_path(folder)) as scan:
-            for item in scan:
-                _check_csv_preparation_cancelled(cancel_event)
-                if progress and scanned % 256 == 0:
-                    progress(f"Scanning folder: {scanned:,} entries")
-                scanned += 1
-                if item.is_dir(follow_symlinks=False):
-                    if item.name == STATE_DIRECTORY:
-                        continue
-                    # Junctions can point back to a parent even with follow_symlinks=False.
-                    if os.name == "nt" and (
-                        item.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
-                    ):
-                        continue
-                    pending.append(os.path.join(folder, item.name))
-                elif pattern.match(item.name) and item.is_file():
-                    yield os.path.join(folder, item.name)
+        try:
+            with os.scandir(_long_path(folder)) as scan:
+                for item in scan:
+                    _check_csv_preparation_cancelled(cancel_event)
+                    if progress and scanned % 256 == 0:
+                        progress(f"Scanning folder: {scanned:,} entries")
+                    scanned += 1
+                    path = os.path.join(folder, item.name)
+                    try:
+                        if item.is_dir(follow_symlinks=False):
+                            if item.name == STATE_DIRECTORY:
+                                continue
+                            # Junctions can lead back to the parent folder.
+                            if os.name == "nt" and (
+                                item.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+                            ):
+                                continue
+                            pending.append(path)
+                        elif pattern.match(item.name) and item.is_file():
+                            yield path
+                    except OSError as exc:
+                        if warnings is None:
+                            raise
+                        warnings.append(f"{os.path.relpath(path, dataset)}: {exc}")
+        except OSError as exc:
+            if folder == dataset or warnings is None:
+                raise
+            warnings.append(f"{os.path.relpath(folder, dataset)}: {exc}")
 
 
 def _list_structure_files(
     path: str, pattern: str, prefer_gz: bool,
     skip_annotated: bool = False, label_key: str = None,
-    *, cancel_event=None, progress=None,
+    *, cancel_event=None, progress=None, warnings=None,
 ) -> List[str]:
     compiled = re.compile(pattern, re.IGNORECASE)
     selected: Dict[Tuple[str, str], str] = {}
     dataset = os.path.abspath(os.path.expanduser(path))
-    candidates = _structure_candidates(dataset, compiled, cancel_event=cancel_event, progress=progress)
+    candidates = _structure_candidates(dataset, compiled, cancel_event=cancel_event, progress=progress,
+                                       warnings=warnings)
     for full_path in sorted(candidates, key=lambda value: (value.casefold(), value)):
         _check_csv_preparation_cancelled(cancel_event)
         key = (os.path.dirname(full_path), _structure_dedupe_key(full_path))
@@ -4042,6 +4054,7 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
     config.update(runtime.review_preferences)
     config["filter_presets"] = (saved or {}).get("config", {}).get("filter_presets", [])
     config["pattern"] = str(pattern or (saved or {}).get("config", {}).get("pattern") or STRUCTURE_PATTERN)
+    warnings = []
     if is_ssh_path(directory):
         from .sources.ssh_source import load_ssh_directory
         remote_dataset = load_ssh_directory(directory, config["pattern"], prefer_gz=config["prefer_gz"], cancel_event=cancel_event)
@@ -4049,10 +4062,13 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
         baseline = {}
     else:
         files = [selected_file] if selected_file else _list_structure_files(
-            directory, config["pattern"], config["prefer_gz"], cancel_event=cancel_event, progress=progress)
+            directory, config["pattern"], config["prefer_gz"], cancel_event=cancel_event,
+            progress=progress, warnings=warnings)
         all_entries = _directory_entries(directory, files)
         baseline = _directory_annotation_baseline(all_entries, cancel_event=cancel_event, progress=progress)
     if not all_entries:
+        if warnings:
+            raise ValueError(f"No matching structures could be loaded. Unable to read {warnings[0]}")
         raise ValueError(f"No structure files matched the filename pattern in {directory}")
     store = RowAnnotationStore(directory_annotation_sidecar_path(directory), baseline=baseline,
                                versioned=True, unversioned_labels=(REVIEW_STATUS_LABEL,))
@@ -4078,6 +4094,7 @@ def _prepare_directory_load(path, pattern, runtime, *, restore_saved=True, detec
                                 entries=tuple(all_entries), columns=("structure_path", "name", "relative_path"), path_column="structure_path")
     return _PreparedDirectoryLoad(dataset, entries, config, index, materialized, store, annotated,
                                   _new_navigation_session(entries, index), dataset_state_path(directory),
+                                  scan_warnings=tuple(warnings),
                                   alignment=saved_alignment(restored),
                                   dataset_camera=DatasetCamera.from_state(restored),
                                   restore_saved=restore_saved)
@@ -4317,6 +4334,8 @@ def sa_load_dir(path: str = ".", pattern: str = "", *, restore_saved: bool = Tru
     try:
         plan = _prepare_directory_load(path, pattern, _capture_csv_runtime_context(), restore_saved=_flag(restore_saved))
         _commit_prepared_directory_load(plan)
+        for message in plan.scan_warnings:
+            print(f"Structure Annotator: could not read {message}")
     except Exception as exc:
         if raise_errors:
             raise
@@ -5476,18 +5495,17 @@ class _HistoryCompletionFilter(QtCore.QObject if _HAS_QT_ASYNC else object):
         if event.type() != QtCore.QEvent.KeyPress:
             return super().eventFilter(obj, event)
         popup = self.binding.completer.popup()
-        if self.binding.submit is not None and event.key() in (_qt_enum("Key", "Key_Return"), _qt_enum("Key", "Key_Enter")):
-            popup.hide()
+        enter = event.key() in (_qt_enum("Key", "Key_Return"), _qt_enum("Key", "Key_Enter"))
+        if popup.isVisible() and (enter or event.key() == _qt_enum("Key", "Key_Tab")):
+            index = popup.currentIndex()
+            if not index.isValid():
+                index = self.binding.completer.completionModel().index(0, 0)
+            if index.isValid():
+                self.binding._accept(index.data())
+                return True
+        if enter and self.binding.submit is not None:
             self.binding.submit()
             return True
-        if popup.isVisible():
-            if event.key() in (_qt_enum("Key", "Key_Tab"), _qt_enum("Key", "Key_Return"), _qt_enum("Key", "Key_Enter")):
-                index = popup.currentIndex()
-                if not index.isValid():
-                    index = self.binding.completer.completionModel().index(0, 0)
-                if index.isValid():
-                    self.binding._accept(index.data())
-                    return True
         return super().eventFilter(obj, event)
 
 
@@ -5710,6 +5728,16 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
     def row_for_entry(self, entry_id: str) -> int:
         return self._entry_id_to_row.get(str(entry_id), -1)
 
+    def set_draft_entries(self, entries):
+        previous = getattr(self, "_draft_entries", frozenset())
+        self._draft_entries = entries
+        if self._mode != "active":
+            return
+        rows = [self.row_for_entry(key) for key in previous ^ entries]
+        visible = [row for row in rows if row >= 0]
+        if visible:
+            self.dataChanged.emit(self.index(min(visible), 3), self.index(max(visible), 3))
+
     def flags(self, index):
         flags = super().flags(index)
         if self._mode == "active" and self.entry_id_at(index.row()) not in self._selectable_ids:
@@ -5788,6 +5816,12 @@ class _DatasetTableModel(QtCore.QAbstractTableModel):
         if role not in (display_role, _qt_enum("ItemDataRole", "ToolTipRole")):
             return None
         raw = self._rows[index.row()]
+        if (self._mode == "active" and index.column() == 3
+                and raw.id in getattr(self, "_draft_entries", ())):
+            saved = self._annotation_values.get(raw.id, "")
+            if role == display_role:
+                return f"Draft · {saved}" if saved else "Draft"
+            return f"Unsaved edits. Saved value: {saved}" if saved else "Unsaved edits"
         if (role == _qt_enum("ItemDataRole", "ToolTipRole") and self._mode == "active"
                 and index.column() == 4 and STATE.reference_column):
             return str(raw.metadata.get(STATE.reference_column, "") or "No reference supplied")
@@ -7411,6 +7445,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     (save_click, "Save label choice and advance to the next candidate"),
                     ("Shift+Click", "Stage a label choice as an unsaved draft"),
                     (f"{alt_key}+Z", "Undo the last annotation save"),
+                    (f"{alt_key}+L", "Mark the current candidate for later or clear the mark"),
+                    (f"{alt_key}+U", "Next unreviewed candidate"),
+                    (f"{alt_key}+Shift+L", "Next candidate marked for later"),
                 ),
             ),
             (
@@ -7842,8 +7879,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._command_completion = CommandCompletion(self.step_cmd_edit, multiline=True)
         self._live_command_completion = CommandCompletion(self.live_step_cmd_edit, multiline=True)
 
-    def _show_error(self, message):
+    def _show_error(self, message, *, partial=False):
         text = str(message)
+        self._partial_import = partial
         self._error_details = text
         summary = text
         actions = ""
@@ -7870,8 +7908,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _show_error_details(self, *args):
         dialog = QtWidgets.QMessageBox(self)
         dialog.setWindowTitle("Import or review error")
-        dialog.setIcon(QtWidgets.QMessageBox.Critical)
-        dialog.setText("The operation did not complete.")
+        if getattr(self, "_partial_import", False):
+            dialog.setIcon(QtWidgets.QMessageBox.Warning)
+            dialog.setText("Readable structures were imported. See details for skipped paths.")
+        else:
+            dialog.setIcon(QtWidgets.QMessageBox.Critical)
+            dialog.setText("The operation did not complete.")
         dialog.setDetailedText(self._error_details)
         dialog.exec_()
 
@@ -7889,6 +7931,14 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _set_column_catalog(self, columns, selected=()):
         self._column_headers = tuple(columns)
+        combo = getattr(self, "path_column_combo", None)
+        if combo is not None:
+            path = self.path_column_edit.text()
+            combo.clear()
+            combo.addItems(self._column_headers)
+            combo.setCurrentIndex(combo.findText(path))
+            combo.setEditText(path)
+            self.header_status_label.hide()
         for name in ("path", "id", "label"):
             self._column_bindings[name].set_columns(columns)
         self.source_column_picker.set_columns(columns, selected)
@@ -8298,6 +8348,19 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         current = self.source_location.source(self.csv_edit.text().strip())
         options = (self.encoding_combo.currentText(), self.delimiter_combo.currentText())
         if current and self._header_csv_path == current and self._header_options == options:
+            if self.path_column_edit.text() not in self._column_headers:
+                target = "Preview paths" if action == "preview" else "Open"
+                self.error_label.hide()
+                prompt = f"Choose the column containing structure paths, then click {target}."
+                if hasattr(self, "path_column_combo"):
+                    self.header_status_label.setText(prompt)
+                    self.header_status_label.show()
+                else:
+                    self.status_label.setText(prompt)
+                self.path_column_edit.setFocus()
+                self.path_column_edit.selectAll()
+                return False
+            self.header_status_label.hide()
             return True
         self._pending_csv_action = action
         if self._csv_task_kind != "headers":
@@ -8377,7 +8440,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.source_mode_combo.setEnabled(not busy)
         self.source_open_button.setVisible(True)
         for widget in (
-            self.path_column_edit,
+            getattr(self, "path_column_combo", self.path_column_edit),
             self.id_column_edit, self.label_column_edit, self.display_columns_edit, self.encoding_combo,
             self.delimiter_combo, self.mapping_profile_combo, self.source_base_edit,
             self.stage_root_edit, self.stage_alias_edit,
@@ -8759,6 +8822,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._rebuild_value_controls(sync_to_state=False)
         self._refresh_status()
         self.main_tabs.setCurrentWidget(self.review_tab)
+        if kind == "directory" and result.scan_warnings:
+            warnings = result.scan_warnings
+            self._show_error(f"Partial import. Skipped {len(warnings):,} unreadable "
+                             f"{'path' if len(warnings) == 1 else 'paths'}. {warnings[0]}", partial=True)
+            self._error_details = "\n".join(warnings)
 
     def _check_review_bundle(self) -> None:
         if not self._csv_task_id and self._csv_access_ready():
@@ -10742,7 +10810,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.mark_later_btn.setEnabled(self.mark_later_action.isEnabled() or self.clear_later_action.isEnabled())
         self.mark_later_btn.setChecked(later)
         self.mark_later_btn.setToolTip(
-            "Clear the later mark" if later else "Mark this candidate for later and skip it with Next unreviewed."
+            "Clear the later mark (Alt+L)" if later else "Mark for later (Alt+L). Next unreviewed skips this candidate."
         )
         self.review_status_label.setVisible(later)
 

@@ -588,7 +588,7 @@ class AnnotationShortcuts(QtCore.QObject):
             return False
         action = self._review_action(event)
         arrows = event.key() in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right)
-        is_alt = event.modifiers() == QtCore.Qt.AltModifier
+        is_alt = bool(event.modifiers() & QtCore.Qt.AltModifier)
         if action is None or (is_alt and not panel.isVisible()) or not self._review_target(widget, arrows):
             return False
         # Claim ShortcutOverride before Qt resolves competing host shortcuts.
@@ -603,7 +603,13 @@ class AnnotationShortcuts(QtCore.QObject):
     def _review_action(self, event):
         key = event.key()
         if event.modifiers() == QtCore.Qt.AltModifier:
+            if key == QtCore.Qt.Key_L:
+                return self.panel.mark_later_btn.click
+            if key == QtCore.Qt.Key_U:
+                return self.panel.next_unann_btn.click
             return self.alt_actions.get(key)
+        if key == QtCore.Qt.Key_L and event.modifiers() == (QtCore.Qt.AltModifier | QtCore.Qt.ShiftModifier):
+            return self.panel.next_later_action.trigger
         if event.modifiers():
             return None
         if key == QtCore.Qt.Key_Left:

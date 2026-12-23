@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import traceback
 import uuid
@@ -340,7 +341,6 @@ class BatchPage(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         self._annotator_inputs = None
-        self._pristine = True
         self.source_scope = QtWidgets.QWidget()
         source_row = QtWidgets.QHBoxLayout(self.source_scope)
         source_row.setContentsMargins(0, 0, 0, 0)
@@ -354,6 +354,7 @@ class BatchPage(QtWidgets.QWidget):
         self.scope_choice.currentIndexChanged.connect(self._scope_changed)
         self.scope_choice.hide()
         source_row.addWidget(self.source_scope_label, 1)
+        self._ensure_scope_switch()
         self.use_annotator_source = QtWidgets.QPushButton("Use review source")
         self.use_annotator_source.clicked.connect(self._apply_annotator_inputs)
         source_row.addWidget(self.use_annotator_source)
@@ -418,7 +419,7 @@ class BatchPage(QtWidgets.QWidget):
         self._mode_changed()
         self._commands_changed()
         install_wheel_guard(self)
-        self._pristine = True
+        self._pristine = initial is None
 
     def _reveal_recipe(self, expanded):
         if expanded:
@@ -436,8 +437,27 @@ class BatchPage(QtWidgets.QWidget):
         self.source_scope.setVisible(bool(config.a))
         self._refresh_annotator_source()
 
+    def _ensure_scope_switch(self):
+        """Also upgrade Batch pages that predate the scope switch."""
+        if hasattr(self, "switch_review_scope"):
+            return
+        self._pending_review = None
+        self.switch_review_scope = QtWidgets.QPushButton("Switch to review scope")
+        self.switch_review_scope.setAutoDefault(False)
+        self.switch_review_scope.clicked.connect(self._switch_review_scope)
+        self.switch_review_scope.hide()
+        self.source_scope.layout().insertWidget(1, self.switch_review_scope)
+
     def _refresh_annotator_source(self):
+        self._ensure_scope_switch()
         source = self._annotator_inputs
+        if self._pending_review is not None:
+            incoming, scopes, preferred = self._pending_review
+            self.source_scope_label.setText(
+                f"Draft kept · {Path(incoming.a).name} · {preferred} ({len(scopes[preferred]):,}) available"
+            )
+            self.use_annotator_source.hide()
+            return
         if source is None:
             self.use_annotator_source.hide()
             return
@@ -480,13 +500,37 @@ class BatchPage(QtWidgets.QWidget):
         self.on_error.setCurrentIndex(self.on_error.findData(config.on_error))
         if config.source == "csv" and config.mode == "paired":
             self.b_column.setCurrentText(config.b)
-        self._pristine = True
+        self._pristine = False
 
     def offer_review(self, source, scopes, preferred, *, activate=False):
-        if self.future is not None or (self.runner is not None and self.runner.running):
+        self._ensure_scope_switch()
+        if self.busy:
             self.summary.setText("Finish or stop the current batch, then reopen from the review.")
             return
-        pristine = self._pristine
+        if not self._pristine or self.plan is not None or self.runner is not None:
+            # Keep the old row identities paired with the visible scope until the user switches.
+            current = (self.review_source, self.review_scopes, self.scope_choice.currentData())
+            incoming = (source, scopes, preferred)
+            self._pending_review = incoming if incoming != current else None
+            self.switch_review_scope.setVisible(self._pending_review is not None)
+            self.source_scope.show()
+            if self._pending_review is None:
+                self.source_scope_label.setText(f"Input scope · {self.scope_choice.currentText()}")
+            self._refresh_annotator_source()
+            return
+        self._apply_review_scope(source, scopes, preferred)
+        if activate:
+            self.workflow.setCurrentIndex(self.workflow.findData("review"))
+        self._pristine = True
+
+    def _switch_review_scope(self):
+        if self.busy or self._pending_review is None:
+            return
+        self._apply_review_scope(*self._pending_review)
+
+    def _apply_review_scope(self, source, scopes, preferred):
+        self._pending_review = None
+        self.switch_review_scope.hide()
         self.review_source = source
         self.review_scopes = scopes
         self.scope_choice.blockSignals(True)
@@ -500,9 +544,6 @@ class BatchPage(QtWidgets.QWidget):
         self.source_scope.show()
         self.source_scope_label.show()
         self._scope_changed()
-        if activate and pristine:
-            self.workflow.setCurrentIndex(self.workflow.findData("review"))
-            self._mode_changed()
 
     def _scope_changed(self, *args):
         scope = self.scope_choice.currentData()
@@ -705,11 +746,13 @@ class BatchPage(QtWidgets.QWidget):
         return self.future is not None or (self.runner is not None and self.runner.running)
 
     def _busy(self, busy):
+        self._ensure_scope_switch()
         focused = QtWidgets.QApplication.focusWidget()
         if busy:
             self._focus_before_busy = focused
         self.setup_area.setEnabled(not busy)
         self.scope_choice.setEnabled(not busy)
+        self.switch_review_scope.setEnabled(not busy)
         self.preview_button.setEnabled(not busy)
         self.run_button.setEnabled(not busy and self.plan is not None and self.runner is None)
         feedback_bar = getattr(self, "feedback_bar", None)
@@ -982,16 +1025,21 @@ class BatchPage(QtWidgets.QWidget):
             self._item_original_index(self.plan.items[idx], idx)
             for idx in failed_indices
         ]
-        errors = [row for row in report["results"] if row["status"] == "failed"]
-        if report["error"]:
+        self._show_report_errors(report)
+        if self._last_failed_items and not report["error"]:
+            self._restore_retry_action()
+
+    def _show_report_errors(self, report):
+        errors = [row for row in report.get("results", ()) if row["status"] == "failed"]
+        if report.get("error"):
             self.error_box.setPlainText(report["error"])
             self.error_box.show()
         elif errors:
             self.error_box.setPlainText("ID %s: %s\n%s" %
                                        (errors[0]["id"], errors[0]["failed_step"], errors[0]["error"]))
             self.error_box.show()
-        if self._last_failed_items and not report["error"]:
-            self._restore_retry_action()
+        else:
+            self.error_box.hide()
 
     def _retry_failed_items(self):
         failed_items = list(getattr(self, "_last_failed_items", ()))
@@ -1110,13 +1158,31 @@ class BatchPage(QtWidgets.QWidget):
         if self.runner is None:
             return
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export results", "", "JSON (*.json)")
-        if path:
-            try:
-                with open(native_path(path), "w", encoding="utf-8") as handle:
-                    json.dump(self.runner.report(), handle, indent=2, ensure_ascii=False)
-                    handle.write("\n")
-            except Exception as exc:
-                self._error(exc)
+        if not path:
+            return
+        temporary = None
+        try:
+            report = self.runner.report()
+            target = Path(native_path(path))
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=target.parent,
+                prefix=".batch-export-", suffix=".tmp", delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                json.dump(report, handle, indent=2, ensure_ascii=False)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        except Exception as exc:
+            self._error(exc)
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    traceback.print_exc()
+            return
+        self._show_report_errors(report)
 
     def shutdown(self):
         """Stop active scene work before Annotator releases its scene."""

@@ -103,14 +103,22 @@ except Exception as e:
 
 ## Fix delivery, hot reload and rollback
 
-1. Verify each fix in Windows PyMOL on a hidden desktop. Commit the verified
+1. For every plugin change, bump `__version__` in `pymolplugins/__init__.py`
+   to a higher, unpublished version before validation. Include the version
+   bump in the same commit as the plugin change.
+   Verify each fix in Windows PyMOL on a hidden desktop. Commit the verified
    change promptly, one feature per commit. Include only related files.
 2. Immediately make the fix available in the daily PyMOL installation. Keep
    the complete working installation as a fallback. Stage the candidate in
    the sibling directory `.pymol_plugins-previous`, archiving any existing
    fallback under a unique name first. Preserve local settings and other plugins.
-3. In an idle PyMOL session, run `run <repo>/scripts/windows/switch_plugin.py`.
-   It swaps the two installations and calls `pp_reload`. Repeat to switch back.
+   Keep the one-click toolbar control available in both builds, even after
+   restart. The fallback carries the `.pymolplugins-rollback` marker. When
+   staging a new build, mark the outgoing build and clear the marker from the
+   candidate before switching.
+3. In an idle PyMOL session, use the toolbar's **Roll back** or **Restore latest**
+   action to swap installations and call `pp_reload` in one click. Verify the
+   button changes direction. Keep `scripts/windows/switch_plugin.py` for recovery.
    For other open sessions using the same installation, call `pp_reload` only.
    Preserve the scene, selection, drafts and active jobs. Wait for busy operations
    to finish. Obtain consent before GUI automation on the active desktop.
@@ -123,6 +131,16 @@ except Exception as e:
 5. Integrate verified commits into local `main`, promptly push them to GitHub
    and verify the remote branch tip. Respect explicit local-only requests.
    Keep unrelated unpublished commits out of the push. Never force-push.
+6. After each push to `main`, follow **Build and publish plugin**
+   (`.github/workflows/package.yml`) for the pushed commit until it finishes.
+   Confirm the ZIP build and artifact upload succeeded.
+7. For every plugin update, verify that GitHub's latest published release is
+   `v<version>`, its tag resolves to the pushed commit, and its installable
+   `PymolPlugins-<version>.zip` downloads successfully. The workflow can
+   succeed while skipping publication when the release already exists.
+   Fix failures and verify again before declaring delivery complete. Preserve
+   published assets and use a new version for any replacement. Report the
+   version, workflow run and direct ZIP link, or the exact blocker.
 
 ## Windows Host Validation Notes
 - Maximized-window checks must compare primary actions with the actual Windows

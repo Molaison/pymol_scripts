@@ -253,6 +253,10 @@ class ReviewController:
         self.labeled_action = action
 
     def targets(self):
+        # Import commits the new dataset before rebuilding the table selection.
+        signature = self.panel._dataset_table_signature
+        if not signature or signature[1] != self.owner.STATE.dataset_generation:
+            return ()
         return self.selection.ids
 
     def draft_count(self):
@@ -319,7 +323,7 @@ class ReviewController:
         selection = f"{len(targets):,} selected"
         if len(targets) == 1 and not is_current:
             index = self.panel._entry_id_to_active_index[targets[0]]
-            row = self.owner.STATE.entries[index].row_number
+            row = self.panel._entries_by_id[targets[0]].row_number
             target = f"row {row}" if row is not None else f"candidate {index + 1}"
             selection = f"Selected {target}"
             text = f"Clear {target}" if clearing else f"Save {target}"
@@ -332,6 +336,10 @@ class ReviewController:
         self.form.save_button.setText(text)
         self.form.save_button.setEnabled(self.form.can_save())
         count = self.draft_count()
+        draft_ids = set().union(*self.drafts)
+        if self.form.dirty:
+            draft_ids.update(self.form_targets)
+        self.panel._dataset_model.set_draft_entries(draft_ids)
         badge = ensure_draft_label(self.panel)
         badge.setVisible(count > 0)
         badge.setText("1 draft" if count == 1 else f"{count:,} drafts")
@@ -340,6 +348,11 @@ class ReviewController:
             message = "Required: " + ", ".join(name.replace("_", " ") for name in missing) if missing else "Not saved"
             self.form.hint_label.setText(message)
             self.form.hint_label.setToolTip(message)
+        if hasattr(self.form, "update_choice_hints"):
+            self.form.update_choice_hints(is_current)
+        self.panel.selection_label.setToolTip(
+            "" if is_current else f"{selection}. Quick save is off. Use the Save button to apply changes."
+        )
         self.panel.selection_label.setText(selection)
         self.panel.selection_label.setVisible(bool(targets) and not is_current)
         if hasattr(self.form, "update_primary_tooltips"):

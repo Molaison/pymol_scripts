@@ -137,7 +137,7 @@ def _qt_modules():
     return types.SimpleNamespace(
         QTimer=DummyWidget,
         QAbstractTableModel=DummyWidget,
-        Signal=lambda *args, **kwargs: None,
+        Signal=lambda *args, **kwargs: mock.Mock(),
     ), qt_widgets
 
 

@@ -122,14 +122,15 @@ class ChoiceButtons(QtWidgets.QWidget):
             button.setAutoDefault(False)
             button.setCheckable(True)
             button.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
-            tip = f"{choice} · Select again to clear. {_SAVE_CLICK} to save and advance."
+            tip = f"{choice} · Select again to clear."
             if index < len(keys):
                 key = keys[index]
                 binding = f"{key} or {_SHORTCUT_MODIFIER}+{key}" if key.isdigit() else key
                 tip = f"{binding} · {tip}"
                 button.setIcon(shortcut_keycap(key))
                 button.setIconSize(QtCore.QSize(16, 16))
-            button.setToolTip(tip)
+            button.setProperty("choiceHint", tip)
+            button.setToolTip(f"{tip} {_SAVE_CLICK} to save and advance.")
             button.clicked.connect(lambda checked, value=choice: self.chosen.emit(value, checked))
             self.buttons.append(button)
         self.previous = ElidedLabel()
@@ -326,6 +327,16 @@ class AnnotationForm(QtWidgets.QWidget):
         editor = self.editors.get(primary["name"])
         if primary["type"] == "single" and isinstance(editor, ChoiceButtons):
             editor.set_quick_save_tooltips(quick_save)
+
+    def update_choice_hints(self, on_displayed):
+        hint = (f"{_SAVE_CLICK} to save and advance." if on_displayed
+                else "Choices stay in the draft until you save the selection.")
+        for editor in self.editors.values():
+            if isinstance(editor, ChoiceButtons):
+                for button in editor.buttons:
+                    base = button.property("choiceHint")
+                    if base:
+                        button.setToolTip(f"{base} {hint}")
 
     def _editor(self, field, primary, keys):
         name, kind = field["name"], field["type"]
