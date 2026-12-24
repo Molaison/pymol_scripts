@@ -137,6 +137,10 @@ def _same_callback(actual, expected) -> bool:
     return actual is not None and _unwrapped(actual) is _unwrapped(expected)
 
 
+def _needs_adapter(callback):
+    return not is_console_command(callback) or not getattr(callback, "_pymolplugins_monitored", False)
+
+
 def _command_audit() -> Dict[str, object]:
     expected, expected_errors = _expected_callbacks()
     canonical_names = {
@@ -164,8 +168,7 @@ def _command_audit() -> Dict[str, object]:
         elif target is None:
             status = "expected_callback_unavailable"
         elif _same_callback(actual, target):
-            if (name in canonical_names and not is_console_command(actual)
-                    or not getattr(actual, "_pymolplugins_monitored", False)):
+            if _needs_adapter(actual):
                 status = "unadapted"
                 overridden[name] = {
                     "reason": "canonical callback bypasses the console adapter",
@@ -268,19 +271,13 @@ def _repair_declared_commands(repair_overrides: bool):
     expected, _ = _expected_callbacks()
     repaired = []
     repaired_overrides = []
-    canonical_names = {
-        name for commands in CANONICAL_COMMANDS.values() for name in commands
-    }
     for name in declared_command_names():
         target = expected.get(name)
         if target is None:
             continue
         actual = _registered_callback(name)
-        if actual is None:
-            _register_expected(name, target)
-            repaired.append(name)
-        elif _same_callback(actual, target):
-            if name in canonical_names and not is_console_command(actual):
+        if actual is None or _same_callback(actual, target):
+            if actual is None or _needs_adapter(actual):
                 _register_expected(name, target)
                 repaired.append(name)
         elif repair_overrides:
