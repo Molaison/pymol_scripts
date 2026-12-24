@@ -20,6 +20,45 @@ def effective_steps(steps, reference_column=""):
     return DEFAULT_STEPS
 
 
+def normalize_review_steps(config):
+    """Resolve legacy main-object names and explicitly declared references."""
+    steps = config.get("steps")
+    if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+        return config
+    objects = [step for step in steps if step.get("type") == "object"]
+    reference = config.get("reference_column")
+    if reference:
+        steps = [dict(step, path_column=reference)
+                 if step.get("type") == "object" and step.get("name") == "reference"
+                 and step.get("path_column", "") == "" else step for step in steps]
+    if len(objects) != 1 or objects[0].get("name") != "structure":
+        return dict(config, steps=steps)
+    main = objects[0]
+    if main.get("fixed") or main.get("path_column", "") not in ("", config.get("path_column", "structure_path")):
+        return config
+
+    def rename(template):
+        # Preserve escaped braces in literal text, including {{structure}}.
+        if not isinstance(template, str):
+            return template
+        return re.sub(r"(?<!\{)((?:\{\{)*)\{structure\}", r"\1{candidate}", template)
+
+    result = dict(config)
+    result["steps"] = [dict(step) for step in steps]
+    for step in result["steps"]:
+        if step.get("type") == "object":
+            step["name"] = "candidate"
+            step.pop("path_column", None)
+        for key in ("commands", "on_load_cmd"):
+            if key in step:
+                step[key] = rename(step[key])
+    if "step_cmd" in config:
+        result["step_cmd"] = rename(config["step_cmd"])
+    if isinstance(config.get("bucket_cmds"), dict):
+        result["bucket_cmds"] = {key: rename(value) for key, value in config["bucket_cmds"].items()}
+    return result
+
+
 def validate_steps(raw, step_cmd="", columns=None):
     if not isinstance(raw, list):
         raise ValueError("steps must be an ordered list")
@@ -42,7 +81,8 @@ def validate_steps(raw, step_cmd="", columns=None):
             if not isinstance(column, str):
                 raise ValueError(f"Step {index} path_column must be a string")
             if name != "candidate" and not column:
-                raise ValueError(f"Step {index} needs a path_column")
+                raise ValueError(f"Step {index} ({name}) needs a path_column. "
+                                 "Set it to the object's table column or name the main object candidate.")
             if name == "candidate" and (column or item.get("fixed", False)):
                 raise ValueError("candidate uses the main structure column and cannot be fixed")
             if column and columns is not None and column not in columns:

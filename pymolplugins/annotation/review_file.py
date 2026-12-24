@@ -13,7 +13,7 @@ from pymolplugins.core.windows_paths import windows_long_path
 from pymolplugins.presentation.bundle_manifest import bundle_matches_table, bundle_table_name
 from .command_templates import validate_commands
 from .filtering import validate_filter_presets
-from .review_steps import effective_steps, validate_steps
+from .review_steps import effective_steps, normalize_review_steps, validate_steps
 from .reference_track import validate_reference_tracks
 from .view_colors import validate_view_colors
 from pymolplugins.remote.ssh import SshClient, is_ssh_path, parse_ssh_path, ssh_source_root
@@ -57,6 +57,30 @@ class ReviewFile:
     config: dict
     signatures: tuple
     layers: tuple = ()
+    companion: bool = False
+
+
+def _score_table_defaults(table_path, raw, columns, cancel_event):
+    """Recognize the companion score export by both manifest and table schema."""
+    if (ntpath.basename(table_path).lower() != "scores.tsv" or not isinstance(raw, dict)
+            or raw.get("path_column") != "structure_path" or raw.get("id_column") != "bundle_id"
+            or "mode" in raw):
+        return raw, False
+    if columns is None:
+        from pymolplugins.dataset.sources.csv_source import read_csv_header
+        path = table_path if is_ssh_path(table_path) else windows_long_path(table_path)
+        columns = read_csv_header(path, cancel_event=cancel_event)["columns"]
+    if "structure_path" in columns or not {"path", "object_name", "source_path"}.issubset(columns):
+        return raw, False
+    # Keep the renderer, but let this table supply its own score columns and order.
+    result = dict(normalize_review_steps(raw), path_column="path", id_column="object_name")
+    result["display_columns"] = [name for name in columns if name not in ("path", "source_path", "object_name")]
+    if result.get("label_column") not in columns:
+        result.pop("label_column", None)
+    if result.get("sort_column") not in columns:
+        result.pop("sort_column", None)
+        result.pop("sort_descending", None)
+    return result, True
 
 
 def review_table_layer(path, raw, table_path):
@@ -134,13 +158,14 @@ def bundle_view_config(review, table_path, *, step_cmd="", dataset=None, selecte
     return None
 
 
-def review_paths(table_path):
+def review_paths(table_path, *, companion=False):
     """Return adjacent generated and user-owned paths in the table's syntax."""
     if is_ssh_path(table_path):
         return tuple(os.path.join(ssh_source_root(table_path), name) for name in ("review.json", "review.override.json"))
     module = ntpath if ntpath.splitdrive(str(table_path))[0] else os.path
     parent = module.dirname(str(table_path))
-    return tuple(module.join(parent, name) for name in ("review.json", "review.override.json"))
+    override = "scores.tsv.review.override.json" if companion else "review.override.json"
+    return tuple(module.join(parent, name) for name in ("review.json", override))
 
 
 def validate_review_config(raw, *, validate_order=True):
@@ -150,6 +175,8 @@ def validate_review_config(raw, *, validate_order=True):
     unknown = set(raw) - set(REVIEW_KEYS)
     if unknown:
         raise ValueError("Unknown review options: " + ", ".join(sorted(unknown)))
+    if validate_order:
+        raw = normalize_review_steps(raw)
     result = dict(raw)
     for name in ("path_column", "id_column", "label_column", "reference_column", "step_cmd", "filter_text", "sort_column"):
         if name in raw and not isinstance(raw[name], str):
@@ -200,7 +227,7 @@ def recover_review_view(review, table_path, columns):
     config = {}
     for path, raw in review.layers:
         layer = review_table_layer(path, raw, table_path)
-        if ntpath.basename(path) == "review.override.json":
+        if ntpath.basename(path).endswith("review.override.json"):
             layer = dict(layer)
             if stale_display(layer):
                 layer.pop("display_columns")
@@ -243,10 +270,11 @@ def _remote_signature(value):
     return {key: item for key, item in value.items() if key != "content"}
 
 
-def read_review_file(table_path, *, cancel_event=None, validate=True):
+def read_review_file(table_path, *, cancel_event=None, validate=True, columns=None):
     """Merge generated defaults then user overrides; absence is optional."""
     config, signatures, layers = {}, [], []
     paths = review_paths(table_path)
+    companion = False
     if is_ssh_path(table_path):
         remote, remote_paths = _remote_review_paths(table_path)
         from pymolplugins.remote.import_cache import recent_review_files
@@ -256,6 +284,10 @@ def read_review_file(table_path, *, cancel_event=None, validate=True):
             if value["status"] != "missing":
                 try:
                     raw = json.loads(base64.b64decode(value["content"]).decode("utf-8-sig"))
+                    if ntpath.basename(path) == "review.json":
+                        raw, companion = _score_table_defaults(table_path, raw, columns, cancel_event)
+                    elif companion:
+                        continue
                     layers.append((path, raw))
                     raw = review_table_layer(path, raw, table_path)
                     if validate:
@@ -266,6 +298,8 @@ def read_review_file(table_path, *, cancel_event=None, validate=True):
                     raise ValueError(f"Cannot load remote {path}: {exc}") from exc
         paths = paths[1:]
     for path in paths:
+        if companion and not is_ssh_path(table_path):
+            path = review_paths(table_path, companion=True)[1]
         before = _signature(path)
         signatures.append(before)
         if before is None:
@@ -273,6 +307,8 @@ def read_review_file(table_path, *, cancel_event=None, validate=True):
         try:
             with open(windows_long_path(path), encoding="utf-8-sig") as handle:
                 raw = json.load(handle)
+            if ntpath.basename(path) == "review.json":
+                raw, companion = _score_table_defaults(table_path, raw, columns, cancel_event)
             layers.append((path, raw))
             raw = review_table_layer(path, raw, table_path)
             if validate:
@@ -283,12 +319,12 @@ def read_review_file(table_path, *, cancel_event=None, validate=True):
             raise ValueError(f"Cannot load {path}: {exc}") from exc
         if _signature(path) != before:
             raise RuntimeError(f"Review configuration changed while reading: {path}")
-    return ReviewFile(validate_review_config(config) if validate else config,
-                      tuple(signatures), tuple(layers))
+    return ReviewFile(validate_review_config(config) if validate else normalize_review_steps(config),
+                      tuple(signatures), tuple(layers), companion)
 
 
 def check_review_unchanged(table_path, review, *, cancel_event=None):
-    paths, signatures = review_paths(table_path), []
+    paths, signatures = review_paths(table_path, companion=review.companion), []
     if is_ssh_path(table_path):
         remote, remote_paths = _remote_review_paths(table_path)
         signatures.extend(SshClient(remote).stat_many(remote_paths, cancel_event=cancel_event))
@@ -298,10 +334,10 @@ def check_review_unchanged(table_path, review, *, cancel_event=None):
         raise RuntimeError("Review configuration changed during import; open the table again")
 
 
-def write_review_override(table_path, config):
+def write_review_override(table_path, config, *, companion=False):
     """Atomically save user configuration without ever writing review.json."""
     payload = validate_review_config(config)
-    destination = windows_long_path(review_paths(table_path)[1])
+    destination = windows_long_path(review_paths(table_path, companion=companion)[1])
     if is_ssh_path(table_path):
         os.makedirs(os.path.dirname(destination), exist_ok=True)
     serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"

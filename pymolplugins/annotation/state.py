@@ -26,7 +26,7 @@ from .annotation_store import RowAnnotationStore
 from .provenance import LoadedSourceVersion
 from .reference_track import FirstStructure, validate_reference_tracks
 from .review_config import validate_fields, validate_score_config
-from .review_steps import validate_steps
+from .review_steps import normalize_review_steps, validate_steps
 from .review_alignment import ReviewAlignment
 from .view_colors import validate_view_colors
 
@@ -214,6 +214,7 @@ class AnnotatorState:
     navigation_generation: int = -1
     state_path: str = ""
     review_reference: dict = field(default_factory=dict)
+    review_companion: bool = False
     bundle_view: Optional[dict] = None
     fixed_camera: bool = True
     align_to_first: bool = True
@@ -251,7 +252,8 @@ def ensure_state_fields(state: AnnotatorState) -> AnnotatorState:
     """Back-fill any dataclass fields added by newer versions when reusing ``STATE`` on reload."""
     if not hasattr(state, "view_colors"):
         state.view_colors = {}
-    for state_field in fields(AnnotatorState):
+    # During pp_reload the old class binding survives until all modules finish.
+    for state_field in fields(_DEFAULT_STATE):
         if not hasattr(state, state_field.name):
             setattr(
                 state,
@@ -377,6 +379,7 @@ class _PreparedCsvLoad:
     wsl_distribution: str = ""
     state_path: str = ""
     review_config: dict = field(default_factory=dict)
+    review_companion: bool = False
     bundle_view: Optional[dict] = None
     step_assets: dict = field(default_factory=dict)
     step_materialized: dict = field(default_factory=dict)
@@ -404,6 +407,7 @@ class _PreparedDirectoryLoad:
 def _validate_persisted_config(raw: object) -> Dict[str, object]:
     if not isinstance(raw, dict):
         raise StateStoreError("state config must be a JSON object")
+    raw = normalize_review_steps(raw)
     config: Dict[str, object] = {}
     try:
         if "steps" in raw:

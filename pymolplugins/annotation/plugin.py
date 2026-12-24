@@ -234,7 +234,9 @@ def read_structure_annotations(path: str, *, resolved=False) -> Dict[str, str]:
     return {}
 
 
-STATE = _ensure_state_fields(globals().get("STATE", AnnotatorState()))
+STATE = globals().get("STATE", AnnotatorState())
+# Hot reload retains the STATE assignment but still needs the new fields.
+_ensure_state_fields(STATE)
 _PENDING_INVALID_STATE_PATHS = set()
 _PENDING_INVALID_STATE_LOCK = threading.Lock()
 
@@ -511,7 +513,7 @@ def _runtime_snapshot() -> Dict[str, object]:
         "dataset_generation", "entries", "files", "index", "undo_history", "annotated_indices",
         "annotated_entry_ids", "row_annotation_store", "materialized_paths", "loaded_source_versions",
         "materialization_errors", "navigation_session", "managed_objects",
-        "navigation_generation", "current_object", "state_path", "review_reference", "bundle_view",
+        "navigation_generation", "current_object", "state_path", "review_reference", "review_companion", "bundle_view",
         "sampling", "cluster_scope", "filtered_count", "steps", "step_assets", "step_materialized", "step_context",
     )
     snapshot: Dict[str, object] = {}
@@ -676,7 +678,7 @@ def _relative_current_file(dataset_dir: str) -> str:
     return relative.replace("\\", "/")
 
 
-def _persist_dataset_document(source_reference, payload, options, review_override=None):
+def _persist_dataset_document(source_reference, payload, options, review_override=None, companion=False):
     state_path = dataset_state_path(source_reference, **options)
     state_identity = _path_identity(state_path)
     with _PENDING_INVALID_STATE_LOCK:
@@ -688,7 +690,7 @@ def _persist_dataset_document(source_reference, payload, options, review_overrid
         if quarantined:
             print(f"Structure Annotator: preserved invalid state as {quarantined}")
     if review_override is not None:
-        write_review_override(source_reference, review_override)
+        write_review_override(source_reference, review_override, companion=companion)
     return write_dataset_state(source_reference, payload, **options)
 
 
@@ -750,9 +752,9 @@ def _write_persisted_dataset_state(source_reference: str, *, background=False, f
                 review_override = review
         if background:
             submit_write(("state", state_path), _persist_dataset_document,
-                         source_reference, copy.deepcopy(payload), options, review_override)
+                         source_reference, copy.deepcopy(payload), options, review_override, STATE.review_companion)
             return state_path
-        return _persist_dataset_document(source_reference, payload, options, review_override)
+        return _persist_dataset_document(source_reference, payload, options, review_override, STATE.review_companion)
     except Exception as exc:
         print(f"Structure Annotator: state save failed: {exc}")
         print(f"  State path: {dataset_state_path(source_reference, **_state_kwargs())}")
@@ -3386,8 +3388,8 @@ def _prepare_csv_header(csv_path, encoding=DEFAULT_ENCODING, delimiter=AUTO_DELI
         delimiter = (saved.get("csv") or {}).get("delimiter") or delimiter
     header = read_csv_header(csv_path if is_ssh_path(csv_path) else _long_path(csv_path),
                              encoding=encoding, delimiter=delimiter, cancel_event=cancel_event)
-    review = read_review_file(csv_path, cancel_event=cancel_event)
     columns = header["columns"]
+    review = read_review_file(csv_path, cancel_event=cancel_event, columns=columns)
     review_config = recover_review_view(review, csv_path, columns)
     validate_review_columns(review_config, columns)
     saved_csv = (saved or {}).get("csv") or {}
@@ -3838,6 +3840,7 @@ def _prepare_csv_load(
         alignment=saved_alignment(saved_state),
         dataset_camera=DatasetCamera.from_state(saved_state),
         review_config=review.config,
+        review_companion=review.companion,
         bundle_view=bundle_view,
         step_assets=prepared_assets, step_materialized=prepared_cache,
         navigation_session=_new_navigation_session(
@@ -3888,6 +3891,7 @@ def _commit_prepared_csv_load(plan: _PreparedCsvLoad) -> Dict[str, object]:
         _begin_dataset_view(plan)
         STATE.review_reference = {key: copy.deepcopy(getattr(STATE, key)) for key in REVIEW_KEYS}
         STATE.review_reference.update(copy.deepcopy(plan.review_config))
+        STATE.review_companion = plan.review_companion
         STATE.bundle_view = plan.bundle_view
         STATE.all_entries = list(dataset.entries)
         STATE.row_annotation_store = plan.row_annotation_store
@@ -4138,6 +4142,7 @@ def _commit_prepared_directory_load(plan):
         STATE.dataset = plan.dataset
         _begin_dataset_view(plan, restore_saved=plan.restore_saved)
         STATE.review_reference = {}
+        STATE.review_companion = False
         STATE.bundle_view = None
         STATE.all_entries = list(plan.entries)
         STATE.row_annotation_store = plan.annotation_store
@@ -7879,8 +7884,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._command_completion = CommandCompletion(self.step_cmd_edit, multiline=True)
         self._live_command_completion = CommandCompletion(self.live_step_cmd_edit, multiline=True)
 
-    def _show_error(self, message, *, partial=False):
+    def _show_error(self, message, *, partial=False, operation="", error=None):
+        from .error_log import record_error
+
         text = str(message)
+        record_error(text, operation=operation or sys._getframe(1).f_code.co_name,
+                     error=error, source=self.source_path_edit.text() if operation else STATE.csv_path)
         self._partial_import = partial
         self._error_details = text
         summary = text
@@ -8710,7 +8719,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             auto_hint = _auto_source_hint(kind)
             hint = (f" {auto_hint}"
                     if auto_hint and self.source_type_combo.currentData() == "auto" else "")
-            self._show_error(f"{prefix} failed:{hint} {error}")
+            self._show_error(f"{prefix} failed:{hint} {error}", operation=kind, error=error)
             traceback.print_exception(
                 type(error), error, getattr(error, "__traceback__", None)
             )
