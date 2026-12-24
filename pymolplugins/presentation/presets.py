@@ -33,8 +33,9 @@ QUICK_VIEWS = {
     "interface": "Interface & pocket",
     "membrane": "Membrane topology",
     "mass": "MASS",
+    "chain_surface": "Surface by chain",
 }
-SHOW_PRESETS = {**QUICK_VIEWS, "chain_surface": "Surface by chain"}
+SHOW_PRESETS = dict(QUICK_VIEWS)
 _OVERVIEW_ALIASES = {
     "cartoon": (False, 0.5, False),
     "surface": (True, 0.25, False),
@@ -102,7 +103,9 @@ def encode_review_command(name, *values):
 
 
 def quick_view_command(view, source, radius=VIEW_DEFAULT_OPTIONS["radius"], mass_chain=None,
-                       **interface_options):
+                       *, surface_options=None, **interface_options):
+    if view == "chain_surface":
+        return show_preset_command(view, source, **(surface_options or {}))
     if view == "mass":
         return show_preset_command(view, source, binder_chain=mass_chain)
     if view == "interface":

@@ -344,7 +344,7 @@ def _quick_views(panel):
     from pymolplugins.ui.view_controls import ALL_INTERACTIONS_LABEL, ALL_INTERACTIONS_TIP, InteractionNetworkMenu
 
     from .review_view_presets import QUICK_VIEWS
-    from .view_popup import review_color_button
+    from .view_popup import install_surface_button, review_color_button
 
     panel.quick_views = QtWidgets.QWidget(panel)
     outer = QtWidgets.QVBoxLayout(panel.quick_views)
@@ -359,9 +359,10 @@ def _quick_views(panel):
     panel.quick_view_buttons = {}
     panel.interface_radius_actions = {}
     captions = {"overview": "Overview", "interface": "Interface", "membrane": "Membrane", "mass": "MASS"}
-    for index, (name, title) in enumerate(QUICK_VIEWS.items()):
+    for index, (name, caption) in enumerate(captions.items()):
+        title = QUICK_VIEWS[name]
         button = QtWidgets.QToolButton(panel.quick_views)
-        button.setText(captions[name])
+        button.setText(caption)
         button.setCheckable(True)
         button.setProperty("role", "view")
         button.setAccessibleName(title)
@@ -395,6 +396,7 @@ def _quick_views(panel):
             button.setMenu(menu)
             button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
     outer.addWidget(review_color_button(panel))
+    install_surface_button(panel)
     panel.quick_views.setEnabled(False)
     return panel.quick_views
 

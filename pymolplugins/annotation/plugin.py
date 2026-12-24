@@ -9622,6 +9622,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             chain = None
         try:
             commands = quick_view_commands(name, views, self._interface_radius, chain,
+                                           surface_options=getattr(self, "surface_options", None),
                                            all_interactions=self.all_interactions.isChecked(),
                                            **self.network_menu.arguments())
             source, compute, draw = prepare_quick_views(cmd, commands, self._view_jobs.warnings)
@@ -9666,6 +9667,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
             views = (line.base_view_id, *line.overlays)
             commands = quick_view_commands(owner, views, self._interface_radius, self._mass_chain,
+                                           surface_options=getattr(self, "surface_options", None),
                                            all_interactions=self.all_interactions.isChecked(),
                                            **self.network_menu.arguments())
             if owner in STATE.managed_objects:
@@ -9722,7 +9724,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             draw_membrane,
             view_preserves_heteroatom_colors,
         )
-        from pymolplugins.presentation.presets import _draw_interface, _show_mass, _show_overview
+        from pymolplugins.presentation.presets import _draw_interface, _show_chain_surface, _show_mass, _show_overview
         from pymolplugins.scene import SceneObject, SceneRole
 
         scene, reconciler = _panel_presentation_engine(self)
@@ -9749,6 +9751,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             )
         elif action is _show_overview:
             action_view_id = "overview"
+        elif action is _show_chain_surface:
+            action_view_id = "chain_surface"
         elif action is _show_mass:
             action_view_id = "mass"
         elif action is draw_membrane:
@@ -10003,8 +10007,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             self._start_candidate_views()
 
     def _fill_switch_focus(self):
-        from .view_popup import fill_focus_targets
+        from .view_popup import fill_focus_targets, install_surface_button
 
+        # Panels already open when pp_reload ran still own the old button grid.
+        install_surface_button(self)
         owner = STATE.current_object
         chains = cmd.get_chains(f"%{owner} and polymer.protein") if owner else ()
         fill_focus_targets(self.switch_focus, self._switch_focus, chains)

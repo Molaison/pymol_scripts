@@ -108,7 +108,7 @@ BUILTIN_VIEW_SPECS = (
         preserve_heteroatom_colors=True,
         tint_reference_context=False,
         allows_camera_focus=False,
-        tags=frozenset({"show_preset", "surface"}),
+        tags=frozenset({"quick_view", "show_preset", "surface"}),
     ),
     ViewSpec(
         id="interface",
@@ -160,7 +160,7 @@ BUILTIN_VIEW_SPECS = (
 
 # Overview resets representations, Interface sets chain colors, then MASS
 # colors residues. Membrane draws its own copies after the molecule is styled.
-QUICK_VIEW_ORDER = ("overview", "interface", "mass", "membrane")
+QUICK_VIEW_ORDER = ("overview", "interface", "mass", "membrane", "chain_surface")
 DEFAULT_VIEW_REGISTRY = ViewRegistry(BUILTIN_VIEW_SPECS)
 BUILTIN_OVERLAY_SPECS = (
     *(OverlaySpec(id=view, title=DEFAULT_VIEW_REGISTRY.require(view).title,

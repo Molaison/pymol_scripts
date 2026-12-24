@@ -28,6 +28,46 @@ def fill_focus_targets(combo, mode, chains):
     combo.setCurrentIndex(max(0, combo.findData(mode)))
 
 
+def install_surface_button(panel):
+    """Add the Scene view surface layer to a new or hot-reloaded Review grid."""
+    if "chain_surface" in panel.quick_view_buttons:
+        return
+    from pymolplugins.ui.view_controls import ViewLayers
+    from .review_view_presets import QUICK_VIEWS
+
+    button = QtWidgets.QToolButton(panel.quick_views)
+    button.setText("Surface")
+    button.setAccessibleName(QUICK_VIEWS["chain_surface"])
+    button.setToolTip("Surface by chain · Use the arrow for contact distance and transparency.")
+    button.setProperty("role", "view")
+    button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+    button.setCheckable(True)
+    button.clicked.connect(lambda checked: panel._choose_quick_view("chain_surface", enabled=checked))
+    menu = QtWidgets.QMenu(button)
+    action = QtWidgets.QWidgetAction(menu)
+    content = QtWidgets.QWidget(menu)
+    layout = QtWidgets.QVBoxLayout(content)
+    layers = panel.surface_layers = ViewLayers(content)
+    layers.set_view("chain_surface")
+    layout.addWidget(layers)
+    apply = panel.surface_apply = QtWidgets.QPushButton("Apply surface", content)
+    layout.addWidget(apply)
+    action.setDefaultWidget(content)
+    menu.addAction(action)
+
+    def apply_surface():
+        panel.surface_options = layers.arguments()
+        menu.close()
+        panel._choose_quick_view("chain_surface")
+
+    apply.clicked.connect(apply_surface)
+    button.setMenu(menu)
+    button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+    grid = panel.quick_views.layout().itemAt(0).layout()
+    grid.addWidget(button, grid.rowCount(), 0, 1, 2)
+    panel.quick_view_buttons["chain_surface"] = button
+
+
 def review_color_button(panel):
     button = QtWidgets.QToolButton(panel.quick_views)
     button.setText("Color…")
