@@ -6,6 +6,7 @@ import re
 from pymol import cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.ui.collapsible import CollapsibleSection, qt_enum
 from pymolplugins.ui.icons import set_tool_icon
 from .filter_values import FilterValueCatalog
@@ -429,6 +430,7 @@ def top_per_group_dialog(parent, columns, ranking):
         try:
             compile_view("where:" + clause, columns)
         except ValueError as exc:
+            record_error()
             error.setText(str(exc))
             error.show()
             return

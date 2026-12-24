@@ -4,6 +4,7 @@ from pymol import gui
 from pymol.Qt import QtWidgets
 
 from . import commands
+from pymolplugins.core.diagnostics import record_error
 
 
 def show_refresh_dialog(controller, plan):
@@ -39,11 +40,13 @@ def show_refresh_dialog(controller, plan):
                 return
             result = commands.pp_nav_refresh(confirm=1)
             if result["status"] != "refreshed":
+                record_error(result.get("error") or "Refresh failed")
                 status.setText(str(result.get("error", result)))
                 return
             dialog.accept()
         except Exception as exc:
             import traceback
+            record_error()
             traceback.print_exc()
             status.setText(str(exc))
 

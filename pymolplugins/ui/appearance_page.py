@@ -4,6 +4,7 @@ from pymol.Qt import QtCore, QtWidgets
 
 import traceback
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.residues import presentation
 from pymolplugins.residues.panel import COLOR_CHOICES as RESIDUE_COLORS, ResidueColorControls
 from pymolplugins.styles import registry
@@ -155,6 +156,7 @@ class AppearancePage(QtWidgets.QWidget):
                 if snapshot is not None:
                     self._owned_snapshots.append(int(snapshot))
         except Exception as error:
+            record_error()
             self.status.setText(str(error))
             traceback.print_exc()
             return
@@ -177,6 +179,7 @@ class AppearancePage(QtWidgets.QWidget):
                 self.residues.stop_preview()
             registry.pp_style_revert(value)
         except Exception as error:
+            record_error()
             self.status.setText(str(error))
             traceback.print_exc()
             return

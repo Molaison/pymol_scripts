@@ -4,6 +4,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 from pymol.Qt import QtCore
+from pymolplugins.core.diagnostics import record_error
 
 class _Completion(QtCore.QObject):
     ready = QtCore.Signal(object)
@@ -54,6 +55,7 @@ class CavityJobs:
         try:
             self._cavity_status(*draw(future.result()))
         except Exception as exc:
+            record_error(exc, operation="view.cavity")
             detail = str(exc).strip() or type(exc).__name__
             self._cavity_status(f"{title} skipped · {detail.splitlines()[0]}")
         if self.on_finished is not None:
@@ -159,6 +161,7 @@ class ViewJobs(CavityJobs):
             if notice is not None:
                 self.notice = notice
         except Exception as exc:
+            record_error(exc, operation="view." + (self.title or "saved"))
             detail = str(exc).strip() or type(exc).__name__
             message = f"{self.title or 'Saved view'} skipped · {detail.splitlines()[0]}"
             print(f"Structure Annotator: {message}")

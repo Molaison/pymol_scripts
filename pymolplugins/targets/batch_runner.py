@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import traceback
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.dataset.materializer import DirectMaterializer
 from .batch_sources import file_stamp
 
@@ -95,6 +96,7 @@ class BatchRunner:
                     self.cmd.delete(name)
                     self.owned.remove(name)
                 except Exception as exc:
+                    record_error(exc)
                     traceback.print_exception(type(exc), exc, exc.__traceback__)
                     errors.append((name, exc))
         if errors:
@@ -177,6 +179,7 @@ class BatchRunner:
             self._finish("partial_error" if self.failed else "completed")
 
     def _failed(self, exc):
+        record_error(exc, operation=f"batch.{self.step}")
         traceback.print_exception(type(exc), exc, exc.__traceback__)
         result = self.results[min(self.index, len(self.results) - 1)]
         result.update(status="failed", error=str(exc), failed_step=self.step, traceback=traceback.format_exc())
@@ -211,6 +214,7 @@ class BatchRunner:
 
     def abort(self, exc):
         """Keep cleanup/report failures visible and stop scheduling more work."""
+        record_error(exc, operation="batch.abort")
         traceback.print_exception(type(exc), exc, exc.__traceback__)
         self.status, self.error, self.finished_at = "error", str(exc), _now()
         if self.index < len(self.results) and self.results[self.index]["status"] == "running":
@@ -220,12 +224,14 @@ class BatchRunner:
         try:
             self._delete(tuple(self.owned))
         except Exception as cleanup:
+            record_error(cleanup)
             traceback.print_exception(type(cleanup), cleanup, cleanup.__traceback__)
             self.error += "\nTemporary-object cleanup failed: " + str(cleanup)
         if self.started_at:
             try:
                 self._event("aborted", error=self.error, owned_objects=sorted(self.owned))
             except Exception as logging:
+                record_error(logging)
                 traceback.print_exception(type(logging), logging, logging.__traceback__)
                 self.error += "\nWriting the failure log failed: " + str(logging)
         self.current = None

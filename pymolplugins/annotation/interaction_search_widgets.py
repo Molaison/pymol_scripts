@@ -12,6 +12,7 @@ from .interaction_search import capture_query, scan_interaction_rows
 from .panel_style import apply_style
 from .pocket_jobs import FileWorkers, reader_settings
 from .reference_track import hidden_reference_rows
+from pymolplugins.core.diagnostics import record_error
 
 
 class InteractionSearchDialog(QtWidgets.QDialog):
@@ -86,6 +87,7 @@ class InteractionSearchDialog(QtWidgets.QDialog):
             settings = reader_settings(cmd)
             context = self.owner._materialization_context()
         except (CmdException, ValueError, RuntimeError) as error:
+            record_error(error)
             self.status.setText(str(error))
             return
 
@@ -131,6 +133,7 @@ class InteractionSearchDialog(QtWidgets.QDialog):
         except CancelledError:
             self.status.setText("Search cancelled.")
         except Exception as error:
+            record_error(error)
             self.status.setText(str(error) or type(error).__name__)
 
     def _show_matches(self, matches, unmapped, failed):

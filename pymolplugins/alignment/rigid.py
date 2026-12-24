@@ -13,6 +13,7 @@ import sys
 import time
 import traceback
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from pymolplugins.core.diagnostics import record_error
 
 try:
     from pymol import cmd
@@ -290,6 +291,7 @@ def _error_result(exc: Exception) -> Dict[str, object]:
 
 
 def _report_error(exc: Exception) -> Dict[str, object]:
+    record_error(exc)
     result = _error_result(exc)
     preserved = (
         "Scene unchanged."

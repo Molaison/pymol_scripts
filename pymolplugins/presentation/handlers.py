@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Mapping, Optional
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.scene import ObjectPresentationState, SceneObject, ViewSpec
 
 from .presets import (
@@ -36,6 +37,7 @@ def prepare_quick_views(api, commands, warnings):
         except ValueError as exc:
             if len(commands) == 1:
                 raise
+            record_error()
             warnings.append(f"{view} skipped · {exc}")
             continue
         jobs[view] = compute, draw

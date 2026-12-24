@@ -5,6 +5,7 @@ import copy
 from pymol.Qt import QtWidgets
 
 from .review_steps import validate_steps
+from pymolplugins.core.diagnostics import record_error
 
 
 class ReviewStepsDialog(QtWidgets.QDialog):
@@ -153,6 +154,7 @@ class ReviewStepsDialog(QtWidgets.QDialog):
         try:
             self.steps = validate_steps(self.steps, self.step_cmd, self.columns)
         except ValueError as exc:
+            record_error()
             self.error_label.setText(str(exc))
             return
         self.accept()

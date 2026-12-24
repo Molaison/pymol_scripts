@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Iterable, List, Optional, Sequence, Set, Tuple
 import traceback
 import glob
+from pymolplugins.core.diagnostics import record_error
 
 
 DEFAULT_LIGAND_SELECTION = "organic and not solvent"
@@ -156,6 +157,7 @@ def plip_interface_clear(prefix: str = "plip") -> None:
         )
     except Exception as e:
         print(f"Error: {e}")
+        record_error()
         traceback.print_exc()
 
 
@@ -830,6 +832,7 @@ def plip_interface(
         )
     except Exception as e:
         print(f"Error: {e}")
+        record_error()
         traceback.print_exc()
         return None
 
@@ -1028,6 +1031,7 @@ def plip_interface(
 
     except Exception as e:
         print(f"Error: {e}")
+        record_error()
         traceback.print_exc()
 
 

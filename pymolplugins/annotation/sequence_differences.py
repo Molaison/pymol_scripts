@@ -7,6 +7,7 @@ from pymol import CmdException, cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 from pymol.cgo import COLOR, SPHERE
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.core.pymol_display import display_updates
 from pymolplugins.core.pymol_groups import group_parent_snapshot
 
@@ -323,6 +324,7 @@ class SequenceDifferencesDialog(QtWidgets.QDialog):
             self.changes = []
             self._highlight_changes()
             self.table.setRowCount(0)
+            record_error(error)
             self.status.setText(str(error).strip() or type(error).__name__)
 
     def _show_changes(self):

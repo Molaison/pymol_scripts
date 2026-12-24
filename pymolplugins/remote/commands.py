@@ -12,6 +12,7 @@ from typing import Dict, Mapping, Optional
 import uuid
 
 from pymol import cmd
+from pymolplugins.core.diagnostics import record_error
 
 try:
     from pymol.Qt import QtCore
@@ -141,6 +142,7 @@ def _is_expected_worker_error(exc: Exception) -> bool:
 def _report_worker_error(
     exc: Exception, *, context: str = "", current_exception: bool = True
 ) -> None:
+    record_error(exc)
     if isinstance(exc, WorkerRequestError):
         label = "Worker error [%s]" % exc.code
     elif isinstance(exc, ValueError):

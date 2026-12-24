@@ -13,6 +13,7 @@ import uuid
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.core.windows_paths import windows_long_path
 from pymolplugins.dataset.mapping_store import read_mapping_store_readonly
 from pymolplugins.dataset.sources.csv_source import read_csv_header
@@ -789,6 +790,7 @@ class BatchPage(QtWidgets.QWidget):
         self.busy_changed.emit()
 
     def _error(self, exc):
+        record_error(exc, operation="batch." + (self.future_kind or "prepare"))
         traceback.print_exception(type(exc), exc, exc.__traceback__)
         self.error_box.setPlainText(str(exc))
         self.error_box.show()
@@ -1180,6 +1182,7 @@ class BatchPage(QtWidgets.QWidget):
                 try:
                     temporary.unlink(missing_ok=True)
                 except OSError:
+                    record_error()
                     traceback.print_exc()
             return
         self._show_report_errors(report)

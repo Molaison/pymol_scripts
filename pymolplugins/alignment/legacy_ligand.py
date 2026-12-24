@@ -10,6 +10,7 @@ import sys
 import traceback
 
 from pymol import cmd
+from pymolplugins.core.diagnostics import record_error
 
 try:
     from pymolplugins.core.parameters import as_bool, as_float, as_int, split_names
@@ -109,6 +110,7 @@ def align_complexes_by_ligand(
         return summary
     except Exception as exc:
         print(f"Error: {exc}")
+        record_error()
         traceback.print_exc()
         return {"status": "error", "error": str(exc)}
 

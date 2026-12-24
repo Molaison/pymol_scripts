@@ -6,6 +6,7 @@ from pymol.Qt import QtCore, QtWidgets
 import traceback
 
 from . import presentation
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.residues.analysis import quoted
 from ._coretosurf import DEFAULT_CUTOFFS
 from .commands import pp_residues
@@ -269,6 +270,7 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
             return True
         except Exception as error:
             self._clear_report()
+            record_error()
             self.status.setText("Error: " + str(error))
             traceback.print_exc()
             return False
@@ -298,6 +300,7 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
             try:
                 self._color()
             except Exception as error:
+                record_error()
                 self.status.setText("Error: " + str(error))
                 traceback.print_exc()
 
@@ -342,6 +345,7 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
                 names = presentation.create_selections(self.report)
                 self.message.emit("Created %d layer selections." % len(names))
             except Exception as error:
+                record_error()
                 self.message.emit("Error: " + str(error))
                 traceback.print_exc()
 
@@ -354,6 +358,7 @@ class ResidueColorControls(ResidueControls, QtWidgets.QWidget):
             try:
                 self.message.emit("Saved " + presentation.write_csv(self.report, path, pairs))
             except Exception as error:
+                record_error()
                 self.message.emit("Error: " + str(error))
                 traceback.print_exc()
 

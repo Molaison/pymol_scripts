@@ -164,7 +164,8 @@ def _command_audit() -> Dict[str, object]:
         elif target is None:
             status = "expected_callback_unavailable"
         elif _same_callback(actual, target):
-            if name in canonical_names and not is_console_command(actual):
+            if (name in canonical_names and not is_console_command(actual)
+                    or not getattr(actual, "_pymolplugins_monitored", False)):
                 status = "unadapted"
                 overridden[name] = {
                     "reason": "canonical callback bypasses the console adapter",
@@ -298,11 +299,15 @@ def pp_load(repair=0) -> Dict[str, object]:
     unless the caller explicitly passes ``repair=1``.
     """
 
+    from pymolplugins.core.diagnostics import install_exception_hooks, record_error
+
+    install_exception_hooks()
     loaded: List[str] = []
     errors: Dict[str, str] = {}
     try:
         repair_value = as_bool(repair)
     except Exception as exc:
+        record_error(exc, operation="pp_load")
         return {
             "status": "partial",
             "repository_root": REPOSITORY_ROOT,
@@ -317,6 +322,7 @@ def pp_load(repair=0) -> Dict[str, object]:
             importlib.import_module(module_name)
             loaded.append(module_name)
         except Exception as exc:
+            record_error(exc, operation=f"pp_load.{module_name}")
             errors[module_name] = str(exc)
             print(f"Failed to load {module_name}: {exc}")
             traceback.print_exc()

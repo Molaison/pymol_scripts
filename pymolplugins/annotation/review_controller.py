@@ -515,7 +515,7 @@ class ReviewController:
         self.panel._clear_csv_task()
         if error is not None:
             traceback.print_exception(type(error), error, error.__traceback__)
-            self.panel._show_error(f"Could not save annotations: {error}")
+            self.panel._show_error(f"Could not save annotations: {error}", operation="review.save_annotations", error=error)
             self.panel._refresh_status()
             return
         state = self.owner.STATE

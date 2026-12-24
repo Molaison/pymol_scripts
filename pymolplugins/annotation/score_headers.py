@@ -11,6 +11,7 @@ from .column_profiles import build_column_profiles, format_proportion, other_cat
 from .header_filters import HeaderChoice
 from .filtering import ANNOTATION
 from .model import COLUMN_INTEGER, COLUMN_NUMBER, format_numeric_cell
+from pymolplugins.core.diagnostics import record_error
 
 
 class ScoreProfileHeader(QtWidgets.QHeaderView):
@@ -106,6 +107,7 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         try:
             self.profiles = dict(zip(self._sections, future.result()))
         except Exception:
+            record_error()
             traceback.print_exc()
         lines = max((self._profile_height_in_lines(index, profile)
                      for index, profile in self.profiles.items()), default=0)

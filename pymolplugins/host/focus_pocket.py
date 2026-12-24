@@ -5,6 +5,7 @@ from weakref import WeakKeyDictionary, ref
 from pymol.Qt import QtCore, QtWidgets
 from pymol.gui import get_qtwindow
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.presentation.bundle_view import prepare_candidate_cavity
 from pymolplugins.presentation.selections import CandidateCavity
 from pymolplugins.scene.signatures import molecule_signature
@@ -301,6 +302,7 @@ class FocusPocket:
             try:
                 draw(self.api, *arguments)
             except Exception as error:
+                record_error()
                 self.notes.append(f"{layer.source} · {title}: {error}")
 
     def _draw_neighbor_contacts(self, layer):
@@ -312,6 +314,7 @@ class FocusPocket:
             layer.show_neighbor_contacts(self.api, self.options["radius"], kinds, neighbors=neighbors,
                                          network=network, backbone=self.options["backbone"])
         except Exception as error:
+            record_error()
             self.notes.append(f"{layer.source} · Contacts between neighbors: {error}")
 
     def _refresh_layers(self):
@@ -333,6 +336,7 @@ class FocusPocket:
                 try:
                     self._start_voids(layer)
                 except Exception as error:
+                    record_error()
                     self.void_errors[layer.source] = f"{layer.source} · Void points: {error}"
                 else:
                     return

@@ -3,6 +3,7 @@
 from pymol.Qt import QtCore, QtWidgets
 
 from .column_profiles import format_proportion
+from pymolplugins.core.diagnostics import record_error
 
 
 class CategoryChecklist(QtCore.QAbstractListModel):
@@ -98,6 +99,7 @@ class OtherCategoryPicker(QtWidgets.QMenu):
         try:
             counts = self.future.result()
         except Exception as exc:
+            record_error()
             self.status.setText(f"Could not read categories: {exc}")
             return
         selected = {label for label, _ in counts

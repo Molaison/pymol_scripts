@@ -7,6 +7,7 @@ from uuid import uuid4
 from pymol import cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.alignment import (
     COMPARISON_METHODS as METHODS,
     OVERLAY_COLORS as COLORS,
@@ -267,6 +268,7 @@ class ReviewComparison:
                     rmsd = self._add_scene_object(name)
                     results.append(name if rmsd is None else f"{name} · {rmsd:.3f} Å RMSD")
                 except Exception as error:
+                    record_error(error)
                     results.append(f"Could not add {name} · {error}")
         self._refresh()
         if results:
@@ -460,6 +462,7 @@ class ReviewComparison:
     def _load_failed(self, entry_id, item, error):
         self.items.pop(entry_id, None)
         self._refresh()
+        record_error(error)
         self._status(f"Could not add {item.label} · {error}")
 
     def _finish_loads(self):
@@ -559,6 +562,7 @@ class ReviewComparison:
         try:
             scopes = [molecular_scope(active)]
         except ValueError as error:
+            record_error(error)
             self._status(str(error))
             return
         scopes.extend(f"%{item.name}" for item in self.items.values() if item.name in visible)
@@ -597,6 +601,7 @@ class ReviewComparison:
                     results.append(f"{item.label} · {rmsd:.3f} Å RMSD")
                     succeeded += 1
                 except Exception as error:
+                    record_error(error)
                     results.append(f"{item.label} · {error}")
         if succeeded:
             self.alignment = alignment

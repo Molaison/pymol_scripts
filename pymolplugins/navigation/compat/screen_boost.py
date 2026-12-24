@@ -14,6 +14,7 @@ from functools import wraps
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from pymol import cmd
+from pymolplugins.core.diagnostics import record_error
 
 try:
     from pymolplugins.core.parameters import as_bool, as_int, extend_command
@@ -44,6 +45,7 @@ OBJECT_PREFIX = "structure"
 
 def _compat_error(command_name, exc, hint):
     """Return one actionable line for input mistakes and trace internal faults."""
+    record_error(exc, operation=command_name)
 
     message = " ".join(str(exc).splitlines())
     print(f"{command_name} error: {message}. Next: {hint}")

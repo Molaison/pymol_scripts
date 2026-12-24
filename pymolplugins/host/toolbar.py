@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from traceback import print_exc
+from pymolplugins.core.diagnostics import record_error
 
 
 def _set_switch_label(action, active):
@@ -61,6 +62,7 @@ def install_toolbar(entries, focus_callback=None):
         try:
             callback()
         except Exception as error:
+            record_error(error, operation=f"toolbar.{getattr(callback, '__name__', 'action')}")
             print_exc()
             window.statusBar().showMessage(str(error), 8000)
 

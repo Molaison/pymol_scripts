@@ -8,6 +8,7 @@ from .mapping_store import read_mapping_store_readonly, remove_mapping_profile, 
 from .model import format_numeric_cell
 from .path_resolver import PathResolver
 from .panel_style import StatusLabel
+from pymolplugins.core.diagnostics import record_error
 
 
 def format_combo():
@@ -356,6 +357,7 @@ class MappingProfileDialog(QtWidgets.QDialog):
             self.error_label.setText(result.error)
             QtCore.QTimer.singleShot(0, lambda: self.profile_scroll.ensureWidgetVisible(self.result_label))
         except Exception as exc:
+            record_error()
             traceback.print_exc()
             self.error_label.setText(str(exc))
 
@@ -365,6 +367,7 @@ class MappingProfileDialog(QtWidgets.QDialog):
             self.saved_name = saved["name"]
             self.accept()
         except Exception as exc:
+            record_error()
             traceback.print_exc()
             self.error_label.setText(str(exc))
 
@@ -374,6 +377,7 @@ class MappingProfileDialog(QtWidgets.QDialog):
             self.saved_name = "custom"
             self.accept()
         except Exception as exc:
+            record_error()
             traceback.print_exc()
             self.error_label.setText(str(exc))
 

@@ -7,6 +7,7 @@ import time
 
 from pymol.Qt import QtCore, QtWidgets
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.ui.interactions import confirm_destructive
 
 from .cluster_review import cluster_dependencies, cluster_on_source, compile_cluster_score, rank_clusters
@@ -253,6 +254,7 @@ class ClusterDialog(QtWidgets.QDialog):
                 raise ValueError("The dataset or filter changed. Reopen Cluster to use the current candidates.")
             compile_cluster_score(self.score.currentText(), self.columns)
         except ValueError as error:
+            record_error()
             self.status.setText(str(error))
             return
         method = self.method.currentData()
@@ -320,6 +322,7 @@ class ClusterDialog(QtWidgets.QDialog):
         except ValueError as error:
             self.model.update([], {})
             self._update_member_actions()
+            record_error()
             self.status.setText(str(error))
             return
         if not rows:

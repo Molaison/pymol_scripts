@@ -10,6 +10,7 @@ import os
 import sys
 import traceback
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from pymolplugins.core.diagnostics import record_error
 
 try:
     from pymol import cmd
@@ -166,6 +167,7 @@ def _report_follow_error(
     rollback_failures: Optional[Sequence[Dict[str, str]]] = None,
     objects_attempted: Optional[Sequence[str]] = None,
 ) -> Dict[str, object]:
+    record_error(exc, operation=f"follow.{operation}")
     result = _follow_error_result(
         exc,
         operation=operation,

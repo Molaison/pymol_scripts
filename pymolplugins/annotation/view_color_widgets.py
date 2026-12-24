@@ -6,6 +6,7 @@ from ntpath import basename
 
 from .panel_style import apply_style
 from .view_colors import normalize_view_color, validate_view_colors
+from pymolplugins.core.diagnostics import record_error
 
 
 def choose_structure_colors(parent, colors, fixed_labels, tracks, entries):
@@ -110,6 +111,7 @@ class StructureColorsDialog(QtWidgets.QDialog):
                 if color and cmd.get_color_index(color) < 0:
                     raise ValueError(f"Unknown PyMOL color: {color}")
             except ValueError as error:
+                record_error()
                 self.status.setText(str(error))
                 self.status.show()
                 control.setFocus()

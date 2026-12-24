@@ -5,6 +5,7 @@ from html import escape
 import traceback
 
 from pymolplugins import __version__
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.ui.panel_style import apply_style
 from .help_catalog import exact_help
 
@@ -202,6 +203,7 @@ class GettingStartedWizard(QtWidgets.QWizard):
                 elif action == "ssh":
                     panel.source_location.show_quick_start()
         except Exception as exc:
+            record_error()
             page.feedback.setText("打开失败：" + str(exc))
             page.feedback.show()
             traceback.print_exc()

@@ -107,6 +107,7 @@ def read_json(path):
 
 
 import numpy as np
+from pymolplugins.core.diagnostics import record_error
 
 # The midpoint beyond finite float32 rounds to infinity.
 NATIVE_COORDINATE_OVERFLOW = float.fromhex("0x1.ffffffp127")
@@ -746,6 +747,7 @@ def select_diverse(cmd, queues, config, selected=None, progress=None):
                     selected.append(row)
                     break
                 except Exception as exc:
+                    record_error()
                     traceback.print_exc()
                     invalid.append({"path": row["path"], "reason": str(exc)})
                 finally:
@@ -1034,6 +1036,7 @@ def reorient_samples(command, manifest, progress=None):
             command.set_name("col_candidate", f"col_keep_{len(valid)}")
             valid.append(row)
         except Exception as error:
+            record_error()
             traceback.print_exc()
             failed.append({"path": row["path"], "reason": str(error)})
         finally:
@@ -1257,6 +1260,7 @@ def render_worker(manifest_path, indices, directory, width, height, threads, rep
                                 "image_sha256": image_sha256,
                                 "source_snapshot": True})
             except Exception as exc:
+                record_error()
                 traceback.print_exc()
                 results.append({"index": index, "ok": False, "error": str(exc)})
             finally:
@@ -1429,6 +1433,7 @@ def publish_render_result(row, directory):
     try:
         image.replace(destination)
     except OSError as error:
+        record_error()
         traceback.print_exc()
         return {"index": row["index"], "ok": False, "error": str(error)}
     return dict(row, image=str(destination))

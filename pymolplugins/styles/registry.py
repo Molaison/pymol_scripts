@@ -14,6 +14,7 @@ import sys
 import traceback
 
 from pymol import cmd
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.core.parameters import extend_command
 from pymolplugins.core.pymol_groups import (
     GroupMetadataError,
@@ -1311,6 +1312,7 @@ def _style_console_guard(command_name, function):
                     if scene_preserved
                     else "Inspect the traceback and current scene before retrying."
                 )
+            record_error(exc, operation=command_name)
             print("%s error: %s" % (command_name, message))
             print(
                 "Scene %s. Action: %s"

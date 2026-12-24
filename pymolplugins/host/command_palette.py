@@ -26,6 +26,7 @@ except Exception:
     QtWidgets = None
     _QT_AVAILABLE = False
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.core.exec_checked import _execute_checked
 from pymolplugins.core.ui_actions import has_ui_action, invoke_ui_action
 from pymolplugins.host.help_catalog import all_help_entries
@@ -1153,6 +1154,7 @@ def install_command_palette_shortcut(callback: Optional[Callable[[], Any]] = Non
         window._pp_command_palette_shortcut = shortcut
         return shortcut
     except Exception:
+        record_error()
         traceback.print_exc()
         return None
 

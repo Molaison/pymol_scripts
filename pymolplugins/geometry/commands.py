@@ -15,6 +15,7 @@ import time
 import traceback
 import uuid
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from pymolplugins.core.diagnostics import record_error
 
 try:
     from pymol import cmd
@@ -354,6 +355,7 @@ def _geometry_error_result(exc: Exception) -> Dict[str, object]:
 
 
 def _report_geometry_error(exc: Exception) -> Dict[str, object]:
+    record_error(exc)
     result = _geometry_error_result(exc)
     print(
         "Geometry error: {} Next: {}.".format(
@@ -2999,6 +3001,7 @@ def pp_geometry_export(name: str, filename: str = "") -> Optional[str]:
             except OSError:
                 pass
         print(f"Error: {exc}")
+        record_error(exc)
         traceback.print_exc()
         return None
 

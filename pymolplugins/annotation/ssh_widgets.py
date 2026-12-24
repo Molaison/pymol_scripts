@@ -9,6 +9,7 @@ from html import escape
 
 from pymol.Qt import QtCore, QtWidgets
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.core.source_paths import clean_pasted_path, file_url_path, is_file_url
 from pymolplugins.host.workspace import window_settings
 from pymolplugins.remote.ssh import (
@@ -173,6 +174,7 @@ class SourceLocationControls(QtWidgets.QWidget):
         try:
             settings = get_otp_settings(host, self.config.text().strip()) if host else {}
         except (OSError, ValueError, RuntimeError) as exc:
+            record_error()
             self.dialog_error.setText(str(exc))
             self.dialog_error.show()
             settings = {}
@@ -296,6 +298,7 @@ class SourceLocationControls(QtWidgets.QWidget):
                     raise OSError("Could not save the host list in " + settings.fileName())
         except (OSError, ValueError, RuntimeError) as exc:
             traceback.print_exc()
+            record_error()
             self.dialog_error.setText(str(exc))
             self.dialog_error.show()
             return
@@ -318,6 +321,7 @@ class SourceLocationControls(QtWidgets.QWidget):
             profiles = ssh_profiles(self.config.text().strip())
         except (OSError, ValueError) as exc:
             traceback.print_exc()
+            record_error()
             self.error.setText(str(exc))
             self.error.show()
             return False
@@ -496,6 +500,7 @@ class RemotePathDialog(QtWidgets.QDialog):
         try:
             listing = future.result()
         except Exception as exc:
+            record_error()
             traceback.print_exc()
             self._show_listing(str(exc))
             return

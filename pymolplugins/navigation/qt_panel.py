@@ -5,6 +5,7 @@ PyMOL files, global settings, or group-membership snapshots are changed.
 """
 
 import traceback
+from pymolplugins.core.diagnostics import record_error
 
 
 def cancel_visibility_update():
@@ -75,6 +76,7 @@ def arm_visibility_update(changes):
                     restore()
                 return
             except (AttributeError, KeyError, RuntimeError, TypeError):
+                record_error()
                 traceback.print_exc()
         restore()
         original(new_rows, group_rows)

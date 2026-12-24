@@ -6,6 +6,7 @@ from uuid import uuid4
 from pymol import cmd
 from pymol.Qt import QtCore
 from pymol.wizard import Wizard
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.scene.signatures import molecule_signature
 from pymolplugins.core.pymol_display import display_updates
 
@@ -310,6 +311,7 @@ class InteractiveFocus(Wizard):
             self.error = ""
         except Exception as error:
             self.error = f"Focus skipped: {error}"
+            record_error()
             print_exc()
         self.cmd.refresh_wizard()
 

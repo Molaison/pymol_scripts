@@ -7,6 +7,7 @@ from uuid import uuid4
 from pymol import cmd
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.alignment import (
     COMPARISON_METHODS as METHODS,
     OVERLAY_COLORS as COLORS,
@@ -284,6 +285,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
             mobile = self.mobile_range.selection() if align else ""
             target = self.reference_range.selection() if align else ""
         except Exception as error:
+            record_error()
             self.status.setText(f"Comparison skipped · {error}")
             return
         self._start_comparison(sources, self.reference.currentText(), self.method.currentData(),
@@ -294,6 +296,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
         try:
             identities = {name: (molecule_identity(cmd, name), cmd.get_object_state(name)) for name in sources}
         except Exception as error:
+            record_error()
             self.status.setText(f"Comparison skipped · {error}")
             return
         self._comparison_was_active = self.scene.active
@@ -393,6 +396,7 @@ class CompareStructuresDialog(QtWidgets.QDialog):
                         cmd.delete(overlay.name)
                 self.clear()
                 self._comparison_controls(True)
+            record_error()
             self.status.setText(f"Comparison skipped · {error}")
             return
         if self._pending_comparison is not None:

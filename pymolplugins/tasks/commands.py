@@ -13,6 +13,7 @@ try:
 except ImportError:
     cmd = None  # type: ignore
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.core.parameters import as_bool, as_float, as_int, extend_command
 from pymolplugins.interactions.presets import PRESETS as INTERACTION_PRESETS
 from pymolplugins.interactions.presets import ligand_preset_for_kind
@@ -107,6 +108,7 @@ def _contacts_apply_hint(
 
 
 def _error(task: str, exc: Exception, action: str) -> Dict[str, object]:
+    record_error(exc, operation=task)
     message = _message(exc)
     scene_preserved = bool(getattr(exc, "scene_preserved", True))
     scene_text = "scene preserved" if scene_preserved else "scene may be partially changed"

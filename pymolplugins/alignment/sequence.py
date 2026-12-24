@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from pymol import cmd
+from pymolplugins.core.diagnostics import record_error
 
 try:
     from pymolplugins.core.parameters import as_bool, as_int, extend_command, sanitize_name
@@ -734,6 +735,7 @@ def pp_select_sequence(
                         "visualization failed: {}".format(output_name, error),
                         flush=True,
                     )
+                    record_error(error)
                     traceback.print_exc()
             elif parsed_visualize:
                 result["visualization_status"] = "skipped_no_matches"
@@ -914,6 +916,7 @@ def select_by_sequence(
     except ValueError as error:
         result = _empty_result()
         result["errors"].append(str(error))
+        record_error(error)
         print("select_by_sequence error: {}".format(error))
         return result
     return pp_select_sequence(

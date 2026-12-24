@@ -6,6 +6,7 @@ import traceback
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.ui.interactions import close_non_modal_info, show_non_modal_info
 
 from .ui_icons import set_tool_icon
@@ -403,6 +404,7 @@ class PanelWindow(QtWidgets.QDockWidget):
         try:
             self.save_preferences(capture)
         except Exception as exc:
+            record_error()
             traceback.print_exc()
             notice_parent = self._notice_parent()
             box = show_non_modal_info(

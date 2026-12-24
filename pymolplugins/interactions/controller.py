@@ -21,6 +21,7 @@ import traceback
 import uuid
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.core.parameters import extend_command
 from .plip_protocol import PLIP_INTERACTION_TYPES
 from .contact_queries import (
@@ -2951,6 +2952,7 @@ def _interaction_console_guard(command_name: str, function: Any, cmd_api: Any) -
                     else "Inspect the traceback; the scene transaction was rolled back."
                 )
                 expected = False
+            record_error(exc, operation=command_name)
             print("%s error: %s" % (command_name, message))
             print("Action: %s" % action)
             if not expected:

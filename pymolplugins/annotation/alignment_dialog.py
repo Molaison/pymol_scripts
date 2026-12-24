@@ -3,6 +3,7 @@
 from pymol.Qt import QtWidgets
 
 from .review_alignment import ATOMS, METHODS, REGIONS, ReviewAlignment
+from pymolplugins.core.diagnostics import record_error
 
 
 def _choice(items, selected):
@@ -129,6 +130,7 @@ class AlignmentDialog(QtWidgets.QDialog):
                     radius=self.radius.value(), mobile=self.mobile.text().strip(), target=self.target.text().strip(),
                 )
             except ValueError as exc:
+                record_error(exc)
                 self.error.setText(str(exc))
                 return
         self.accept()

@@ -8,6 +8,7 @@ from pymol.Qt import QtCore, QtWidgets
 from .qt_widgets import ColumnPicker, qt_enum
 from .panel_style import ElidedLabel, shortcut_keycap
 from .review_config import clearing_choices, decode_value, encode_value, validate_fields, validate_score_config
+from pymolplugins.core.diagnostics import record_error
 
 
 _SAVE_CLICK = "Command+click" if sys.platform == "darwin" else "Ctrl+click"
@@ -487,6 +488,7 @@ class AnnotationFieldsDialog(QtWidgets.QDialog):
                 raise ValueError("Keep at least one annotation field")
             self.result_fields = validate_fields(fields)
         except ValueError as exc:
+            record_error()
             self.error.setText(str(exc))
             return
         self.accept()
@@ -548,6 +550,7 @@ class ScoreGuidanceDialog(QtWidgets.QDialog):
                 rules[name] = rule
             self.result_config = validate_score_config({"columns": None if self.automatic.isChecked() else columns, "rules": rules})
         except ValueError as exc:
+            record_error()
             self.error.setText(str(exc))
             return
         self.accept()

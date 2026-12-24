@@ -13,6 +13,7 @@ import sys
 import traceback
 from typing import Dict, Mapping, Optional
 from urllib.parse import urlparse
+from pymolplugins.core.diagnostics import record_error
 
 try:
     from pymolplugins.worker.backends.plip import (
@@ -226,6 +227,7 @@ def make_handler(app: WorkerApp):
             self.wfile.write(data)
 
         def _error(self, status: int, code: str, message: str):
+            record_error(message, operation=f"worker.{code}")
             self._send(
                 status,
                 {

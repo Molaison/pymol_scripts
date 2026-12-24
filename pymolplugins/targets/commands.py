@@ -12,6 +12,7 @@ try:
 except ImportError:
     cmd = None  # type: ignore
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.core.exec_checked import (
     ForeachCommandError,
     _PENDING_EXECUTIONS,
@@ -41,6 +42,7 @@ def _print_error(
     if quiet:
         return
     scene_status = "scene unchanged" if scene_preserved else "scene may already be changed"
+    record_error(exc, operation=command_name)
     print(f"{command_name} error: {exc}; {scene_status}")
     if not isinstance(exc, ValueError):
         traceback.print_exc()

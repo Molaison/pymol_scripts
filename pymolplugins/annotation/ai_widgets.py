@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.ui.interactions import confirm_destructive
 
 from .ai_commands import build_prompt, output_schema, parse_draft
@@ -128,6 +129,7 @@ class AIConnectionDialog(QtWidgets.QDialog):
                 "api_key": self.key.text().strip()}
 
     def show_error(self, message):
+        record_error("AI configuration failed", error=message)
         self.error.setText(str(message))
         self.error.show()
 
@@ -585,6 +587,8 @@ class AICommandDialog(QtWidgets.QDialog):
             self.feedback(str(exc), True)
 
     def feedback(self, text, error=False):
+        if error:
+            record_error("AI command generation failed")
         from pymolplugins.ui.tokens import get_theme
 
         theme = get_theme()

@@ -19,6 +19,7 @@ from .tokens import (
     get_theme,
     is_dark_palette,
 )
+from pymolplugins.core.diagnostics import record_error
 
 
 def _dark_palette() -> bool:
@@ -467,6 +468,7 @@ class ErrorBanner(QtWidgets.QFrame):
         if not message:
             self.clear()
             return
+        record_error(message)
         self.label.setText(message)
         self.label.show()
         self.show()

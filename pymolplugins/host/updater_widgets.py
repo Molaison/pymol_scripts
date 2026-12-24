@@ -8,6 +8,7 @@ from pymol.Qt import QtCore, QtWidgets
 from pymolplugins import __version__
 from . import updater
 from .workspace import window_settings, _check_settings
+from pymolplugins.core.diagnostics import record_error
 
 
 _controller = None
@@ -90,6 +91,7 @@ class UpdateController(QtCore.QObject):
                 result = function(*args)
             except Exception as exc:
                 error = str(exc)
+                record_error()
                 traceback.print_exc()
             self.completed.emit(kind, result, error)
         threading.Thread(target=work, name="pymolplugins-update", daemon=True).start()

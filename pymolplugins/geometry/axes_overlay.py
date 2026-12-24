@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import traceback
+from pymolplugins.core.diagnostics import record_error
 
 
 def _follow_registration_functions():
@@ -52,6 +53,7 @@ class PutCenterCallback:
                 _unregister_callback_owned(self.name)
             except Exception as exc:
                 print(f"Error: failed to unregister axes overlay '{self.name}': {exc}")
+                record_error()
                 traceback.print_exc()
             threading.Thread(
                 target=cmd.delete,

@@ -3,6 +3,7 @@
 from pymol import cmd
 from pymol.Qt import QtCore, QtWidgets
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.presentation.bundle_view import draw_candidate_cavity, prepare_candidate_cavity
 from pymolplugins.ui.interactions import install_wheel_guard
 from pymolplugins.ui.panel_style import ScopeBadge, apply_style
@@ -509,6 +510,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         try:
             compute, draw_cavity = prepare_candidate_cavity(cmd, followup)
         except Exception as error:
+            record_error()
             self.jobs.warnings.append(f"{followup.title} skipped · {error}")
             return
 

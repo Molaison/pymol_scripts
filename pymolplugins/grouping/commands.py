@@ -7,6 +7,7 @@ import traceback
 from typing import Dict, List
 
 from pymol import cmd
+from pymolplugins.core.diagnostics import record_error
 
 try:
     from pymolplugins.core.parameters import (
@@ -32,6 +33,7 @@ except ImportError:
 def _error_result(exc: Exception, result_field: str) -> Dict[str, object]:
     """Return a structured command error without tracing expected input errors."""
 
+    record_error()
     print(f"Error: {exc}")
     if not isinstance(exc, (TypeError, ValueError)):
         traceback.print_exc()

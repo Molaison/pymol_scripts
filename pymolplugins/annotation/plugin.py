@@ -29,6 +29,7 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.dataset.filtering import ANNOTATION, compile_filter, compile_view, uses_annotation
 from pymolplugins.dataset.file_annotations import (
     OBJECT_PREFIX,
@@ -758,6 +759,7 @@ def _write_persisted_dataset_state(source_reference: str, *, background=False, f
     except Exception as exc:
         print(f"Structure Annotator: state save failed: {exc}")
         print(f"  State path: {dataset_state_path(source_reference, **_state_kwargs())}")
+        record_error()
         traceback.print_exc()
         return None
 
@@ -811,6 +813,7 @@ def _record_current_config_history(*, background=False) -> Optional[str]:
         return record_config_history(dataset_dir, config, **options)
     except Exception as exc:
         print(f"Structure Annotator: global history save failed: {exc}")
+        record_error()
         traceback.print_exc()
         return None
 
@@ -902,6 +905,7 @@ def _restore_latest_config_from_history(*, defer_dataset: bool = False) -> bool:
         return False
     except Exception as exc:
         print(f"Structure Annotator: last-session restore failed: {exc}")
+        record_error()
         traceback.print_exc()
         return False
 
@@ -2030,6 +2034,7 @@ def _park_managed_objects() -> List[_ParkedManagedObject]:
                 cmd.set_name(record.parked, record.original)
                 _candidate_bundles.rename_owner(record.parked, record.original)
             except Exception:
+                record_error()
                 traceback.print_exc()
         raise
     return parked
@@ -2502,6 +2507,7 @@ def _process_preload_tick() -> None:
         _evict_unneeded_objects()
     except Exception as e:
         print(f"Structure Annotator preload error: {e}")
+        record_error()
         traceback.print_exc()
         _preload_queue = [record for record in _preload_queue
                           if record != (generation, entry_id, idx)]
@@ -2565,6 +2571,7 @@ def _sync_row_reference_alignment():
         if use_fixed and not reference:
             return f"Alignment skipped · No row reference for {step_name}"
     except Exception as exc:
+        record_error()
         if not isinstance(exc, ValueError):
             traceback.print_exc()
         detail = str(exc).strip() or type(exc).__name__
@@ -2633,6 +2640,7 @@ def _display_current_structure(*, trust_materialized: bool) -> str:
             _panel._start_candidate_views(*views, switching=True)
         except Exception:
             print("Structure Annotator: could not start the optional view.")
+            record_error()
             traceback.print_exc()
         _panel._queue_preload_maintenance()
     else:
@@ -3954,6 +3962,7 @@ def _commit_prepared_csv_load(plan: _PreparedCsvLoad) -> Dict[str, object]:
             else:
                 _restore_runtime_snapshot(previous)
         except Exception:
+            record_error()
             traceback.print_exc()
         raise
 
@@ -4023,6 +4032,7 @@ def sa_load_csv(
         return _commit_prepared_csv_load(plan)
     except Exception as exc:
         print(f"Structure Annotator CSV load error: {exc}")
+        record_error()
         traceback.print_exc()
         return None
 
@@ -4174,6 +4184,7 @@ def _commit_prepared_directory_load(plan):
             else:
                 _restore_runtime_snapshot(previous)
         except Exception:
+            record_error()
             traceback.print_exc()
         raise
 
@@ -4345,6 +4356,7 @@ def sa_load_dir(path: str = ".", pattern: str = "", *, restore_saved: bool = Tru
         if raise_errors:
             raise
         print(f"Structure Annotator load error: {exc}")
+        record_error()
         traceback.print_exc()
 
 
@@ -4356,6 +4368,7 @@ def sa_next() -> None:
         _navigate_annotation("next")
     except Exception as e:
         print(f"Structure Annotator next error: {e}")
+        record_error()
         traceback.print_exc()
 
 
@@ -4367,6 +4380,7 @@ def sa_prev() -> None:
         _navigate_annotation("previous")
     except Exception as e:
         print(f"Structure Annotator prev error: {e}")
+        record_error()
         traceback.print_exc()
 
 
@@ -4468,6 +4482,7 @@ def sa_annotate(value: str) -> None:
             )
     except Exception as e:
         print(f"Structure Annotator annotate error: {e}")
+        record_error()
         traceback.print_exc()
 
 
@@ -4536,6 +4551,7 @@ def sa_undo() -> None:
             _save_current_dataset_state()
     except Exception as e:
         print(f"Structure Annotator undo error: {e}")
+        record_error()
         traceback.print_exc()
 
 
@@ -4557,6 +4573,7 @@ def sa_goto(position: int) -> None:
         _navigate_annotation("goto", target)
     except Exception as e:
         print(f"Structure Annotator goto error: {e}")
+        record_error()
         traceback.print_exc()
 
 
@@ -4575,6 +4592,7 @@ def sa_next_unannotated() -> None:
         print("Structure Annotator: all files are annotated for this label")
     except Exception as e:
         print(f"Structure Annotator next-unannotated error: {e}")
+        record_error()
         traceback.print_exc()
 
 
@@ -4773,6 +4791,7 @@ def sa_export_csv(out_path: str = "", *, raise_errors: bool = False) -> Optional
         if raise_errors:
             raise
         print(f"Structure Annotator export error: {e}")
+        record_error()
         traceback.print_exc()
         return None
 
@@ -5028,6 +5047,7 @@ def sa_filter(
             else:
                 _restore_runtime_snapshot(previous)
         except Exception:
+            record_error()
             traceback.print_exc()
         result = {"status": "error", "error": str(exc)}
     print(result)
@@ -5285,6 +5305,7 @@ def sa_bind_keys() -> Dict[str, object]:
         return {"status": "bound", "keys": list(callbacks)}
     except Exception as exc:
         print(f"Structure Annotator key binding error: {exc}")
+        record_error()
         traceback.print_exc()
         return {"status": "error", "error": str(exc)}
 
@@ -5302,6 +5323,7 @@ def sa_unbind_keys() -> Dict[str, object]:
         return {"status": "restored", "keys": keys}
     except Exception as exc:
         print(f"Structure Annotator key restore error: {exc}")
+        record_error()
         traceback.print_exc()
         return {"status": "error", "error": str(exc)}
 
@@ -5601,6 +5623,7 @@ class _HistoryCompletionBinding:
                 self.completer.complete()
             self.completer.popup().setCurrentIndex(self.completer.completionModel().index(0, 0))
         except Exception:
+            record_error()
             traceback.print_exc()
             self.completer.popup().hide()
 
@@ -6122,6 +6145,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             _save_changed_camera()
             flush_writes(key=("state", STATE.state_path))
         except Exception:
+            record_error()
             traceback.print_exc()
 
     def eventFilter(self, watched, event):
@@ -6190,9 +6214,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             flush_writes()
             errors = pending_errors()
             if errors:
+                for message in errors:
+                    record_error(message, operation="review.save_settings")
                 print("Structure Annotator: settings save failed while closing: "
                       + "; ".join(errors[-3:]))
         except Exception:
+            record_error()
             traceback.print_exc()
         finally:
             self._error_poll_timer.stop()
@@ -6477,6 +6504,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             query = with_group_ranking(query, clause)
             compile_view(query, columns)
         except (ValueError, SyntaxError) as exc:
+            record_error(exc)
             self.filter_error_label.setText(str(exc))
             self.filter_error_label.show()
             return
@@ -6654,6 +6682,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             if STATE.dataset is not None:
                 _, ranking = compile_view(query, STATE.dataset.columns)
         except ValueError as exc:
+            record_error(exc)
             self.filter_error_label.setText(str(exc))
             self.filter_error_label.show()
             return
@@ -6718,6 +6747,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         try:
             validated = validate_filter_presets([candidate], STATE.dataset.columns)[0]
         except ValueError as exc:
+            record_error(exc)
             self.filter_error_label.setText(str(exc))
             self.filter_error_label.show()
             return
@@ -7885,8 +7915,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._live_command_completion = CommandCompletion(self.live_step_cmd_edit, multiline=True)
 
     def _show_error(self, message, *, partial=False, operation="", error=None):
-        from .error_log import record_error
-
         text = str(message)
         record_error(text, operation=operation or sys._getframe(1).f_code.co_name,
                      error=error, source=self.source_path_edit.text() if operation else STATE.csv_path)
@@ -9814,6 +9842,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         try:
             compute, draw_cavity = prepare_candidate_cavity(cmd, followup)
         except Exception as error:
+            record_error(error)
             self._view_jobs.warnings.append(f"{followup.title} skipped · {error}")
             return
 

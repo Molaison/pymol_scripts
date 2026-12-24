@@ -218,18 +218,17 @@ def extend_command(
     command_api: Any, name: str, function: Callable[..., Any], *, literal: bool = False
 ) -> Callable[..., Any]:
     """Register a canonical PyMOL command through :func:`console_command`."""
+    from .diagnostics import monitored_command
 
     if literal:
         function._pymolplugins_literal_arguments = True
-    if getattr(function, "_pymolplugins_literal_arguments", False):
-        adapted = _literal_console_command(command_api, function)
-        command_api.extend(name, adapted)
+    literal = getattr(function, "_pymolplugins_literal_arguments", False)
+    adapter = _literal_console_command(command_api, function) if literal else console_command(function)
+    adapted = monitored_command(name, adapter)
+    command_api.extend(name, adapted)
+    if literal:
         # PyMOL parsing.LITERAL: preserve the complete quoted regex and template.
         command_api.keyword[name][4] = 20
-        _notify_completion(command_api, name, function)
-        return adapted
-    adapted = console_command(function)
-    command_api.extend(name, adapted)
     _notify_completion(command_api, name, function)
     return adapted
 

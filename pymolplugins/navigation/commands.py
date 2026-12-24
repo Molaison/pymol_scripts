@@ -52,6 +52,7 @@ except ImportError:
         NavigationSession,
     )
 
+from pymolplugins.core.diagnostics import record_error
 from pymolplugins.core.exec_checked import _execute_checked as _execute_checked_command
 
 
@@ -129,6 +130,7 @@ def _error_response(
     action = _one_line(next_step)
     punctuation = "" if detail.endswith((".", "!", "?")) else "."
     if emit:
+        record_error(exc, operation=command)
         print(f"{command} error: {detail}{punctuation} Next: {action}")
     if include_traceback and emit:
         traceback.print_exc()
