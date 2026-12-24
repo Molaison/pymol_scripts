@@ -6084,7 +6084,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._syncing_widgets = True
         self._last_bundle_view = None
         self._interface_radius = "4"
-        self._mass_chain = None
         self.review = None
         self._state_save_timer = QtCore.QTimer(self)
         self._state_save_timer.setSingleShot(True)
@@ -9218,8 +9217,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _fixed_reference_frame(self, name, label, color):
         state = cmd.get_object_state(name) or cmd.get_state()
-        options = (self._selected_views(), self._interface_radius, self.all_interactions.isChecked(),
-                   self.network_menu.arguments(), self._mass_chain,
+        options = (self._view_commands(name, self._selected_views()),
                    STATE.view_colors.get("fixed", {}).get(label), color, state)
         return options, cmd.get_coords(f"%{name}", state)
 
@@ -9578,7 +9576,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             DEFAULT_VIEW_REGISTRY,
             view_preserves_heteroatom_colors,
         )
-        from pymolplugins.presentation.handlers import prepare_quick_views, quick_view_commands
+        from pymolplugins.presentation.handlers import prepare_quick_views
         from pymolplugins.scene import (
             ReferenceViewPolicy,
             SceneObject,
@@ -9617,14 +9615,8 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         if not is_current():
             return owner, request, None, lambda _: None
         identity = molecule_identity(cmd, name)
-        chain = self._mass_chain
-        if chain is not None and "mass" in views and chain not in cmd.get_chains(f"%{name} and polymer.protein"):
-            chain = None
         try:
-            commands = quick_view_commands(name, views, self._interface_radius, chain,
-                                           surface_options=getattr(self, "surface_options", None),
-                                           all_interactions=self.all_interactions.isChecked(),
-                                           **self.network_menu.arguments())
+            commands = self._view_commands(name, views)
             source, compute, draw = prepare_quick_views(cmd, commands, self._view_jobs.warnings)
         except ValueError as exc:
             raise ValueError(f"Reference {request.label} · {exc}") from exc
@@ -9663,13 +9655,10 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _prepare_candidate_view(self, owner, line):
         if isinstance(line, ObjectPresentationState):
-            from pymolplugins.presentation.handlers import prepare_quick_views, quick_view_commands
+            from pymolplugins.presentation.handlers import prepare_quick_views
 
             views = (line.base_view_id, *line.overlays)
-            commands = quick_view_commands(owner, views, self._interface_radius, self._mass_chain,
-                                           surface_options=getattr(self, "surface_options", None),
-                                           all_interactions=self.all_interactions.isChecked(),
-                                           **self.network_menu.arguments())
+            commands = self._view_commands(owner, views)
             if owner in STATE.managed_objects:
                 _candidate_bundles.check_command_references(owner, enumerate(commands.values(), 1))
             source, compute, draw = prepare_quick_views(cmd, commands, self._view_jobs.warnings)
@@ -9879,7 +9868,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
     def _start_candidate_views(self, recipes=(), warnings=(), *, switching=False):
         from pymolplugins.core.pymol_display import display_updates
         from .bundle_view import BundleViewRequest, clear_bundle_legend
-        from .review_view_presets import QUICK_VIEWS
+        from pymolplugins.presentation.registry import SHOW_PRESETS
 
         if not hasattr(self, "_view_jobs"):
             return
@@ -9917,7 +9906,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 self._sync_active_mode_chips()
         views = self._selected_views()
         self.interface_cavity_controls.reset("interface" in views)
-        title = " + ".join(QUICK_VIEWS[key] for key in views)
+        title = " + ".join(SHOW_PRESETS[key] for key in views)
         if views and owner:
             recipes = [(owner, ObjectPresentationState(base_view_id=views[0], overlays=views[1:]))]
         elif STATE.source_mode == "csv" and bundle is not None and owner:
@@ -9980,6 +9969,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         layout.addWidget(buttons)
         dialog.exec_()
 
+    def _view_commands(self, source, views):
+        from pymolplugins.presentation.handlers import quick_view_commands
+        from .view_popup import review_options
+
+        return quick_view_commands(source, views, options_by_view=review_options(self, source))
+
     def _selected_views(self):
         from pymolplugins.presentation.registry import QUICK_VIEW_ORDER
 
@@ -9995,22 +9990,24 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self.comparison.close_pocket()
         if radius is not None:
             self._interface_radius = radius
-            for value, action in self.interface_radius_actions.items():
-                action.setChecked(value == radius)
+            self.quick_views.options_by_view.setdefault("interface", {})["radius"] = radius
         if name:
             self.quick_view_buttons[name].setChecked(enabled)
         else:
             for button in self.quick_view_buttons.values():
                 button.setChecked(False)
+        if hasattr(self.quick_views, "options_by_view"):
+            self.view_undo.setEnabled(bool(self._selected_views()))
         self._sync_active_mode_chips()
         if STATE.current_object:
             self._start_candidate_views()
 
     def _fill_switch_focus(self):
-        from .view_popup import fill_focus_targets, install_surface_button
+        from .view_popup import fill_focus_targets, rebuild_quick_views
 
-        # Panels already open when pp_reload ran still own the old button grid.
-        install_surface_button(self)
+        if not hasattr(self.quick_views, "options_by_view"):
+            rebuild_quick_views(self)
+        self.view_undo.setEnabled(bool(self._selected_views()))
         owner = STATE.current_object
         chains = cmd.get_chains(f"%{owner} and polymer.protein") if owner else ()
         fill_focus_targets(self.switch_focus, self._switch_focus, chains)
@@ -10049,7 +10046,12 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                     cmd.zoom(selection, 5, state=-1, animate=0)
                     return
                 refs = self._visible_reference_names(owner) if mode == "reference" else ()
-                focus_candidate(cmd, owner, mode, self._interface_radius, refs)
+                interface = None
+                if mode == "interface" and "interface" in self._selected_views():
+                    from .view_popup import review_options
+
+                    interface = review_options(self, owner).get("interface")
+                focus_candidate(cmd, owner, mode, self._interface_radius, refs, interface=interface)
             except Exception as exc:
                 if not isinstance(exc, ValueError):
                     traceback.print_exc()
@@ -10154,21 +10156,6 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         STATE.reference_auto_align = destination == "fixed"
         self.reference_auto_align_action.setChecked(STATE.reference_auto_align)
         self.reference_auto_align_action.setEnabled(bool(_fixed_reference_step_name()) and not _added_alignment_target())
-
-    def _fill_mass_view_menu(self, menu):
-        menu.clear()
-        choices = [None]
-        if STATE.current_object:
-            choices.extend(cmd.get_chains(f"%{STATE.current_object} and polymer.protein"))
-        for chain in choices:
-            action = menu.addAction("All chains" if chain is None else f"Only chain {chain or '(blank)'}")
-            action.setCheckable(True)
-            action.setChecked(chain == self._mass_chain)
-            action.triggered.connect(lambda _checked, value=chain: self._choose_mass_chain(value))
-
-    def _choose_mass_chain(self, chain):
-        self._mass_chain = chain
-        self._choose_quick_view("mass")
 
     def _refresh_live_actions(self):
         if not hasattr(self, "live_preview_btn"):

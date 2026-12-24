@@ -392,17 +392,14 @@ def pp_reload(modules=""):
     changed = refresh(modules)
     if changed:
         panel = getattr(sys.modules.get("pymolplugins.annotation.plugin"), "_panel", None)
-        if panel is not None and "pymolplugins.presentation.presets" in changed:
-            from pymolplugins.presentation.presets import QUICK_VIEWS
+        view_modules = {
+            "pymolplugins.annotation.panel_layout", "pymolplugins.annotation.view_popup",
+            "pymolplugins.ui.view_controls", "pymolplugins.presentation.registry",
+        }
+        if panel is not None and view_modules.intersection(changed):
+            from pymolplugins.annotation.view_popup import rebuild_quick_views
 
-            # A rollback retains the current Qt widgets, including the open review.
-            if "chain_surface" not in QUICK_VIEWS and "chain_surface" in panel.quick_view_buttons:
-                button = panel.quick_view_buttons["chain_surface"]
-                if button.isChecked():
-                    panel._choose_quick_view("chain_surface", enabled=False)
-                panel.quick_view_buttons.pop("chain_surface")
-                button.hide()
-                button.deleteLater()
+            rebuild_quick_views(panel)
         expected, _ = _expected_callbacks()
         for name, callback in expected.items():
             if name not in conflicts and COMMAND_TARGETS[name][0] in changed:

@@ -341,64 +341,9 @@ def _csv_fields(panel, form):
 
 
 def _quick_views(panel):
-    from pymolplugins.ui.view_controls import ALL_INTERACTIONS_LABEL, ALL_INTERACTIONS_TIP, InteractionNetworkMenu
+    from .view_popup import build_quick_views
 
-    from .review_view_presets import QUICK_VIEWS
-    from .view_popup import install_surface_button, review_color_button
-
-    panel.quick_views = QtWidgets.QWidget(panel)
-    outer = QtWidgets.QVBoxLayout(panel.quick_views)
-    outer.setContentsMargins(0, 0, 0, 0)
-    outer.setSpacing(3)
-    layout = QtWidgets.QGridLayout()
-    layout.setHorizontalSpacing(4)
-    layout.setVerticalSpacing(4)
-    layout.setColumnStretch(0, 1)
-    layout.setColumnStretch(1, 1)
-    outer.addLayout(layout)
-    panel.quick_view_buttons = {}
-    panel.interface_radius_actions = {}
-    captions = {"overview": "Overview", "interface": "Interface", "membrane": "Membrane", "mass": "MASS"}
-    for index, (name, caption) in enumerate(captions.items()):
-        title = QUICK_VIEWS[name]
-        button = QtWidgets.QToolButton(panel.quick_views)
-        button.setText(caption)
-        button.setCheckable(True)
-        button.setProperty("role", "view")
-        button.setAccessibleName(title)
-        button.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-        button.clicked.connect(lambda checked, key=name: panel._choose_quick_view(key, enabled=checked))
-        button.setToolTip(f"{title} · Combine with other views. Click again to remove this layer.")
-        layout.addWidget(button, index // 2, index % 2)
-        panel.quick_view_buttons[name] = button
-        if name == "interface":
-            menu = QtWidgets.QMenu(button)
-            for radius in ("4", "6"):
-                action = menu.addAction(radius + " Å neighborhood")
-                action.setCheckable(True)
-                action.setChecked(radius == "4")
-                action.triggered.connect(lambda _checked, value=radius: panel._choose_quick_view("interface", value))
-                panel.interface_radius_actions[radius] = action
-            menu.addSeparator()
-            panel.all_interactions = menu.addAction(ALL_INTERACTIONS_LABEL)
-            panel.all_interactions.setCheckable(True)
-            panel.all_interactions.setToolTip(ALL_INTERACTIONS_TIP)
-            menu.setToolTipsVisible(True)
-            panel.all_interactions.triggered.connect(lambda _: panel._choose_quick_view("interface"))
-            panel.network_menu = InteractionNetworkMenu(menu)
-            menu.addMenu(panel.network_menu)
-            panel.network_menu.changed.connect(lambda: panel._choose_quick_view("interface"))
-            button.setMenu(menu)
-            button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
-        elif name == "mass":
-            menu = QtWidgets.QMenu(button)
-            menu.aboutToShow.connect(lambda: panel._fill_mass_view_menu(menu))
-            button.setMenu(menu)
-            button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
-    outer.addWidget(review_color_button(panel))
-    install_surface_button(panel)
-    panel.quick_views.setEnabled(False)
-    return panel.quick_views
+    return build_quick_views(panel)
 
 
 def _interface_cavity_controls(panel):

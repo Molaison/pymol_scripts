@@ -114,6 +114,15 @@ class ViewLayers(QtWidgets.QWidget):
         form.addRow(self.chain_hint)
         form.addRow(self.nucleic)
 
+    def set_options(self, options):
+        self.surface.setChecked(options.get("surface", False))
+        self.nucleic.setChecked(options.get("nucleic", True))
+        self.transparency.setValue(round(float(options.get("transparency", 0.5)) * 100))
+        self.contacts_only.setChecked("cutoff" in options)
+        self.cutoff.setValue(options.get("cutoff", 5.0))
+        self.all_interactions.setChecked(options.get("all_interactions", False))
+        set_network_options(self.network_menu, options)
+
     def set_view(self, view):
         by_chain = view == "chain_surface"
         self.setVisible(view in {"overview", "interface", "chain_surface"})
@@ -140,6 +149,111 @@ class ViewLayers(QtWidgets.QWidget):
         if not self.contacts_only.isHidden() and self.contacts_only.isChecked():
             options["cutoff"] = self.cutoff.value()
         return options
+
+
+def set_network_options(menu, options):
+    depth = options.get("network", 0)
+    for action in menu.depths.actions():
+        if action.data() == depth:
+            action.setChecked(True)
+            break
+    menu.backbone.setChecked(options.get("backbone", False))
+    menu._update_title()
+
+
+def view_combo(entries, label):
+    combo = QtWidgets.QComboBox()
+    combo.setAccessibleName(label)
+    for title, value in entries:
+        combo.addItem(title, value)
+    return combo
+
+
+def build_view_options(editor, layout):
+    """Install the same structure controls in Scene View and Review."""
+    editor.options = QtWidgets.QWidget()
+    choices = QtWidgets.QFormLayout(editor.options)
+    choices.setContentsMargins(0, 0, 0, 0)
+    editor.mode = view_combo(
+        (("Auto", "auto"), ("Protein–protein", "protein"), ("Protein–ligand", "ligand")),
+        "Interface type",
+    )
+    editor.radius = view_combo((("4 Å", "4"), ("6 Å", "6")), "Contact distance")
+    editor.scope = view_combo((("Nearby", "nearby"), ("Interacting", "interacting")), "Side chains")
+    editor.first = view_combo((), "First chain")
+    editor.second = view_combo((), "Second chain")
+    for label, element in (("Interface type", editor.mode), ("Contact distance", editor.radius),
+                           ("Side chains", editor.scope), ("First chain", editor.first),
+                           ("Second chain", editor.second)):
+        choices.addRow(label, element)
+    layout.addWidget(editor.options)
+    editor.layers = ViewLayers(editor)
+    layout.addWidget(editor.layers)
+
+
+def set_view_chains(editor, chains):
+    for combo in (editor.first, editor.second):
+        previous = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Auto", "auto")
+        for chain in chains:
+            combo.addItem(chain or "(blank)", "chain:" + chain)
+        combo.setCurrentIndex(max(0, combo.findData(previous)))
+        combo.blockSignals(False)
+
+
+def update_view_options(editor, key):
+    editor.layers.set_view(key)
+    editor.options.setVisible(key in ("interface", "mass"))
+    form = editor.options.layout()
+    for control in (editor.mode, editor.radius, editor.scope):
+        control.setVisible(key == "interface")
+        form.labelForField(control).setVisible(key == "interface")
+    interface = key == "interface"
+    mass = key == "mass"
+    form.labelForField(editor.first).setText(
+        "Target chain" if interface else "Partner chain" if mass else "First chain"
+    )
+    form.labelForField(editor.second).setText(
+        "Partner chain" if interface else "Target chain" if mass else "Second chain"
+    )
+    allow_second = editor.mode.currentData() != "ligand" if interface else editor.first.currentData() != "auto"
+    editor.second.setEnabled(allow_second)
+
+
+def restore_view_options(editor, key, options):
+    """Restore an applied layer after filling the available chains for this object."""
+    target = options.get("target_chain", "auto")
+    partner = options.get("binder_chain", "auto")
+    first, second = (partner, target) if key == "mass" else (target, partner)
+    for combo, value in ((editor.first, first), (editor.second, second),
+                         (editor.mode, options.get("mode", "auto")),
+                         (editor.radius, options.get("radius", "4")),
+                         (editor.scope, options.get("scope", "nearby"))):
+        combo.setCurrentIndex(max(0, combo.findData(value)))
+    editor.layers.set_options(options)
+    update_view_options(editor, key)
+
+
+def view_command(editor, key, source):
+    from pymolplugins.presentation.presets import show_preset_command
+
+    return show_preset_command(key, source, **view_arguments(editor, key))
+
+
+def view_arguments(editor, key):
+    """Read the shared editor, mapping displayed chains to their command roles."""
+    options = editor.layers.arguments()
+    if key in ("mass", "interface"):
+        first = editor.first.currentData()
+        second = editor.second.currentData() if editor.second.isEnabled() else "auto"
+        target, binder = (second, first) if key == "mass" else (first, second)
+        options.update(target_chain=target, binder_chain=binder)
+    if key == "interface":
+        options.update(mode=editor.mode.currentData(), radius=editor.radius.currentData(),
+                       scope=editor.scope.currentData())
+    return options
 
 
 class CavityControls(QtWidgets.QWidget):

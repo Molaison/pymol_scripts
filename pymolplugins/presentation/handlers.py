@@ -8,6 +8,7 @@ from typing import Mapping, Optional
 from pymolplugins.core.diagnostics import record_error
 from pymolplugins.scene import ObjectPresentationState, SceneObject, ViewSpec
 
+from . import registry
 from .presets import (
     VIEW_DEFAULT_OPTIONS,
     prepare_review_command,
@@ -17,11 +18,16 @@ from .presets import (
 from .reconciler import SceneReconciler
 
 
-BUILTIN_HANDLER_VIEWS = ("overview", "interface", "membrane", "mass", "chain_surface")
+BUILTIN_HANDLER_VIEWS = tuple(registry.SHOW_PRESETS)
 
 
-def quick_view_commands(name, views, radius, mass_chain, **interface_options):
+def quick_view_commands(name, views, radius="4", mass_chain=None, *, options_by_view=None, **interface_options):
     """Build the ordered commands for a candidate or its references."""
+    if options_by_view is not None:
+        return {
+            view: show_preset_command(view, name, **options_by_view.get(view, {}))
+            for view in views
+        }
     return {
         view: quick_view_command(view, name, radius, mass_chain, **interface_options)
         for view in views
@@ -105,7 +111,7 @@ def register_builtin_view_handlers(
     defaults: Optional[Mapping[str, object]] = None,
 ) -> SceneReconciler:
     """Register the built-in structure view handlers."""
-    for view_id in BUILTIN_HANDLER_VIEWS:
+    for view_id in registry.SHOW_PRESETS:
         if view_id in reconciler.views:
             reconciler.register_view_handler(
                 view_id,

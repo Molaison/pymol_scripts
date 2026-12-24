@@ -7,10 +7,13 @@ from pymolplugins.core.diagnostics import record_error
 from pymolplugins.presentation.bundle_view import draw_candidate_cavity, prepare_candidate_cavity
 from pymolplugins.ui.interactions import install_wheel_guard
 from pymolplugins.ui.panel_style import ScopeBadge, apply_style
-from pymolplugins.ui.view_controls import CavityControls, ViewLayers
+from pymolplugins.ui.view_controls import (
+    CavityControls, build_view_options, set_view_chains, update_view_options,
+    view_combo, view_command,
+)
 from pymolplugins.ui.view_jobs import ViewJobs
 from pymolplugins.presentation import (
-    SHOW_PRESETS,
+    registry,
     CandidateCavity,
     MembraneNotice,
     SceneReconciler,
@@ -20,7 +23,6 @@ from pymolplugins.presentation import (
     register_builtin_view_handlers,
     register_cavity_renderer,
     review_view_undoable,
-    show_preset_command,
     undo_review_view,
 )
 from pymolplugins.scene import (
@@ -47,14 +49,6 @@ def ensure_cavity_renderer():
 
 
 _dialog = None
-
-
-def _combo(entries, label):
-    combo = QtWidgets.QComboBox()
-    combo.setAccessibleName(label)
-    for title, value in entries:
-        combo.addItem(title, value)
-    return combo
 
 
 def _model_selection(name):
@@ -190,7 +184,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         obj_page = QtWidgets.QWidget(self.scope_stack)
         obj_form = QtWidgets.QFormLayout(obj_page)
         obj_form.setContentsMargins(0, 0, 0, 0)
-        self.objects = _combo((), "Object")
+        self.objects = view_combo((), "Object")
         self.objects.setMinimumContentsLength(16)
         self.objects.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         object_row = QtWidgets.QHBoxLayout()
@@ -253,25 +247,11 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.tabs.currentChanged.connect(self._tab_changed)
         layout = QtWidgets.QVBoxLayout(structure)
         form = QtWidgets.QFormLayout()
-        self.preset = _combo(((title, key) for key, title in SHOW_PRESETS.items()), "Structure view")
+        self.preset = view_combo((), "Structure view")
+        self._refresh_presets()
         form.addRow("View", self.preset)
         layout.addLayout(form)
-        self.options = QtWidgets.QWidget()
-        choices = QtWidgets.QFormLayout(self.options)
-        choices.setContentsMargins(0, 0, 0, 0)
-        self.mode = _combo((("Auto", "auto"), ("Protein–protein", "protein"),
-                            ("Protein–ligand", "ligand")), "Interface type")
-        self.radius = _combo((("4 Å", "4"), ("6 Å", "6")), "Contact distance")
-        self.scope = _combo((("Nearby", "nearby"), ("Interacting", "interacting")), "Side chains")
-        self.first = _combo((), "First chain")
-        self.second = _combo((), "Second chain")
-        for label, element in (("Interface type", self.mode), ("Contact distance", self.radius),
-                               ("Side chains", self.scope), ("First chain", self.first),
-                               ("Second chain", self.second)):
-            choices.addRow(label, element)
-        layout.addWidget(self.options)
-        self.layers = ViewLayers(self)
-        layout.addWidget(self.layers)
+        build_view_options(self, layout)
         self.cavities = CavityControls(self)
         layout.addWidget(self.cavities)
         self.quick_view_status = QtWidgets.QLabel()
@@ -330,7 +310,20 @@ class ShowPresetsDialog(QtWidgets.QDialog):
     def _derived_names(self):
         return {obj.name for obj in self._scene.by_role(SceneRole.DERIVED)}
 
+    def _refresh_presets(self):
+        current = [(self.preset.itemData(i), self.preset.itemText(i)) for i in range(self.preset.count())]
+        if current == list(registry.SHOW_PRESETS.items()):
+            return
+        previous = self.preset.currentData()
+        self.preset.blockSignals(True)
+        self.preset.clear()
+        for key, title in registry.SHOW_PRESETS.items():
+            self.preset.addItem(title, key)
+        self.preset.setCurrentIndex(max(0, self.preset.findData(previous)))
+        self.preset.blockSignals(False)
+
     def refresh_objects(self, *, source=None):
+        self._refresh_presets()
         previous = self.objects.currentData()
         self._scene.prune_missing(cmd)
         names = loaded_molecules(cmd, exclude=self._derived_names())
@@ -357,6 +350,8 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.appearance_objects.set_objects(names, appearance, preserve_empty=preserve_empty)
         if previous != self.objects.currentData():
             self._object_changed()
+        elif previous:
+            set_view_chains(self, cmd.get_chains(f"%{previous} and polymer.protein"))
         self._refresh_scope()
         self._update_options()
 
@@ -365,15 +360,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self._refresh_scope()
         self.jobs.cancel()
         chains = cmd.get_chains(f"%{source} and polymer.protein") if source else []
-        for combo in (self.first, self.second):
-            previous = combo.currentData()
-            combo.blockSignals(True)
-            combo.clear()
-            combo.addItem("Auto", "auto")
-            for chain in chains:
-                combo.addItem(chain or "(blank)", "chain:" + chain)
-            combo.setCurrentIndex(max(0, combo.findData(previous)))
-            combo.blockSignals(False)
+        set_view_chains(self, chains)
         self._preset_changed()
 
     def _preset_changed(self):
@@ -384,21 +371,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
 
     def _update_options(self):
         key = self.preset.currentData()
-        self.layers.set_view(key)
-        self.options.setVisible(key in ("interface", "mass"))
-        form = self.options.layout()
-        for control in (self.mode, self.radius, self.scope):
-            control.setVisible(key == "interface")
-            form.labelForField(control).setVisible(key == "interface")
-        interface = key == "interface"
-        mass = key == "mass"
-        form.labelForField(self.first).setText(
-            "Target chain" if interface else "Partner chain" if mass else "First chain"
-        )
-        form.labelForField(self.second).setText(
-            "Partner chain" if interface else "Target chain" if mass else "Second chain"
-        )
-        self.second.setEnabled(self.mode.currentData() != "ligand" if interface else self.first.currentData() != "auto")
+        update_view_options(self, key)
         ready = bool(self.objects.currentData())
         current_target = self.objects.currentData()
         self.apply.setEnabled(ready)
@@ -417,12 +390,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
 
     def command(self):
         key = self.preset.currentData()
-        first = self.first.currentData()
-        second = self.second.currentData() if self.second.isEnabled() else "auto"
-        target, binder = (second, first) if key == "mass" else (first, second)
-        return show_preset_command(key, self.objects.currentData(), self.mode.currentData(),
-                                   self.radius.currentData(), self.scope.currentData(), target, binder,
-                                   **self.layers.arguments())
+        return view_command(self, key, self.objects.currentData())
 
     def copy_command(self):
         QtWidgets.QApplication.clipboard().setText(self.command())
@@ -454,7 +422,7 @@ class ShowPresetsDialog(QtWidgets.QDialog):
         self.jobs.start(
             (self.request, source, source_id),
             [(source, self.command())],
-            title=SHOW_PRESETS[key],
+            title=registry.SHOW_PRESETS[key],
             exclusive=True,
         )
 

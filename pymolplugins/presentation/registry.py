@@ -102,15 +102,6 @@ BUILTIN_VIEW_SPECS = (
         tags=frozenset({"quick_view", "show_preset"}),
     ),
     ViewSpec(
-        id="chain_surface",
-        title="Surface by chain",
-        supports_reference=True,
-        preserve_heteroatom_colors=True,
-        tint_reference_context=False,
-        allows_camera_focus=False,
-        tags=frozenset({"quick_view", "show_preset", "surface"}),
-    ),
-    ViewSpec(
         id="interface",
         title="Interface & pocket",
         independent_representation=True,
@@ -139,6 +130,15 @@ BUILTIN_VIEW_SPECS = (
         tags=frozenset({"quick_view", "show_preset"}),
     ),
     ViewSpec(
+        id="chain_surface",
+        title="Surface by chain",
+        supports_reference=True,
+        preserve_heteroatom_colors=True,
+        tint_reference_context=False,
+        allows_camera_focus=False,
+        tags=frozenset({"quick_view", "show_preset", "surface"}),
+    ),
+    ViewSpec(
         id="bundle",
         title="Bundle view",
         supports_reference=False,
@@ -158,9 +158,10 @@ BUILTIN_VIEW_SPECS = (
     ),
 )
 
-# Overview resets representations, Interface sets chain colors, then MASS
-# colors residues. Membrane draws its own copies after the molecule is styled.
-QUICK_VIEW_ORDER = ("overview", "interface", "mass", "membrane", "chain_surface")
+SHOW_PRESETS = {spec.id: spec.title for spec in BUILTIN_VIEW_SPECS if "show_preset" in spec.tags}
+# Color the molecule (including MASS) before drawing copies of it.
+_COPY_ORDER = {"membrane": 1, "chain_surface": 2}
+QUICK_VIEW_ORDER = tuple(sorted(SHOW_PRESETS, key=lambda key: _COPY_ORDER.get(key, 0)))
 DEFAULT_VIEW_REGISTRY = ViewRegistry(BUILTIN_VIEW_SPECS)
 BUILTIN_OVERLAY_SPECS = (
     *(OverlaySpec(id=view, title=DEFAULT_VIEW_REGISTRY.require(view).title,

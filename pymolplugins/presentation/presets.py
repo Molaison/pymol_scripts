@@ -22,20 +22,14 @@ from pymolplugins.interactions.interface_atoms import (
 from .contact_network import network_depth, residue_contacts
 from .membrane import MembraneNotice, draw_membrane, estimate_membrane
 from .reference_style import AppearanceSnapshot, reference_color
+from . import registry
 from .selections import CandidateCavity, LIPID_SELECTION, POCKET_LIGAND, POCKET_PROTEIN, chain_selection
 
 
 REVIEW_VIEW_COMMANDS = frozenset(
     {"pp_view", "sa_view_cartoon", "sa_view_interface", "sa_view_membrane", "sa_view_mass"}
 )
-QUICK_VIEWS = {
-    "overview": "Structure overview",
-    "interface": "Interface & pocket",
-    "membrane": "Membrane topology",
-    "mass": "MASS",
-    "chain_surface": "Surface by chain",
-}
-SHOW_PRESETS = dict(QUICK_VIEWS)
+QUICK_VIEWS = SHOW_PRESETS = registry.SHOW_PRESETS
 _OVERVIEW_ALIASES = {
     "cartoon": (False, 0.5, False),
     "surface": (True, 0.25, False),
@@ -136,8 +130,8 @@ def show_preset_command(
     network=VIEW_DEFAULT_OPTIONS["network"],
     backbone=VIEW_DEFAULT_OPTIONS["backbone"],
 ):
-    if view not in SHOW_PRESETS and view not in _OVERVIEW_ALIASES:
-        raise ValueError("Choose " + ", ".join(SHOW_PRESETS))
+    if view not in registry.SHOW_PRESETS and view not in _OVERVIEW_ALIASES:
+        raise ValueError("Choose " + ", ".join(registry.SHOW_PRESETS))
     options = ()
     if view == "chain_surface":
         options = (f"transparency={transparency}",)
@@ -278,9 +272,12 @@ def _contact_sides(first, second, radius):
     return f"({left}) within {radius:g} of ({right})", f"({right}) within {radius:g} of ({left})"
 
 
-def contact_residues(api, source, mode, radius, *, ligand_filter="", protein_only=False):
+def contact_residues(api, source, mode, radius, *, ligand_filter="", protein_only=False,
+                     target_chain="auto", binder_chain="auto"):
     """Select whole residues at the interface using the View contact definition."""
-    pairs, ligand = interface_partners(api, source, mode)
+    target = _chain_arg(source, target_chain, api)
+    binder = _chain_arg(source, binder_chain, api)
+    pairs, ligand = interface_partners(api, source, mode, target, binder)
     if not pairs:
         raise ValueError("No protein–ligand pair" if ligand else "No interface partners")
     if ligand_filter and ligand:
@@ -294,7 +291,7 @@ def contact_residues(api, source, mode, radius, *, ligand_filter="", protein_onl
     return "byres (" + " or ".join(sides) + ")"
 
 
-def focus_candidate(api, source, mode, radius, references=()):
+def focus_candidate(api, source, mode, radius, references=(), *, interface=None):
     """Frame the requested target in the current orientation without changing its style."""
     selection = f"%{source}"
     padding = 5
@@ -310,7 +307,12 @@ def focus_candidate(api, source, mode, radius, references=()):
     elif mode in ("interface", "protein", "pocket"):
         source = _source_object(api, source)
         partner_mode = {"interface": "auto", "protein": "protein", "pocket": "ligand"}[mode]
-        selection = contact_residues(api, source, partner_mode, radius)
+        options = interface or {}
+        selection = contact_residues(
+            api, source, options.get("mode", partner_mode), radius,
+            target_chain=options.get("target_chain", "auto"),
+            binder_chain=options.get("binder_chain", "auto"),
+        )
     elif mode != "structure":
         raise ValueError("Choose a focus target")
     if not api.count_atoms(selection):
