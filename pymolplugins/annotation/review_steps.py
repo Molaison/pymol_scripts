@@ -25,17 +25,19 @@ def normalize_review_steps(config):
     steps = config.get("steps")
     if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
         return config
-    objects = [step for step in steps if step.get("type") == "object"]
     reference = config.get("reference_column")
     if reference:
         steps = [dict(step, path_column=reference)
                  if step.get("type") == "object" and step.get("name") == "reference"
                  and step.get("path_column", "") == "" else step for step in steps]
-    if len(objects) != 1 or objects[0].get("name") != "structure":
+    # Fixed references have their own paths and never compete for the main column.
+    candidates = [step for step in steps
+                  if step.get("type") == "object" and step.get("fixed", False) is False]
+    if len(candidates) != 1 or candidates[0].get("name") != "structure":
         return dict(config, steps=steps)
-    main = objects[0]
-    if main.get("fixed") or main.get("path_column", "") not in ("", config.get("path_column", "structure_path")):
-        return config
+    main = candidates[0]
+    if main.get("path_column", "") not in ("", config.get("path_column", "structure_path")):
+        return dict(config, steps=steps)
 
     def rename(template):
         # Preserve escaped braces in literal text, including {{structure}}.
@@ -44,9 +46,11 @@ def normalize_review_steps(config):
         return re.sub(r"(?<!\{)((?:\{\{)*)\{structure\}", r"\1{candidate}", template)
 
     result = dict(config)
-    result["steps"] = [dict(step) for step in steps]
-    for step in result["steps"]:
-        if step.get("type") == "object":
+    result["steps"] = []
+    for original in steps:
+        step = dict(original)
+        result["steps"].append(step)
+        if original is main:
             step["name"] = "candidate"
             step.pop("path_column", None)
         for key in ("commands", "on_load_cmd"):
