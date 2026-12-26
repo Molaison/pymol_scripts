@@ -33,6 +33,26 @@ def _normal_name(value):
     return re.sub(r"\W+", "_", value).strip("_").casefold()
 
 
+_SCORE_PRIORITY = ("iptm", "plddt", "ipsae", "ipae", "lis", "weighted_score", "score", "cms")
+_DEFAULT_METRICS = (*_SCORE_PRIORITY[:5], "rmsd", *_SCORE_PRIORITY[5:], "ptm", "pae", "dockq", "ddg", "energy")
+
+
+def default_score_columns(columns, excluded):
+    """Suggest up to six named metrics when the source has no column selection."""
+    matches = []
+    for name in columns:
+        key = _normal_name(name)
+        if name in excluded or key.endswith(("_pass", "_id", "_path", "_file", "_label")):
+            continue
+        tokens = re.sub(r"\d+$", "", key).split("_")
+        for index, metric in enumerate(_DEFAULT_METRICS):
+            if metric in tokens or key == metric:
+                matches.append((index, name))
+                break
+    matches.sort(key=lambda item: item[0])
+    return [name for _, name in matches[:6]]
+
+
 def _pass_column(name, columns):
     wanted = {_normal_name(name) + "_pass", "score_" + _normal_name(name) + "_pass"}
     return next((column for column in columns if _normal_name(column) in wanted), "")
@@ -79,17 +99,20 @@ class ScoreSummary:
                 percentile = 50 * (bisect_left(distribution, value) + bisect_right(distribution, value)) / len(distribution)
             relative_tone = "neutral"
             relative = f"n={len(distribution):,}"
+            rank = ""
             if percentile is not None:
                 if direction == "neutral":
-                    relative = f"Value P{percentile:.0f} · n={len(distribution):,}"
+                    rank = f"P{percentile:.0f}"
+                    relative = f"Value {rank} · n={len(distribution):,}"
                 else:
                     quality = percentile if direction == "higher" else 100 - percentile
-                    relative = f"Relative rank {quality:.0f}/100 · n={len(distribution):,}"
+                    rank = f"{quality:.0f}/100"
+                    relative = f"Relative rank {rank} · n={len(distribution):,}"
                     relative_tone = "good" if quality >= 80 else "bad" if quality <= 20 else "middle"
             absolute, tone = _absolute(value, entry.metadata, rule, self.pass_columns[name])
             result.append({"column": name, "value": format_score(raw), "raw": "" if raw is None else str(raw),
                            "absolute": absolute, "absolute_tone": tone,
-                           "relative": relative, "relative_tone": relative_tone,
+                           "relative": relative, "relative_tone": relative_tone, "rank": rank,
                            "direction": direction, "percentile": percentile,
                            "pass_column": self.pass_columns[name]})
         return result
@@ -104,8 +127,8 @@ def prepare_score_summary(entries, selected_columns, config=None, *, excluded=()
         available = set(candidates)
         candidates = [name for name in config["columns"] if name in available]
     else:
-        priorities = ("iptm", "plddt", "ipsae", "ipae", "lis", "weighted_score", "score", "cms")
-        candidates.sort(key=lambda name: next((i for i, token in enumerate(priorities) if token in name.casefold()), len(priorities)))
+        candidates.sort(key=lambda name: next((i for i, token in enumerate(_SCORE_PRIORITY)
+                                               if token in name.casefold()), len(_SCORE_PRIORITY)))
     distributions = {}
     for name in candidates:
         values = []

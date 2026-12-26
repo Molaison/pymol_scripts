@@ -556,6 +556,13 @@ class ScoreGuidanceDialog(QtWidgets.QDialog):
         self.accept()
 
 
+_SCORE_BADGES = {
+    "CSV: pass": "Pass", "CSV: fail": "Fail", "Target met": "Met",
+    "Outside target": "Outside", "Between targets": "Between",
+    "No absolute rule": "",
+}
+
+
 class ScoreFooter(QtWidgets.QWidget):
     copyRequested = QtCore.Signal()
 
@@ -582,7 +589,7 @@ class ScoreFooter(QtWidgets.QWidget):
         scores.addWidget(self.hint)
         self.grid = QtWidgets.QGridLayout()
         self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setVerticalSpacing(3)
+        self.grid.setSpacing(4)
         scores.addLayout(self.grid)
         scores.addStretch()
         self.scroll.setWidget(body)
@@ -597,7 +604,7 @@ class ScoreFooter(QtWidgets.QWidget):
         self.copy_button.clicked.connect(self.copyRequested)
         actions.addWidget(self.copy_button)
         self.help_button = QtWidgets.QToolButton()
-        self.help_button.setText("About scores")
+        self.help_button.setText("Ranks…")
         self.help_button.setProperty("role", "compact")
         self.help_button.setAccessibleName("About scores")
         self.help_button.setToolTip("About scores")
@@ -606,7 +613,7 @@ class ScoreFooter(QtWidgets.QWidget):
         layout.addLayout(actions)
         layout.setAlignment(actions, QtCore.Qt.AlignTop)
         self.cards = {}
-        self._grid_columns = 2
+        self._grid_columns = 0
 
     def _show_help(self):
         from pymolplugins.ui.interactions import show_non_modal_info
@@ -614,8 +621,9 @@ class ScoreFooter(QtWidgets.QWidget):
         show_non_modal_info(
             self,
             "About scores",
-            "Relative rank compares the current filtered set, not just a sample; it is not pass/fail.\n\n"
-            "Target and CSV pass/fail badges use configured rules or table values.",
+            "P is the value percentile in the filtered set. A rank out of 100 uses the configured "
+            "better direction. Both use the full filtered set, including unsampled rows.\n\n"
+            "Pass and Fail come from the CSV. Met, Between and Outside use your score targets.",
         )
 
     def enable_copy(self, widget):
@@ -628,57 +636,74 @@ class ScoreFooter(QtWidgets.QWidget):
             self.copyRequested.emit()
             return True
         if watched is self.scroll.widget() and event.type() == QtCore.QEvent.LayoutRequest:
-            height = watched.sizeHint().height()
-            self.scroll.setFixedHeight(min(height, 110))
+            self._fit_grid()
         return super().eventFilter(watched, event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        columns = 3 if self.width() >= 400 else 2
+        self._fit_grid()
+
+    def _fit_grid(self):
+        count = len(self.cards)
+        if not count:
+            self.scroll.setFixedHeight(self.hint.sizeHint().height())
+            return
+        cell_width = self.fontMetrics().horizontalAdvance("ipSAE   0.000") + 20
+        columns = max(1, self.scroll.width() // cell_width)
+        if count <= 2 * columns:
+            columns = count if count <= columns else (count + 1) // 2
+        # The Windows overlay scrollbar paints on top of the last column.
+        gutter = self.scroll.verticalScrollBar().sizeHint().width() if count > 2 * columns else 0
+        if self.grid.contentsMargins().right() != gutter:
+            self.grid.setContentsMargins(0, 0, gutter, 0)
         if columns != self._grid_columns:
+            for index in range(max(columns, self.grid.columnCount())):
+                self.grid.setColumnStretch(index, int(index < columns))
             self._grid_columns = columns
             for index, (frame, _labels) in enumerate(self.cards.values()):
                 self.grid.addWidget(frame, index // columns, index % columns)
+        frames = [frame for frame, _ in self.cards.values()]
+        rows = [max(frame.sizeHint().height() for frame in frames[start:start + columns])
+                for start in range(0, min(count, 2 * columns), columns)]
+        self.scroll.setFixedHeight(sum(rows) + (len(rows) - 1) * self.grid.verticalSpacing())
+
+    def _add_score(self, name):
+        frame = QtWidgets.QFrame(self.scroll.widget())
+        self.enable_copy(frame)
+        box = QtWidgets.QVBoxLayout(frame)
+        box.setContentsMargins(2, 0, 6, 0)
+        box.setSpacing(0)
+        labels = [ElidedLabel() for _ in range(4)]
+        for label, role in zip(labels, ("muted", "scoreValue", "scoreBadge", "scoreRelative")):
+            label.setProperty("role", role)
+            label.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+        labels[0].setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        labels[1].setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
+        labels[3].setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        for left, right in (labels[:2], labels[2:]):
+            row = QtWidgets.QHBoxLayout()
+            row.setSpacing(4)
+            row.addWidget(left, 1 if left is labels[0] else 0)
+            if left is labels[2]:
+                row.addStretch(1)
+            row.addWidget(right)
+            box.addLayout(row)
+        self.cards[name] = (frame, labels)
 
     def show_scores(self, candidate, cards, cohort_count, selected_count=1, loading=False):
         self.title.setText(f"Candidate: {candidate}" + (f" · {selected_count} rows selected for annotation" if selected_count > 1 else ""))
         self.title.setToolTip(str(candidate))
         names = tuple(card["column"] for card in cards)
-        if names != tuple(self.cards):
+        changed = names != tuple(self.cards)
+        if changed:
             while self.grid.count():
                 frame = self.grid.takeAt(0).widget()
                 frame.hide()
                 frame.deleteLater()
             self.cards = {}
-            for index, name in enumerate(names):
-                frame = QtWidgets.QFrame()
-                self.enable_copy(frame)
-                box = QtWidgets.QVBoxLayout(frame)
-                box.setContentsMargins(2, 2, 6, 2)
-                box.setSpacing(1)
-                labels = [ElidedLabel() for _ in range(4)]
-                labels[0].setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
-                labels[0].setProperty("role", "muted")
-                labels[1].setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
-                labels[1].setProperty("role", "scoreValue")
-                labels[2].setProperty("role", "scoreBadge")
-                labels[3].setProperty("role", "scoreRelative")
-                for label in labels:
-                    label.setTextFormat(qt_enum("TextFormat", "PlainText"))
-                heading = QtWidgets.QHBoxLayout()
-                heading.setSpacing(10)
-                heading.addWidget(labels[0])
-                heading.addWidget(labels[1])
-                if len(names) == 1:
-                    labels[3].setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
-                    heading.addWidget(labels[3])
-                heading.addStretch(1)
-                box.addLayout(heading)
-                box.addWidget(labels[2])
-                if len(names) > 1:
-                    box.addWidget(labels[3])
-                self.grid.addWidget(frame, index // self._grid_columns, index % self._grid_columns)
-                self.cards[name] = (frame, labels)
+            for name in names:
+                self._add_score(name)
+            self._grid_columns = 0
             self.scroll.verticalScrollBar().setValue(0)
         self.hint.setText("Updating scores…" if loading else "")
         self.hint.setVisible(loading)
@@ -686,7 +711,8 @@ class ScoreFooter(QtWidgets.QWidget):
         self.help_button.setVisible(bool(cards))
         for card in cards:
             frame, labels = self.cards[card["column"]]
-            for label, text in zip(labels, (card["column"], card["value"], card["absolute"], card["relative"].split(" · ")[0])):
+            status = _SCORE_BADGES.get(card["absolute"], card["absolute"])
+            for label, text in zip(labels, (card["column"], card["value"], status, card["rank"])):
                 if label.text() != text:
                     label.setText(text)
             badge = labels[2]
@@ -696,6 +722,9 @@ class ScoreFooter(QtWidgets.QWidget):
                 badge.style().unpolish(badge)
                 badge.style().polish(badge)
                 badge.update()
-            labels[2].setVisible(card["absolute"] != "No absolute rule")
+            labels[2].setVisible(bool(status))
+            labels[3].setVisible(bool(card["rank"]))
             direction = card["direction"]
             frame.setToolTip("<qt>" + html.escape(f"{card['column']} = {card['raw']}\n{card['absolute']}\n{card['relative']}\nDirection: {direction}\nClick to copy ID").replace("\n", "<br>") + "</qt>")
+        if changed:
+            self._fit_grid()

@@ -71,6 +71,7 @@ def check_column_selection(panel, annotation, qt_test, qt, app):
     from pymol.Qt import QtCore
     picker = panel.column_picker
     picker.open_menu()
+    qt_test.mouseClick(picker.clear_button, qt.LeftButton)
     qt_test.keyClicks(picker.search, "AC.ip")
     app.processEvents()
     matches = [picker.items.item(i) for i in range(picker.items.count()) if not picker.items.item(i).isHidden()]
@@ -390,7 +391,9 @@ def run(rows, columns, output, source_csv=None, source_config=None, full_gui=Fal
             import_gaps = [b - a for a, b in zip([started] + beats, beats + [time.perf_counter()])]
             assert annotation.STATE.files, panel.error_label.text() or panel.status_label.text()
             assert len(annotation.STATE.entries) == rows
-            assert annotation.STATE.display_columns == []
+            if source_csv is None:
+                expected = ["AC.iptm", *(f"score_{i}" for i in range(min(5, columns - 4)))]
+                assert annotation.STATE.display_columns == expected
             assert annotation._verify_current_object_enabled()
             assert panel._last_csv_completion_on_main_thread
             panel.column_picker.menu.hide()

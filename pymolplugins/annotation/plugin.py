@@ -76,7 +76,7 @@ from pymolplugins.annotation.provenance import (
     LoadedSourceVersion, record_loaded_source, activate_loaded_source,
     loaded_source_token, forget_loaded_source, source_version_token,
 )
-from pymolplugins.annotation.score_summary import prepare_score_summary
+from pymolplugins.annotation.score_summary import default_score_columns, prepare_score_summary
 from pymolplugins.dataset.model import format_numeric_cell
 from pymolplugins.presentation.command_templates import format_commands
 from pymolplugins.scene import ObjectPresentationState
@@ -8365,6 +8365,11 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._source_columns_explicit = self._source_columns_explicit or explicit or bool(chosen)
         if not self._source_columns_explicit and result.get("display_columns_recovered"):
             chosen = [name for name in columns if name != path_column]
+        elif not self._source_columns_explicit:
+            chosen = default_score_columns(columns, {
+                path_column, self.id_column_edit.text(), self.label_column_edit.text(),
+                self._source_review_config.get("reference_column"),
+            })
         self.display_columns_edit.setText(json.dumps(chosen, ensure_ascii=False))
         self.source_base_edit.setText(self.source_base_edit.text() or _saved_csv_source_base(saved))
         self.stage_root_edit.setText(self.stage_root_edit.text() or str(source.get("stage_root") or ""))
@@ -10680,6 +10685,20 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         gutter.setVisible(csv and source_row and bool(self._dataset_model.rowCount()))
         self.dataset_table.horizontalHeader().setVisible(bool(self._dataset_model.columnCount()))
 
+    def _size_review_columns(self, columns):
+        table = self.dataset_table
+        table.setColumnWidth(1, 110)
+        table.setColumnWidth(2, 145 if columns else 175)
+        table.setColumnWidth(3, 110 if columns else 155)
+        start = self._dataset_model.columnCount() - len(columns)
+        if STATE.reference_column:
+            table.setColumnWidth(4, 150)
+        metrics = table.horizontalHeader().fontMetrics()
+        minimum = metrics.horizontalAdvance("0.000  0.000") + 14
+        for index, name in enumerate(columns, start):
+            width = max(minimum, metrics.horizontalAdvance(name) + 30)
+            table.setColumnWidth(index, min(width, 190))
+
     def _refresh_dataset_table(self) -> None:
         display_columns = list(STATE.display_columns)
         all_entries = STATE.all_entries or STATE.entries
@@ -10731,10 +10750,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             if cursor not in self._entry_id_to_active_index:
                 cursor = STATE.current_entry_id()
             selection.restore(surviving, cursor)
-            for column, width in enumerate((130, 110, 220, 170)):
-                self.dataset_table.setColumnWidth(column, width)
-            self.dataset_table.setColumnWidth(2, 175)
-            self.dataset_table.setColumnWidth(3, 155)
+            self._size_review_columns(display_columns)
             self._display_source_columns()
             columns = STATE.dataset.columns if STATE.dataset is not None else tuple(entries[0].metadata) if entries else ()
             self.column_picker.set_columns(columns, list(STATE.display_columns))

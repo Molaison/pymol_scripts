@@ -31,7 +31,7 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         self.has_profiles = False
         self._expanded = False
         self._title_click = False
-        self._profile_lines = 3
+        self._profile_lines = 2
         self._future = None
         self._cancel = Event()
         self._get_executor = get_executor
@@ -124,7 +124,7 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         return bool(profile.missing or self.is_selected(index, "missing"))
 
     def _profile_height_in_lines(self, index, profile):
-        body = 3 if profile.bins else len(profile.categories) + self.has_other(index, profile)
+        body = 2 if profile.bins else len(profile.categories) + self.has_other(index, profile)
         return body + self.shows_missing(index, profile)
 
     def _other_state(self, index, profile):
@@ -210,7 +210,7 @@ class ScoreProfileHeader(QtWidgets.QHeaderView):
         line = metrics.height() + 1
         painter.setPen(QtGui.QColor(theme.text_muted))
         if self.shows_missing(index, profile):
-            missing = (f"Missing {profile.missing:,} ({format_proportion(profile.missing, profile.total)})"
+            missing = (f"Missing {profile.missing:,}"
                        if profile.missing else "Missing filter active")
             missing_row = QtCore.QRect(rect.x(), rect.y(), rect.width(), line)
             state = QtCore.Qt.Checked if self.is_selected(index, "missing") else QtCore.Qt.Unchecked
@@ -476,7 +476,7 @@ class _HeaderFilterInteraction(QtCore.QObject):
 
 
 def _histogram_height(line):
-    return 2 * line - 4
+    return line - 2
 
 
 def _edge_label(value):

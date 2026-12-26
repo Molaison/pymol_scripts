@@ -24,6 +24,9 @@ _KEEP = {
     "core.ui_actions": ("_ACTIONS",),
     "annotation.plugin": ("STATE", "_panel", "StructureAnnotatorPanel"),
     "annotation.review_controller": ("ReviewController", "ScoreController"),
+    "annotation.review_widgets": ("ScoreFooter",),
+    "annotation.score_headers": ("ScoreProfileHeader",),
+    "annotation.score_summary": ("ScoreSummary",),
     "annotation.state": (
         "AnnotatorState",
         "_CsvFileFingerprint",
