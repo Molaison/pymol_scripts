@@ -225,6 +225,9 @@ class StructureAnnotatorCoreTests(unittest.TestCase):
                 os.environ[
                     "PYMOLPLUGINS_STRUCTURE_CACHE_DIR"
                 ] = self.previous_cache_path
+            # The single diagnostics writer may still be creating review-errors.sqlite3 here.
+            from pymolplugins.core import diagnostics
+            diagnostics._writer.submit(lambda: None).result(timeout=30)
             self.history_temporary.cleanup()
 
     @staticmethod
