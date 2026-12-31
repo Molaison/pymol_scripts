@@ -9,8 +9,9 @@ from typing import Callable, Optional
 
 from pymol.Qt import QtCore, QtGui, QtWidgets
 
+from . import review_widgets
 from .review_config import decode_value, missing_required
-from .review_widgets import AnnotationForm, AnnotationFieldsDialog, ScoreGuidanceDialog
+from .review_widgets import AnnotationFieldsDialog, ScoreGuidanceDialog
 from .score_summary import prepare_score_summary
 
 
@@ -213,7 +214,7 @@ class ReviewController:
             self.form.hide()
             self.form.deleteLater()
         footer = self.panel.score_footer
-        self.form = AnnotationForm(self.owner._annotation_fields(), self.panel)
+        self.form = review_widgets.AnnotationForm(self.owner._annotation_fields(), self.panel)
         self.form.score_button.setChecked(scores_expanded)
         self.form.score_button.toggled.connect(footer.setVisible)
         self.form.fieldChosen.connect(self._field_clicked)
@@ -316,7 +317,7 @@ class ReviewController:
 
         # Older version switchers refresh actions on the pre-reload form.
         # Recreate its editors with the current classes and restore the draft.
-        if not isinstance(self.form, AnnotationForm):
+        if not isinstance(self.form, review_widgets.AnnotationForm):
             self.rebuild_form()
             return
         self.install_labeled_review_action()

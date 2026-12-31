@@ -517,7 +517,6 @@ class AnnotationShortcuts(QtCore.QObject):
         self.panel = panel
         self.app = QtWidgets.QApplication.instance()
         self.enabled = False
-        self._console_selected = False
         shortcut_class = getattr(QtWidgets, "QShortcut", None) or QtGui.QShortcut
         save_key = QtGui.QKeySequence(QtGui.QKeySequence.Save).toString()
         self.alt_actions = {
@@ -562,9 +561,6 @@ class AnnotationShortcuts(QtCore.QObject):
                 self.app.removeEventFilter(self)
 
     def eventFilter(self, widget, event):
-        if event.type() in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.FocusIn):
-            self._track_console_focus(widget, event)
-            return False
         if event.type() not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
             return False
         panel = self.panel
@@ -589,7 +585,7 @@ class AnnotationShortcuts(QtCore.QObject):
             return False
         action = self._review_action(event)
         arrows = event.key() in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right)
-        if action is None or not self._review_target(widget, arrows):
+        if action is None or not self._review_target(widget, arrows, event.modifiers()):
             return False
         # Claim ShortcutOverride before Qt resolves competing host shortcuts.
         # Execute only on the matching press, including viewport-proxied keys.
@@ -600,9 +596,16 @@ class AnnotationShortcuts(QtCore.QObject):
                 action()
         return True
 
+    def _save_and_next(self):
+        form = self.panel.review.form
+        if form.save_and_next:
+            form.save_button.click()
+
     def _review_action(self, event):
         key = event.key()
         if event.modifiers() == QtCore.Qt.AltModifier:
+            if key == QtCore.Qt.Key_G:
+                return self._save_and_next
             if key == QtCore.Qt.Key_L:
                 return self.panel.mark_later_btn.click
             if key == QtCore.Qt.Key_U:
@@ -618,10 +621,6 @@ class AnnotationShortcuts(QtCore.QObject):
         if key == QtCore.Qt.Key_Right:
             return self.panel.next_btn.click
         form = self.panel.review.form
-        if key == QtCore.Qt.Key_Space and not event.modifiers():
-            if form is not None and form.save_and_next and form.save_button.isEnabled():
-                return form.save_button.click
-            return None
         if form is not None and 0 < key < 128:
             binding = form.choice_keys.get(chr(key))
             if binding:
@@ -675,24 +674,7 @@ class AnnotationShortcuts(QtCore.QObject):
             return False
         return True
 
-    def _track_console_focus(self, widget, event):
-        from pymol.gui import get_qtwindow
-
-        # The 3D view proxies its focus to the command line. Only an explicit
-        # click or keyboard focus traversal starts editing an empty command.
-        main = get_qtwindow()
-        console = getattr(main, "lineedit", None)
-        if event.type() == QtCore.QEvent.MouseButtonPress:
-            if widget is console or widget is getattr(main, "pymolwidget", None):
-                self._console_selected = widget is console
-        elif widget is console and event.reason() in (
-            QtCore.Qt.TabFocusReason, QtCore.Qt.BacktabFocusReason, QtCore.Qt.ShortcutFocusReason,
-        ):
-            self._console_selected = True
-        elif isinstance(widget, QtWidgets.QWidget) and self.panel.isAncestorOf(widget):
-            self._console_selected = False
-
-    def _review_target(self, widget, arrows):
+    def _review_target(self, widget, arrows, modifiers):
         from pymol.gui import get_qtwindow
         from pymolplugins.navigation.qt_keys import scene_key_target
         from .plugin import STATE
@@ -707,7 +689,9 @@ class AnnotationShortcuts(QtCore.QObject):
         if not panel.isVisible():
             return False
         if widget is getattr(main, "lineedit", None):
-            return not getattr(self, "_console_selected", False) and not widget.text()
+            # A real console edit keeps plain typing, including the first
+            # character. The viewport's focus proxy was handled above.
+            return bool(modifiers & QtCore.Qt.AltModifier)
 
         cluster = getattr(panel, "_cluster_dialog", None)
         if cluster is not None and window is cluster:

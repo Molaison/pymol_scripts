@@ -3,7 +3,7 @@
 import html
 import sys
 
-from pymol.Qt import QtCore, QtWidgets
+from pymol.Qt import QtCore, QtGui, QtWidgets
 
 from .qt_widgets import ColumnPicker, qt_enum
 from .panel_style import ElidedLabel, shortcut_keycap
@@ -14,6 +14,7 @@ from pymolplugins.core.diagnostics import record_error
 _SAVE_CLICK = "Command+click" if sys.platform == "darwin" else "Ctrl+click"
 _SAVE_SHORTCUT = "Cmd+S" if sys.platform == "darwin" else "Ctrl+S"
 _SHORTCUT_MODIFIER = "Option" if sys.platform == "darwin" else "Alt"
+_SAVE_NEXT_SHORTCUT = f"{_SHORTCUT_MODIFIER}+g"
 CHOICE_KEYS = "QWERASDFZXCV"
 
 
@@ -249,6 +250,8 @@ class AnnotationForm(QtWidgets.QWidget):
         self.save_button.setProperty("role", "primary")
         self.save_button.setMinimumWidth(132)
         self.save_button.setAutoDefault(False)
+        self._advance_keycap = shortcut_keycap(_SAVE_NEXT_SHORTCUT)
+        self.save_button.setIconSize(self._advance_keycap.actualSize(QtCore.QSize(128, 16)))
         self.save_and_next = False
         self.save_button.clicked.connect(self.saveRequested)
         self.options_button = QtWidgets.QToolButton(self)
@@ -406,10 +409,12 @@ class AnnotationForm(QtWidgets.QWidget):
             self.hint_label.setText("Not saved")
 
     def set_save_action(self, text, *, advance):
-        self.save_and_next = advance
+        if self.save_and_next != advance:
+            self.save_and_next = advance
+            self.save_button.setIcon(self._advance_keycap if advance else QtGui.QIcon())
         self.save_button.setText(text)
         self.save_button.setEnabled(self.can_save())
-        shortcuts = f"Space or {_SAVE_SHORTCUT}" if advance else _SAVE_SHORTCUT
+        shortcuts = f"{_SAVE_NEXT_SHORTCUT} or {_SAVE_SHORTCUT}" if advance else _SAVE_SHORTCUT
         self.save_button.setToolTip(f"{text} ({shortcuts})")
 
     def can_save(self):

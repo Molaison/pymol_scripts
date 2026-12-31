@@ -5288,7 +5288,7 @@ def sa_bind_keys() -> Dict[str, object]:
             _panel._enable_qt_shortcuts()
             choices = [key.lower() for key in _panel.review.form.choice_keys]
             return {"status": "bound", "mode": "qt",
-                    "keys": ["Left", "Right", "Space", "Alt+1..9", "Alt+Left", "Alt+Right", "Alt+Z",
+                    "keys": ["Left", "Right", "Alt+g", "Alt+1..9", "Alt+Left", "Alt+Right", "Alt+Z",
                              *choices, *(f"Alt+{key}" for key in choices if key.isalpha() and key != "z")]}
         if _key_lease is not None and _key_lease.active:
             return {"status": "already_bound", "keys": list(_key_lease.callbacks)}
@@ -7476,7 +7476,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 (
                     (f"1 … 9 or {alt_key}+1 … 9", "Toggle the primary choice shown on each keycap"),
                     ("q w e r / a s d f / z x c v", f"Toggle further choices. {alt_key}+letter also works except {alt_key}+z (undo)."),
-                    ("Space", "Save and next when the button is enabled"),
+                    (f"{alt_key}+g", "Save and next when the button is enabled"),
                     (save_key, "Save current annotation draft"),
                     (save_click, "Save label choice and advance to the next candidate"),
                     ("Shift+Click", "Stage a label choice as an unsaved draft"),
