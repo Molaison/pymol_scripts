@@ -416,9 +416,23 @@ def _filter_annotations(query):
     return None
 
 
-def _annotations_changed():
+def _annotations_changed(*, saved=True):
     """Invalidate annotation-dependent views even when the primary cell stayed the same."""
     STATE.annotation_generation += 1
+    if saved and STATE.source_mode in ("csv", "directory") and STATE.row_annotation_store is not None:
+        from .review_export import sync_annotations
+
+        store = STATE.row_annotation_store
+        context = _materialization_context()
+        dataset = STATE.dataset
+        fingerprint = getattr(STATE, "csv_source_fingerprint", None) if STATE.source_mode == "csv" else None
+        # A directory can be opened with different subsets of the same journal.
+        future = submit_write(
+            ("annotations", store.path, id(dataset)), sync_annotations, dataset, store, fingerprint,
+            lambda entries, ids: _observe_annotation_versions(entries, context, ids, allow_unavailable=True),
+        )
+        if _panel is not None and not _panel._closed:
+            _panel._annotation_sync = (dataset.source_path, future)
     if _panel is not None and not _panel._closed:
         _panel._queue_annotation_filter_refresh()
 
@@ -1307,7 +1321,7 @@ def _finish_annotation_version_check() -> None:
         return
     changed = _bind_unobserved_annotations(store, tokens)
     if changed:
-        _annotations_changed()
+        _annotations_changed(saved=False)
         _rescan_annotated_indices(refresh=False)
         if _panel is not None:
             _panel._refresh_status()
@@ -3874,6 +3888,7 @@ def _commit_prepared_csv_load(plan: _PreparedCsvLoad) -> Dict[str, object]:
         dataset = plan.dataset
         STATE.source_mode = "csv"
         STATE.csv_path = dataset.source_path
+        STATE.csv_source_fingerprint = plan.source_fingerprint
         STATE.dataset_dir = _source_parent(dataset.source_path)
         STATE.path_column = dataset.path_column
         STATE.id_column = dataset.id_column
@@ -7226,6 +7241,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
             "force_advance": False,
             "fields": fields,
             "context_value": value,
+            "clearing": False,
         }
         arguments: Dict[str, object] = {
             "store": store,
@@ -7923,7 +7939,9 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
         self._error_details = text
         summary = text
         actions = ""
-        if "Permission denied" in text and "SSH" in text:
+        if text.startswith("Annotations saved"):
+            summary = "Annotations saved in the journal. Source sync failed. Save again to retry."
+        elif "Permission denied" in text and "SSH" in text:
             summary = "SSH login failed. Check the login program in Connections."
             actions = ' <a href="connections">Open Connections…</a>'
         elif any(token in text.casefold() for token in (
@@ -7965,7 +7983,17 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
 
     def _poll_background_errors(self):
         for message in pending_errors():
-            self._show_error(f"Could not save settings: {message}")
+            self._show_error(message if message.startswith("Annotations saved") else f"Could not save settings: {message}")
+        sync = getattr(self, "_annotation_sync", None)
+        if sync and sync[1].done():
+            source, future = sync
+            self._annotation_sync = None
+            details = getattr(self, "_error_details", "")
+            if (details.startswith("Annotations saved") and source in details
+                    and not future.cancelled() and future.exception() is None):
+                self.error_label.clear()
+                self.error_label.hide()
+                self._error_details = ""
 
     def _set_column_catalog(self, columns, selected=()):
         self._column_headers = tuple(columns)

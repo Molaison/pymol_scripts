@@ -199,7 +199,7 @@ def default_ssh_program(*, builtin_otp=False):
 
 
 class _SshSession:
-    """One authenticated, serialized read channel for one SSH command/profile."""
+    """One authenticated, serialized channel for one SSH command/profile."""
 
     def __init__(self, client, command, *, bootstrap=None):
         self.client, self.command = client, command
@@ -312,6 +312,20 @@ class _SshSession:
                         f" · {rate:.2f} MiB/s received")
         callback(message)
 
+    def _exchange(self, request, output, starting):
+        # Keep the binary body outside the metadata line limit. The caller's
+        # timeout covers a blocked upload as well as the response.
+        body = b""
+        if request["operation"] == "publish_annotations":
+            request = request.copy()
+            body = request.pop("body")
+        payload = json.dumps(request, ensure_ascii=True).encode("ascii") + b"\n"
+        self.process.stdin.write(payload)
+        if body:
+            self.process.stdin.write(body)
+        self.process.stdin.flush()
+        return self._read_response(output, starting)
+
     def request(self, request, output, cancel_event, timeout, progress=None):
         started = time.monotonic()
         deadline = started + timeout
@@ -333,10 +347,7 @@ class _SshSession:
                 self._start()
                 if self.bootstrap is not None:
                     self.process.stdin.write(self.bootstrap + b"\n")
-            payload = json.dumps(request, ensure_ascii=True).encode("ascii") + b"\n"
-            self.process.stdin.write(payload)
-            self.process.stdin.flush()
-            self.future = self.reader.submit(self._read_response, output, starting)
+            self.future = self.reader.submit(self._exchange, request, output, starting)
             while True:
                 self._check_wait(cancel_event, deadline)
                 self._report(progress, started)
@@ -472,6 +483,17 @@ class SshClient:
         else:
             with tempfile.TemporaryFile() as temporary:
                 yield request(temporary), temporary
+
+    def publish_annotations(self, snapshot):
+        """Send a saved Review snapshot over the existing authenticated session."""
+        data = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = zlib.compress(data, 1)
+        if len(body) > 128 * 1024 * 1024:
+            raise SshError("Annotation snapshot exceeds the SSH transfer limit")
+        request = {"operation": "publish_annotations", "path": self.location.path,
+                   "size": len(body), "body": body}
+        with self._response(request) as (result, _):
+            return result
 
     def stat_many(self, paths, *, cancel_event=None):
         """Read full source versions in order, retaining per-path failure results."""

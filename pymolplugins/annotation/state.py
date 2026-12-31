@@ -146,6 +146,7 @@ class AnnotatorState:
     scene_parent: str = ""
     dataset_dir: str = "."
     csv_path: str = ""
+    csv_source_fingerprint: Optional[_CsvFileFingerprint] = None
     path_column: str = "structure_path"
     id_column: str = ""
     label_column: str = ""

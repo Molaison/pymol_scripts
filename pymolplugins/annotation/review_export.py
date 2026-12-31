@@ -3,9 +3,85 @@
 import json
 import os
 import tempfile
+from dataclasses import asdict
 
-from pymolplugins.remote.ssh import is_ssh_path
+from pymolplugins.core.windows_paths import windows_long_path
+from pymolplugins.remote.ssh import SshClient, is_ssh_path
+from pymolplugins.remote.ssh_worker import publish_annotations
 from .path_resolver import PathResolver
+
+
+def _legacy_table_fingerprint(dataset):
+    """Revalidate rows for panels opened before the import fingerprint was retained."""
+    from .plugin import CsvDatasetSource, _csv_file_fingerprint
+
+    fingerprint = _csv_file_fingerprint(dataset.source_path)
+    current = CsvDatasetSource(
+        dataset.source_path, dataset.path_column, id_column=dataset.id_column,
+        encoding=dataset.encoding, delimiter=dataset.delimiter, source_base=dataset.source_base,
+    ).load()
+    if (current.columns != dataset.columns or len(current.entries) != len(dataset.entries)
+            or any(a.id != b.id or a.raw_values != b.raw_values
+                   for a, b in zip(current.entries, dataset.entries))):
+        raise ValueError("Score table changed since import. Reopen the source before syncing.")
+    return fingerprint
+
+
+def _publication_snapshot(store, entries, observed):
+    """Read saved labels at one journal revision without changing live bindings."""
+    with store._lock:
+        store._refresh_if_changed_unlocked()
+        if not store._events:
+            return None, 0, {}
+        rows = {}
+        for entry_id, fields in store._by_entry.items():
+            if entry_id not in entries:
+                continue
+            version = store._source_versions.get(entry_id) or observed.get(entry_id)
+            if not version and any(token for _, token in fields):
+                raise ValueError("A saved structure version could not be verified")
+            labels = {name: value for (name, token), value in fields.items()
+                      if token == version and name not in store._unversioned_labels}
+            if labels:
+                rows[entry_id] = (version, labels)
+        return store._events[0]["timestamp_utc"], store._last_seq, rows
+
+
+def sync_annotations(dataset, store, fingerprint, observe):
+    """Publish the full saved view, independent of the current table selection."""
+    source = dataset.source_path
+    try:
+        if dataset.source_kind == "csv" and fingerprint is None:
+            fingerprint = _legacy_table_fingerprint(dataset)
+        entries = {entry.id: entry for entry in dataset.entries}
+        pending = store.unbound_entries(store.stored_entry_ids().intersection(entries))
+        observed = observe(entries, pending) if pending else {}
+        journal, sequence, labels = _publication_snapshot(store, entries, observed)
+        if journal is None:
+            return
+        records = []
+        for entry_id in sorted(labels, key=lambda key: entries[key].ordinal):
+            entry = entries[entry_id]
+            version, values = labels[entry_id]
+            records.append({
+                "entry_id": entry.id, "row_number": entry.row_number,
+                "id_column": dataset.id_column, "id": entry.metadata.get(dataset.id_column, ""),
+                "structure_path": entry.metadata.get("relative_path", entry.source_path)
+                if dataset.source_kind == "directory" else entry.source_path,
+                "source_version": version, "annotations": values,
+            })
+        snapshot = {
+            "journal": journal, "sequence": sequence, "records": records,
+            "table": asdict(fingerprint) if fingerprint is not None else None,
+            "directory_ids": list(entries) if dataset.source_kind == "directory" else None,
+        }
+        if is_ssh_path(source):
+            return SshClient(source).publish_annotations(snapshot)
+        return publish_annotations(windows_long_path(source), snapshot)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Annotations saved in the journal. Could not sync annotations beside {source}: {exc}"
+        ) from exc
 
 
 def local_path_columns(state, destination, steps, get_profile):

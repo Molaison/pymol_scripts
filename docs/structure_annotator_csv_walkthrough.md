@@ -123,7 +123,11 @@ Windows 选择 **Windows (native)** 可直接运行 MMseqs2 序列聚类。要�
 sa_export_csv "D:/review/scores_reviewed.csv"
 ```
 
-路径是示例，须替换为可写的新路径；不能覆盖源表。CSV 模式的状态和 JSONL 标注位于表格目录下 `.pymolplugins/`；SSH 源的状态、配置和标注保存在本机。不要让两个 PyMOL 进程同时编辑同一 JSONL。删除 `.pymolplugins` 前先备份，其中不只是缓存。
+路径是示例，须替换为可写的新路径；不能覆盖源表。
+
+保存、修改、清空或撤销标注后，Review 会在原表旁自动更新 `<原表文件名>.annotations.jsonl`，例如 `sum_scores.csv.annotations.jsonl`。SSH 导入时文件写在远端原表旁，目录模式写在所选目录的 `pymol.annotations.jsonl`。每行对应一个有已保存标注的条目，按 `id` 或 `row_number` 和 `structure_path` 对应原表。Agent 可直接读取 `annotations.quality` 中的 Good、Bad 和 `annotations` 中的其他字段。草稿不会写入。
+
+本地表格的标注日志和状态位于表格目录下的 `.pymolplugins/`，SSH 源的日志、状态和配置保存在本机。如果面板提示同步失败，可通过 **Details…** 查看原因，解决后再次保存即可更新原目录的文件。不要让两个 PyMOL 进程同时编辑同一日志。删除 `.pymolplugins` 前先备份。
 
 ## 自定义审阅步骤（0.16.0 起）
 

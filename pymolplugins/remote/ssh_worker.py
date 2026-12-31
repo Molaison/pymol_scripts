@@ -10,6 +10,7 @@ import signal
 import stat
 import struct
 import sys
+import tempfile
 import traceback
 import zlib
 
@@ -161,6 +162,80 @@ def cluster_request(operation, options):
         signal.signal(signal.SIGHUP, saved)
 
 
+ANNOTATIONS_SCHEMA = "pymolplugins.annotations/1"
+
+
+def _check_source(path, table):
+    value = os.stat(path)
+    if table is None:
+        if not stat.S_ISDIR(value.st_mode):
+            raise ValueError("Expected a structure directory")
+        return
+    actual = metadata(path, value)
+    if not actual["file"] or any(actual[k] != v for k, v in table.items() if v is not None):
+        raise ValueError("Score table changed since import. Reopen the source before syncing.")
+
+
+def _retained_rows(target, snapshot):
+    """Protect unrelated files and keep directory entries outside a partial import."""
+    if not os.path.lexists(target):
+        return []
+    if not stat.S_ISREG(os.lstat(target).st_mode):
+        raise ValueError("Refusing to replace a link or non-file: " + target)
+    scope = set(snapshot["directory_ids"] or ())
+    retained = []
+    with open(target, encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError as exc:
+                raise ValueError("Invalid annotation file: " + target) from exc
+            if (not isinstance(row, dict) or row.get("schema") != ANNOTATIONS_SCHEMA
+                    or row.get("journal") != snapshot["journal"]):
+                raise ValueError("A different file or annotation journal owns " + target)
+            if row["sequence"] > snapshot["sequence"]:
+                raise ValueError("A newer annotation snapshot is already present")
+            if scope and row["entry_id"] not in scope:
+                retained.append(row)
+    return retained
+
+
+def publish_annotations(source, snapshot):
+    """Atomically publish only the designated sibling of a table or directory."""
+    source = os.path.abspath(os.path.expanduser(source))
+    table = snapshot["table"]
+    _check_source(source, table)
+    target = (source + ".annotations.jsonl" if table is not None
+              else os.path.join(source, "pymol.annotations.jsonl"))
+    lock = target + ".lock"
+    temporary = None
+    handle = open(lock, "x")
+    try:
+        with handle:
+            handle.write(str(os.getpid()))
+        retained = _retained_rows(target, snapshot)
+        records = snapshot["records"]
+        common = {"schema": ANNOTATIONS_SCHEMA, "journal": snapshot["journal"],
+                  "sequence": snapshot["sequence"]}
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", delete=False,
+                                         dir=os.path.dirname(target), prefix=".pp-annotations-") as stream:
+            temporary = stream.name
+            for row in retained + records:
+                stream.write(json.dumps(dict(row, **common), ensure_ascii=False) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        _check_source(source, table)
+        os.replace(temporary, target)
+        temporary = None
+        return {"path": target, "rows": len(retained) + len(records), "sequence": snapshot["sequence"]}
+    finally:
+        try:
+            if temporary is not None:
+                os.unlink(temporary)
+        finally:
+            os.unlink(lock)
+
+
 def dispatch(request):
     operation = request["operation"]
     if operation == "read":
@@ -173,10 +248,18 @@ def dispatch(request):
         reply(list_directory(request["path"], request["maximum"]))
     elif operation == "header":
         reply(table_header(request["path"], request["encoding"], request["delimiter"]))
+    elif operation == "publish_annotations":
+        size = request["size"]
+        if not 0 < size <= 128 * 1024 * 1024:
+            raise ValueError("Invalid annotation transfer size")
+        data = sys.stdin.buffer.read(size)
+        if len(data) != size:
+            raise ValueError("Incomplete annotation transfer")
+        reply(publish_annotations(request["path"], json.loads(zlib.decompress(data))))
     elif operation in ("cluster", "cluster_check", "cluster_install"):
         reply(cluster_request(operation, request["options"]))
     else:
-        raise ValueError("Unknown SSH read operation: " + str(operation))
+        raise ValueError("Unknown SSH operation: " + str(operation))
 
 
 def main():
