@@ -124,7 +124,7 @@ class ChoiceButtons(QtWidgets.QWidget):
             tip = f"{choice} · Select again to clear."
             if index < len(keys):
                 key = keys[index]
-                binding = f"{key} or {_SHORTCUT_MODIFIER}+{key}" if key.isdigit() else key
+                binding = key if key == "z" else f"{key} or {_SHORTCUT_MODIFIER}+{key}"
                 tip = f"{binding} · {tip}"
                 button.setIcon(shortcut_keycap(key))
                 button.setIconSize(QtCore.QSize(16, 16))
@@ -208,7 +208,7 @@ class AnnotationForm(QtWidgets.QWidget):
                 key = str(position + 1) if index == 0 and position < 9 else next(letters, None)
                 if key is None:
                     break
-                keys.append(key)
+                keys.append(key.lower())
                 self.choice_keys[key] = (field["name"], choice)
             editor = self._editor(field, index == 0, keys)
             self.editors[field["name"]] = editor

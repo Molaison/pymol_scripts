@@ -24,13 +24,34 @@ def _idle_panel():
     return panel
 
 
+def _reload_shortcuts(panel):
+    """Replace the live event filter and its panel-owned QShortcuts together."""
+    from pymolplugins.annotation.qt_widgets import AnnotationShortcuts
+
+    old = panel._qt_shortcuts
+    if old is None or isinstance(old, AnnotationShortcuts):
+        return
+    enabled = old.enabled
+    old.set_enabled(False)
+    for shortcut in old.shortcuts:
+        shortcut.deleteLater()
+    old.deleteLater()
+    panel._qt_shortcuts = AnnotationShortcuts(panel)
+    panel._qt_shortcuts.set_enabled(enabled)
+
+
 def _reload(plugin, panel):
-    plugin.pp_reload()
+    changed = plugin.pp_reload()["reloaded_modules"]
     if panel and panel.review and panel.review.form:
         # Older controllers may not manage a draft indicator.
         if hasattr(panel, "draft_label"):
             panel.draft_label.hide()
-        panel.review._refresh_actions()
+        if "pymolplugins.annotation.qt_widgets" in changed:
+            _reload_shortcuts(panel)
+        if "pymolplugins.annotation.review_widgets" in changed:
+            panel.review.rebuild_form()
+        else:
+            panel.review._refresh_actions()
 
 
 def switch_plugin():

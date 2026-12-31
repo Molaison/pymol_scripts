@@ -5286,9 +5286,10 @@ def sa_bind_keys() -> Dict[str, object]:
             if _key_lease is not None and _key_lease.active:
                 _key_lease.release()
             _panel._enable_qt_shortcuts()
+            choices = [key.lower() for key in _panel.review.form.choice_keys]
             return {"status": "bound", "mode": "qt",
                     "keys": ["Left", "Right", "Alt+1..9", "Alt+Left", "Alt+Right", "Alt+Z",
-                             *_panel.review.form.choice_keys]}
+                             *choices, *(f"Alt+{key}" for key in choices if key.isalpha() and key != "z")]}
         if _key_lease is not None and _key_lease.active:
             return {"status": "already_bound", "keys": list(_key_lease.callbacks)}
         callbacks = {
@@ -7474,7 +7475,7 @@ class StructureAnnotatorPanel(QtWidgets.QWidget):
                 "Rapid Labeling",
                 (
                     (f"1 … 9 or {alt_key}+1 … 9", "Toggle the primary choice shown on each keycap"),
-                    ("Q W E R / A S D F / Z X C V", "Toggle further choices in field order. Press again to clear."),
+                    ("q w e r / a s d f / z x c v", f"Toggle further choices. {alt_key}+letter also works except {alt_key}+z (undo)."),
                     (save_key, "Save current annotation draft"),
                     (save_click, "Save label choice and advance to the next candidate"),
                     ("Shift+Click", "Stage a label choice as an unsaved draft"),

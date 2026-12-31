@@ -517,6 +517,7 @@ class AnnotationShortcuts(QtCore.QObject):
         self.panel = panel
         self.app = QtWidgets.QApplication.instance()
         self.enabled = False
+        self._console_selected = False
         shortcut_class = getattr(QtWidgets, "QShortcut", None) or QtGui.QShortcut
         save_key = QtGui.QKeySequence(QtGui.QKeySequence.Save).toString()
         self.alt_actions = {
@@ -561,6 +562,9 @@ class AnnotationShortcuts(QtCore.QObject):
                 self.app.removeEventFilter(self)
 
     def eventFilter(self, widget, event):
+        if event.type() in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.FocusIn):
+            self._track_console_focus(widget, event)
+            return False
         if event.type() not in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
             return False
         panel = self.panel
@@ -603,10 +607,11 @@ class AnnotationShortcuts(QtCore.QObject):
                 return self.panel.mark_later_btn.click
             if key == QtCore.Qt.Key_U:
                 return self.panel.next_unann_btn.click
-            return self.alt_actions.get(key)
+            if key in self.alt_actions:
+                return self.alt_actions[key]
         if key == QtCore.Qt.Key_L and event.modifiers() == (QtCore.Qt.AltModifier | QtCore.Qt.ShiftModifier):
             return self.panel.next_later_action.trigger
-        if event.modifiers():
+        if event.modifiers() not in (QtCore.Qt.NoModifier, QtCore.Qt.AltModifier):
             return None
         if key == QtCore.Qt.Key_Left:
             return self.panel.prev_btn.click
@@ -666,6 +671,23 @@ class AnnotationShortcuts(QtCore.QObject):
             return False
         return True
 
+    def _track_console_focus(self, widget, event):
+        from pymol.gui import get_qtwindow
+
+        # The 3D view proxies its focus to the command line. Only an explicit
+        # click or keyboard focus traversal starts editing an empty command.
+        main = get_qtwindow()
+        console = getattr(main, "lineedit", None)
+        if event.type() == QtCore.QEvent.MouseButtonPress:
+            if widget is console or widget is getattr(main, "pymolwidget", None):
+                self._console_selected = widget is console
+        elif widget is console and event.reason() in (
+            QtCore.Qt.TabFocusReason, QtCore.Qt.BacktabFocusReason, QtCore.Qt.ShortcutFocusReason,
+        ):
+            self._console_selected = True
+        elif isinstance(widget, QtWidgets.QWidget) and self.panel.isAncestorOf(widget):
+            self._console_selected = False
+
     def _review_target(self, widget, arrows):
         from pymol.gui import get_qtwindow
         from pymolplugins.navigation.qt_keys import scene_key_target
@@ -675,10 +697,13 @@ class AnnotationShortcuts(QtCore.QObject):
             return False
         panel = self.panel
         window = widget.window()
-        if scene_key_target(get_qtwindow(), widget):
+        main = get_qtwindow()
+        if scene_key_target(main, widget):
             return panel.isVisible() or bool(arrows and STATE.cluster_scope)
         if not panel.isVisible():
             return False
+        if widget is getattr(main, "lineedit", None):
+            return not getattr(self, "_console_selected", False) and not widget.text()
 
         cluster = getattr(panel, "_cluster_dialog", None)
         if cluster is not None and window is cluster:

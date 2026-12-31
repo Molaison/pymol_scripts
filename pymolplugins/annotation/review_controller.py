@@ -314,6 +314,11 @@ class ReviewController:
     def _refresh_actions(self, targets=None):
         from .panel_layout import ensure_draft_label
 
+        # Older version switchers refresh actions on the pre-reload form.
+        # Recreate its editors with the current classes and restore the draft.
+        if not isinstance(self.form, AnnotationForm):
+            self.rebuild_form()
+            return
         self.install_labeled_review_action()
         if targets is None:
             targets = self.targets()
