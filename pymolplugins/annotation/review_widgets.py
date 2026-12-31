@@ -249,7 +249,7 @@ class AnnotationForm(QtWidgets.QWidget):
         self.save_button.setProperty("role", "primary")
         self.save_button.setMinimumWidth(132)
         self.save_button.setAutoDefault(False)
-        self.save_button.setToolTip(f"Save annotation ({_SAVE_SHORTCUT})")
+        self.save_and_next = False
         self.save_button.clicked.connect(self.saveRequested)
         self.options_button = QtWidgets.QToolButton(self)
         self.options_button.setText("Fields")
@@ -404,6 +404,13 @@ class AnnotationForm(QtWidgets.QWidget):
         self.optional_toggle.setChecked(optional_visible)
         if self.dirty:
             self.hint_label.setText("Not saved")
+
+    def set_save_action(self, text, *, advance):
+        self.save_and_next = advance
+        self.save_button.setText(text)
+        self.save_button.setEnabled(self.can_save())
+        shortcuts = f"Space or {_SAVE_SHORTCUT}" if advance else _SAVE_SHORTCUT
+        self.save_button.setToolTip(f"{text} ({shortcuts})")
 
     def can_save(self):
         return bool(self.dirty) and (self.clearing_choices() or not self.required_missing())

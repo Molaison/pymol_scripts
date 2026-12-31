@@ -618,6 +618,10 @@ class AnnotationShortcuts(QtCore.QObject):
         if key == QtCore.Qt.Key_Right:
             return self.panel.next_btn.click
         form = self.panel.review.form
+        if key == QtCore.Qt.Key_Space and not event.modifiers():
+            if form is not None and form.save_and_next and form.save_button.isEnabled():
+                return form.save_button.click
+            return None
         if form is not None and 0 < key < 128:
             binding = form.choice_keys.get(chr(key))
             if binding:

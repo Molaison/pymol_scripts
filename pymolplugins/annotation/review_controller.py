@@ -324,6 +324,7 @@ class ReviewController:
             targets = self.targets()
         is_current = targets == (self.owner.STATE.current_entry_id(),)
         clearing = self.form.clearing_choices()
+        advance = is_current and not clearing and self.panel.auto_advance_cb.isChecked()
         selection = f"{len(targets):,} selected"
         if len(targets) == 1 and not is_current:
             index = self.panel._entry_id_to_active_index[targets[0]]
@@ -336,9 +337,8 @@ class ReviewController:
         elif len(targets) > 1:
             text = f"Save {len(targets):,} candidates"
         else:
-            text = "Save and next" if is_current and self.panel.auto_advance_cb.isChecked() else "Save"
-        self.form.save_button.setText(text)
-        self.form.save_button.setEnabled(self.form.can_save())
+            text = "Save and next" if advance else "Save"
+        self.form.set_save_action(text, advance=advance)
         count = self.draft_count()
         draft_ids = set().union(*self.drafts)
         if self.form.dirty:
